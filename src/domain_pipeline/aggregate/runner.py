@@ -15,7 +15,7 @@ from typing import Any
 from domain_pipeline.aggregate.cache_merge import AggregateCacheMerger
 from domain_pipeline.aggregate.log_merge import AggregateLogMerger
 from domain_pipeline.aggregate.output_merge import AggregateOutputMerger
-from domain_pipeline.aggregate.readiness import AggregateReadinessChecker
+from domain_pipeline.aggregate.readiness import AggregateReadinessChecker, VerifiedAggregateInputs
 from domain_pipeline.paths.layout import PathLayout, WorkflowStatePathLayout
 from domain_pipeline.prepare.prepare_to_aggregate_manifest import (
     PrepareAggregateManifest,
@@ -119,67 +119,8 @@ class AggregateBatchRunner:
             prepare_manifest=prepare_manifest,
         )
         status_payloads = readiness["status_payloads"]
-        output_merger = self.services.output_merger
         try:
-            input_domain_routes = output_merger.validate_worker_results(
-                inputs.source_items,
-                prepare_manifest.manually_added_domains,
-                worker_manifests,
-            )
-            unactionable_domains = output_merger.unactionable_input_domains(
-                input_domain_routes
-            )
-            eligible_items = output_merger.eligible_source_items(
-                inputs.source_items, input_domain_routes
-            )
-            eligible_manual_hosts = output_merger.eligible_manual_hosts(
-                prepare_manifest.manually_added_domains, input_domain_routes
-            )
-            for (
-                filtered_output
-            ) in prepare_manifest.aggregate_output_spec.resolve_filtered(state_root):
-                output_merger.write_filtered_source_items(
-                    eligible_items, eligible_manual_hosts, filtered_output
-                )
-            self.services.output_merger.merge_host_value_payloads(
-                [("input_domain_results", unactionable_domains)],
-                final_output_paths["unactionable"],
-            )
-            self.services.output_merger.merge_audit_payloads(
-                [
-                    *[
-                        (
-                            manifest.worker_id,
-                            [
-                                *manifest.registrable_domain_results,
-                                *manifest.input_domain_results,
-                            ],
-                        )
-                        for manifest in worker_manifests
-                        if manifest.handoff_finalized
-                    ],
-                    ("prepare", prepare_manifest.preparation_terminal_rows),
-                ],
-                final_output_paths["audit"],
-            )
-            self.services.output_merger.merge_review_payloads(
-                [
-                    *[
-                        (manifest.worker_id, project_worker_review_rows(manifest))
-                        for manifest in worker_manifests
-                        if manifest.handoff_finalized
-                    ],
-                    (
-                        "prepare",
-                        ReviewRowProjector().project_many(
-                            row
-                            for row in prepare_manifest.preparation_terminal_rows
-                            if row["route"] == "review"
-                        ),
-                    ),
-                ],
-                final_output_paths["review"],
-            )
+            self._write_outputs(inputs, state_root, final_output_paths)
         except DuplicateOutputInvariantError as exc:
             return self.handle_duplicate_output(
                 exc=exc,
@@ -241,6 +182,72 @@ class AggregateBatchRunner:
                 "runtime_log": prepare_manifest.aggregate_output_spec.log,
             },
         }
+
+    def _write_outputs(
+        self, inputs: VerifiedAggregateInputs, state_root: Path, final_output_paths: dict[str, Path]
+    ) -> None:
+        prepare_manifest = inputs.prepare_manifest
+        worker_manifests = inputs.worker_manifests
+        output_merger = self.services.output_merger
+        input_domain_routes = output_merger.validate_worker_results(
+            inputs.source_items,
+            prepare_manifest.manually_added_domains,
+            worker_manifests,
+        )
+        unactionable_domains = output_merger.unactionable_input_domains(
+            input_domain_routes
+        )
+        eligible_items = output_merger.eligible_source_items(
+            inputs.source_items, input_domain_routes
+        )
+        eligible_manual_hosts = output_merger.eligible_manual_hosts(
+            prepare_manifest.manually_added_domains, input_domain_routes
+        )
+        for (
+            filtered_output
+        ) in prepare_manifest.aggregate_output_spec.resolve_filtered(state_root):
+            output_merger.write_filtered_source_items(
+                eligible_items, eligible_manual_hosts, filtered_output
+            )
+        self.services.output_merger.merge_host_value_payloads(
+            [("input_domain_results", unactionable_domains)],
+            final_output_paths["unactionable"],
+        )
+        self.services.output_merger.merge_audit_payloads(
+            [
+                *[
+                    (
+                        manifest.worker_id,
+                        [
+                            *manifest.registrable_domain_results,
+                            *manifest.input_domain_results,
+                        ],
+                    )
+                    for manifest in worker_manifests
+                    if manifest.handoff_finalized
+                ],
+                ("prepare", prepare_manifest.preparation_terminal_rows),
+            ],
+            final_output_paths["audit"],
+        )
+        self.services.output_merger.merge_review_payloads(
+            [
+                *[
+                    (manifest.worker_id, project_worker_review_rows(manifest))
+                    for manifest in worker_manifests
+                    if manifest.handoff_finalized
+                ],
+                (
+                    "prepare",
+                    ReviewRowProjector().project_many(
+                        row
+                        for row in prepare_manifest.preparation_terminal_rows
+                        if row["route"] == "review"
+                    ),
+                ),
+            ],
+            final_output_paths["review"],
+        )
 
     def handle_duplicate_output(
         self,

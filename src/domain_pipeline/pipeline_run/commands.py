@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import logging
 import sys
@@ -139,7 +140,7 @@ def _handle_initialize_worker_statuses(args: argparse.Namespace, state_root: Pat
             worker_id=args.worker_id,
             state_root=state_root,
         )
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         payload = {
             "batch_id": args.batch_id,
             "worker_id": args.worker_id,
@@ -195,7 +196,7 @@ def _handle_finalize_worker_aggregate_handoff(
             worker_id=args.worker_id,
             state_root=state_root,
         )
-    except Exception as exc:
+    except (OSError, ValueError, RuntimeError, csv.Error) as exc:
         payload = {
             "batch_id": args.batch_id,
             "worker_id": args.worker_id,
@@ -216,7 +217,7 @@ def _handle_finalize_worker_aggregate_handoff(
                 )
             )
             payload["failure_status_path"] = status_path
-        except Exception as status_exc:
+        except (OSError, ValueError) as status_exc:
             payload["status_recording_error"] = (
                 str(status_exc).strip() or status_exc.__class__.__name__
             )
@@ -351,6 +352,7 @@ def _build_workflow_command_handlers(
             batch_id=args.batch_id,
             worker_ids_json=args.worker_ids_json,
             destination=Path(args.destination),
+            upload_action=args.upload_action,
         )
         or 0,
         "handoff-worker-diagnostic-path": lambda: print(worker_diagnostic_path(
@@ -431,6 +433,7 @@ def _add_handoff_subcommands(subparsers: Any) -> None:
             ("--batch-id", {"required": True}),
             ("--worker-ids-json", {"required": True}),
             ("--destination", {"required": True}),
+            ("--upload-action", {"type": Path, "metavar": "ACTION_YML"}),
         ],
     )
 

@@ -24,7 +24,7 @@ from domain_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
-from domain_pipeline.worker.output.rows import review_reason_for_row
+from domain_pipeline.worker.output.rows import delegation_display_fields, review_reason_for_row
 from domain_pipeline.worker.runtime.contracts import (
     CompletedInputDomainResult,
     CompletedResultEvidence,
@@ -65,37 +65,25 @@ def _representative_ip_location_result(
 
 def build_worker_result_row(
     *,
-    host: str,
-    registrable_domain: str | None,
+    entry: DomainEntry,
     route: ResultRoute,
     route_code: RouteCode,
     route_reason: str,
     evidence: CompletedResultEvidence,
 ) -> dict[str, Any]:
     """Compute display fields for one terminal Worker result."""
-    delegation_result = evidence.delegation_result
     host_result = evidence.host_resolution_result
     selected_ip_result = _representative_ip_location_result(
         evidence.ip_location_results
     )
     ip_policy: LocationPolicyDecision | None = evidence.ip_location_policy
     row: dict[str, Any] = {
-        "host": host,
-        "registrable_domain": registrable_domain or "",
+        "host": entry.host,
+        "registrable_domain": entry.registrable_domain or "",
         "route": route,
         "route_code": route_code.value,
         "route_reason": route_reason,
-        "delegation_status": (
-            delegation_result.status if delegation_result is not None else "skipped"
-        ),
-        "delegation_reason": (
-            delegation_result.status if delegation_result is not None else "skipped"
-        ),
-        "delegation_nameservers": (
-            list(delegation_result.nameservers)
-            if delegation_result is not None
-            else []
-        ),
+        **delegation_display_fields(evidence.delegation_result),
         "host_resolution_status": (
             host_result.status if host_result is not None else "skipped"
         ),
@@ -144,8 +132,7 @@ def build_completed_result(request: CompletedResultRequest) -> CompletedInputDom
         route_code=route_code,
         route_reason=transition.route_reason,
         row=build_worker_result_row(
-            host=request.entry.host,
-            registrable_domain=request.entry.registrable_domain,
+            entry=request.entry,
             route=transition.route,
             route_code=route_code,
             route_reason=transition.route_reason,

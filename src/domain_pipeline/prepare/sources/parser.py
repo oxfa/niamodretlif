@@ -87,7 +87,7 @@ ECMASCRIPT_REGEX_VALIDATION_TIMEOUT_SECONDS = 10
 
 
 @lru_cache(maxsize=128)
-def _is_valid_ecmascript_regex(pattern: str) -> bool:
+def validate_ecmascript_regex(pattern: str) -> bool:
     """Validate one regex using the hosted Node runtime's RegExp parser."""
     try:
         result = subprocess.run(
@@ -347,6 +347,11 @@ class AdblockFormatHandler(SourceFormatHandler):
             if marker in value:
                 return self._parse_cosmetic(value, marker, syntax)
 
+        return self._parse_network_filter(value, pattern_and_options, syntax)
+
+    def _parse_network_filter(
+        self, original: str, pattern_and_options: str, syntax: DomainSyntax
+    ) -> SourceItemSyntax:
         if not pattern_and_options or any(char.isspace() for char in pattern_and_options):
             return SourceItemSyntax(
                 item_kind="invalid_network_filter",
@@ -354,12 +359,7 @@ class AdblockFormatHandler(SourceFormatHandler):
             )
 
         pattern, option_text, option_error = self._split_options(pattern_and_options)
-        if option_error:
-            return SourceItemSyntax(
-                item_kind="invalid_network_filter",
-                error_reason=option_error,
-            )
-        option_error = self._validate_options(option_text)
+        option_error = option_error or self._validate_options(option_text)
         if option_error:
             return SourceItemSyntax(
                 item_kind="invalid_network_filter",
@@ -376,7 +376,13 @@ class AdblockFormatHandler(SourceFormatHandler):
                 item_kind="invalid_network_filter",
                 error_reason="network_filter_pattern_too_short",
             )
-        item_kind = "exception_network_filter" if is_exception else "network_filter"
+
+        return self._parse_network_target(original, pattern, syntax)
+
+    def _parse_network_target(
+        self, original: str, pattern: str, syntax: DomainSyntax
+    ) -> SourceItemSyntax:
+        item_kind = "exception_network_filter" if original.startswith("@@") else "network_filter"
         anchored_host = self._anchored_host_pattern(pattern)
         if anchored_host is not None:
             if not anchored_host:
@@ -397,7 +403,7 @@ class AdblockFormatHandler(SourceFormatHandler):
             return SourceItemSyntax(
                 item_kind=item_kind,
                 targets=(SourceTargetCandidate(host=anchored_host, role="request_host"),),
-                is_simple_positive_adblock_rule=value == f"||{anchored_host}^",
+                is_simple_positive_adblock_rule=original == f"||{anchored_host}^",
             )
         return SourceItemSyntax(
             item_kind=item_kind,
@@ -428,7 +434,7 @@ class AdblockFormatHandler(SourceFormatHandler):
             return SourceItemSyntax(
                 item_kind="invalid_regex_filter", error_reason=option_error
             )
-        if not _is_valid_ecmascript_regex(value[1:closing]):
+        if not validate_ecmascript_regex(value[1:closing]):
             return SourceItemSyntax(
                 item_kind="invalid_regex_filter",
                 error_reason="invalid_regular_expression_filter",
@@ -496,22 +502,27 @@ class AdblockFormatHandler(SourceFormatHandler):
             if normalized_name in seen:
                 return f"duplicate_adblock_modifier:{normalized_name}"
             seen.add(normalized_name)
-            if normalized_name == "third-party":
-                if separator:
-                    return "third_party_modifier_must_not_have_a_value"
-                continue
-            if not separator or not value:
-                return f"adblock_modifier_requires_value:{normalized_name}"
-            values = value.split("|") if normalized_name in {"domain", "denyallow"} else [value]
+            if error := self._validate_modifier_value(normalized_name, separator, value):
+                return error
+        return None
+
+    @staticmethod
+    def _validate_modifier_value(name: str, separator: str, value: str) -> str | None:
+        if name == "third-party":
+            return "third_party_modifier_must_not_have_a_value" if separator else None
+        if not separator or not value:
+            return f"adblock_modifier_requires_value:{name}"
+        if name in {"domain", "denyallow"}:
+            values = value.split("|")
             if any(not part for part in values):
-                return f"empty_adblock_modifier_value:{normalized_name}"
-            if normalized_name in {"domain", "denyallow"}:
-                for part in values:
-                    scope = part.removeprefix("~") if normalized_name == "domain" else part
-                    if not scope or not DomainSyntax().looks_like_domain(scope):
-                        return f"invalid_adblock_modifier_domain:{normalized_name}"
-            elif any(char.isspace() for char in value):
-                return f"invalid_adblock_modifier_value:{normalized_name}"
+                return f"empty_adblock_modifier_value:{name}"
+            syntax = DomainSyntax()
+            if any(not syntax.looks_like_domain(
+                scope.removeprefix("~") if name == "domain" else scope
+            ) for scope in values):
+                return f"invalid_adblock_modifier_domain:{name}"
+        elif any(char.isspace() for char in value):
+            return f"invalid_adblock_modifier_value:{name}"
         return None
 
     @staticmethod
@@ -685,29 +696,7 @@ class DomainListParser:
         if len(concrete_formats) > 1:
             return InputFileFormat.MIXED, []
         if concrete_formats:
-            file_format = next(iter(concrete_formats))
-            handler = self._handlers_by_format[file_format]
-            parsed: list[SourceItemSyntax | None] = []
-            for line, result in zip(lines, evidence, strict=True):
-                if result is not None:
-                    parsed.append(result[1])
-                elif handler.is_ignored(line.strip()):
-                    parsed.append(None)
-                else:
-                    parsed.append(_UNRECOGNIZED_SOURCE_ITEM)
-            if self._valid_file_syntax(parsed):
-                return file_format, parsed
-            for line, item in zip(lines, parsed, strict=True):
-                if item is not _UNRECOGNIZED_SOURCE_ITEM:
-                    continue
-                adblock = self._adblock_handler.parse_syntax(line, self.syntax)
-                domain_set = self._domain_set_handler.parse_syntax(line, self.syntax)
-                if any(
-                    other is not None and other.error_reason is None
-                    for other in (adblock, domain_set)
-                ):
-                    return InputFileFormat.MIXED, []
-            return InputFileFormat.UNKNOWN, []
+            return self._detect_directive_format(lines, evidence, next(iter(concrete_formats)))
 
         if any(line.lstrip().startswith(".") for line in lines):
             domain_set = [
@@ -730,6 +719,35 @@ class DomainListParser:
         ]
         if self._valid_file_syntax(adblock):
             return InputFileFormat.ADBLOCK, adblock
+        return InputFileFormat.UNKNOWN, []
+
+    def _detect_directive_format(
+        self,
+        lines: list[str],
+        evidence: list[tuple[InputFileFormat, SourceItemSyntax] | None],
+        file_format: InputFileFormat,
+    ) -> tuple[InputFileFormat, list[SourceItemSyntax | None]]:
+        handler = self._handlers_by_format[file_format]
+        parsed: list[SourceItemSyntax | None] = []
+        for line, result in zip(lines, evidence, strict=True):
+            if result is not None:
+                parsed.append(result[1])
+            elif handler.is_ignored(line.strip()):
+                parsed.append(None)
+            else:
+                parsed.append(_UNRECOGNIZED_SOURCE_ITEM)
+        if self._valid_file_syntax(parsed):
+            return file_format, parsed
+        for line, item in zip(lines, parsed, strict=True):
+            if item is not _UNRECOGNIZED_SOURCE_ITEM:
+                continue
+            adblock = self._adblock_handler.parse_syntax(line, self.syntax)
+            domain_set = self._domain_set_handler.parse_syntax(line, self.syntax)
+            if any(
+                other is not None and other.error_reason is None
+                for other in (adblock, domain_set)
+            ):
+                return InputFileFormat.MIXED, []
         return InputFileFormat.UNKNOWN, []
 
     @staticmethod
@@ -848,6 +866,18 @@ class DomainListParser:
                     host=target.host,
                     registrable_domain=target.registrable_domain,
                 )
+
+    def matches_plain_target(self, host: str, registrable_domain: str | None) -> bool:
+        """Check that a plain source item reproduces the supplied host and root."""
+        item = self.parse_source_item(host, file_format=InputFileFormat.PLAIN)
+        if item is None or item.error_reason is not None or len(item.targets) != 1:
+            return False
+        target = item.targets[0]
+        return (
+            target.error_reason is None
+            and target.host == host
+            and target.registrable_domain == registrable_domain
+        )
 
     def parse_source_item(
         self,

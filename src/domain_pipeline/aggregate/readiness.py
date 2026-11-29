@@ -15,7 +15,7 @@ from domain_pipeline.prepare.prepare_to_aggregate_manifest import (
     load_prepare_aggregate_manifest_for_batch,
 )
 from domain_pipeline.prepare.source_items import SourceItemHandoff
-from domain_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
+from domain_pipeline.prepare.sources.parser import DomainListParser
 from domain_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
     load_worker_aggregate_manifest,
@@ -46,17 +46,7 @@ def validate_standalone_manual_additions(
             raise ValueError(
                 f"standalone manual addition already occurs in source: {item.host!r}"
             )
-        parsed = parser.parse_source_item(
-            item.host, file_format=InputFileFormat.PLAIN
-        )
-        if (
-            parsed is None
-            or parsed.error_reason is not None
-            or len(parsed.targets) != 1
-            or parsed.targets[0].error_reason is not None
-            or parsed.targets[0].host != item.host
-            or parsed.targets[0].registrable_domain != item.registrable_domain
-        ):
+        if not parser.matches_plain_target(item.host, item.registrable_domain):
             raise ValueError(f"invalid standalone manual addition: {item.host!r}")
         seen_manual_hosts.add(item.host)
 
@@ -93,6 +83,8 @@ class AggregateStatusBarrierBuilder:
 
 @dataclasses.dataclass(frozen=True)
 class VerifiedAggregateInputs:
+    """Prepared inputs and finalized worker manifests checked for one batch."""
+
     prepare_manifest: PrepareAggregateManifest
     source_items: SourceItemHandoff
     worker_manifests: list[WorkerAggregateManifest]
@@ -113,10 +105,9 @@ class AggregateReadinessChecker:
         )
         manifest_paths = self.worker_manifest_paths(batch_id, state_root=state_root)
         discovered_worker_ids = self.discovered_worker_ids(manifest_paths)
-        expected_worker_ids = set(prepare_manifest.worker_ids)
         worker_ids = list(prepare_manifest.worker_ids)
         self.validate_manifest_id_set(
-            expected_worker_ids=expected_worker_ids,
+            expected_worker_ids=set(worker_ids),
             discovered_worker_ids=discovered_worker_ids,
         )
         status_barrier = self.status_barrier(
@@ -139,7 +130,7 @@ class AggregateReadinessChecker:
             str(payload["worker_id"]): payload
             for payload in status_barrier.status_payloads
         }
-        missing_handoff_worker_ids = sorted(expected_worker_ids - discovered_worker_ids)
+        missing_handoff_worker_ids = sorted(set(worker_ids) - discovered_worker_ids)
         unresolved_missing_handoff_worker_ids = [
             worker_id
             for worker_id in missing_handoff_worker_ids
@@ -187,7 +178,6 @@ class AggregateReadinessChecker:
             diagnostics_path=workflow_paths.batch_source_item_diagnostics_path(
                 batch_id=batch_id
             ),
-            validate_semantics=True,
             excluded_source_hosts=set(prepare_manifest.excluded_source_hosts),
         )
         validate_standalone_manual_additions(

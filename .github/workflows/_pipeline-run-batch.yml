@@ -113,19 +113,16 @@ jobs:
             --batch-id "${{ steps.batch.outputs.batch_id }}" \
             --worker-ids-json '${{ steps.validate.outputs.worker_ids_json }}' \
             --destination .tmp/worker-inputs
-      - name: Validate staged worker inputs
+      - name: Validate staged worker inputs and generate upload steps
         run: |
           ./src/pipeline_run.py handoff-validate-worker-inputs \
             --state-root . --batch-id "${{ steps.batch.outputs.batch_id }}" \
             --worker-ids-json '${{ steps.validate.outputs.worker_ids_json }}' \
-            --destination .tmp/worker-inputs
-      - name: Upload combined worker input artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: workflow-internal-combined-worker-inputs-${{ steps.batch.outputs.batch_id }}
-          path: .tmp/worker-inputs
-          include-hidden-files: true
-          if-no-files-found: error
+            --destination .tmp/worker-inputs \
+            --upload-action .tmp/upload-worker-inputs/action.yml
+      # The runner loads the generated local composite action at this step.
+      - name: Upload worker input artifacts
+        uses: ./.tmp/upload-worker-inputs
       - name: Stage prepared batch artifact
         if: ${{ always() && steps.identity.outcome == 'success' }}
         env:
@@ -142,7 +139,7 @@ jobs:
         if: ${{ always() && steps.identity.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: workflow-internal-prepared-batch-${{ steps.identity.outputs.batch_id }}
+          name: prepare-to-aggregate_${{ steps.identity.outputs.batch_id }}
           path: .tmp/prepared_batch
           include-hidden-files: true
           if-no-files-found: ignore
@@ -267,12 +264,12 @@ jobs:
             --wal-path .workflow_state/runtime/cache/check-cache.sqlite3-wal \
             --shm-path .workflow_state/runtime/cache/check-cache.sqlite3-shm \
             | tee -a "${worker_cache_log_path}"
-      - name: Download combined worker input artifact
+      - name: Download worker input artifact
         id: download_worker_input
         uses: actions/download-artifact@v8
         with:
-          name: workflow-internal-combined-worker-inputs-${{ needs.prepare_run.outputs.batch_id }}
-          path: .tmp/combined-worker-inputs
+          name: prepare-to-worker_${{ matrix.worker_id }}_${{ needs.prepare_run.outputs.batch_id }}
+          path: .tmp/worker-input
       - name: Restore worker input state
         id: restore_worker_input
         run: |
@@ -281,7 +278,7 @@ jobs:
             --state-root . --handoff prepare-worker \
             --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
             --worker-id "${{ matrix.worker_id }}" --config-name "${{ inputs.config_name }}" \
-            --archive ".tmp/combined-worker-inputs/${{ matrix.worker_id }}"
+            --archive .tmp/worker-input
       - name: Initialize worker statuses
         id: init
         continue-on-error: true
@@ -495,7 +492,7 @@ jobs:
         if: ${{ always() && steps.stage_worker_bundle.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: workflow-internal-worker-bundle-${{ needs.prepare_run.outputs.batch_id }}-${{ matrix.worker_id }}
+          name: worker-to-aggregate_${{ matrix.worker_id }}_${{ needs.prepare_run.outputs.batch_id }}
           path: .tmp/worker_artifact_bundle
           include-hidden-files: true
           if-no-files-found: error
@@ -678,7 +675,7 @@ jobs:
       - name: Download prepared batch artifact
         uses: actions/download-artifact@v8
         with:
-          name: workflow-internal-prepared-batch-${{ needs.prepare_run.outputs.batch_id }}
+          name: prepare-to-aggregate_${{ needs.prepare_run.outputs.batch_id }}
           path: .tmp/downloads/prepared
       - name: Select and download worker bundles
         env:
@@ -698,9 +695,11 @@ jobs:
           batch_id="${{ needs.prepare_run.outputs.batch_id }}"
           ./src/pipeline_run.py handoff-restore --state-root . --handoff prepare-aggregate \
             --batch-id "$batch_id" --config-name "${{ inputs.config_name }}" --archive .tmp/downloads/prepared
-          for worker_dir in ".tmp/downloads/workflow-internal-worker-bundle-${batch_id}-"*; do
+          for worker_dir in .tmp/downloads/worker-to-aggregate_*_"${batch_id}"; do
             [ -d "${worker_dir}" ] || continue
-            worker_id="${worker_dir##*/workflow-internal-worker-bundle-${batch_id}-}"
+            artifact_name="${worker_dir##*/}"
+            worker_id="${artifact_name#worker-to-aggregate_}"
+            worker_id="${worker_id%_"${batch_id}"}"
             ./src/pipeline_run.py handoff-restore --state-root . --handoff worker-aggregate \
               --batch-id "$batch_id" --worker-id "$worker_id" --archive "$worker_dir"
           done
@@ -799,10 +798,12 @@ jobs:
           copy_if_present \
             "${CACHE_LOG_PATH}" \
             "${artifact_root}/runtime-logs/${{ inputs.config_name }}--cache.log"
-          for worker_dir in .tmp/downloads/workflow-internal-worker-bundle-${{ needs.prepare_run.outputs.batch_id }}-*; do
+          batch_id="${{ needs.prepare_run.outputs.batch_id }}"
+          for worker_dir in .tmp/downloads/worker-to-aggregate_*_"${batch_id}"; do
             [ -d "${worker_dir}" ] || continue
             artifact_name="${worker_dir##*/}"
-            worker_id="${artifact_name#workflow-internal-worker-bundle-${{ needs.prepare_run.outputs.batch_id }}-}"
+            worker_id="${artifact_name#worker-to-aggregate_}"
+            worker_id="${worker_id%_"${batch_id}"}"
             ./src/pipeline_run.py handoff-export-diagnostic \
               --handoff worker-aggregate --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
               --worker-id "$worker_id" --archive "$worker_dir" --kind worker-log \

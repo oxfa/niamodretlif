@@ -30,6 +30,10 @@ def _freeze_profile_settings(value: Any) -> Any:
     return value
 
 
+def _optional_profile(profiles: list[Any], index: int | None) -> Any:
+    return profiles[index] if index is not None else None
+
+
 class RuntimeItemLoader:
     """Resolve validated assignments to runtime items with shared profile settings."""
 
@@ -55,8 +59,6 @@ class RuntimeItemLoader:
         for registrable_domain, root in sorted(roots.items()):
             items: list[ParsedInputDomain] = []
             for input_domain, domain in sorted(root.input_domains.items()):
-                host_profile_id = domain.host_resolution_profile_id
-                ip_profile_id = domain.ip_location_profile_id
                 manual_routing = domain.manual_routing
                 items.append(
                     ParsedInputDomain(
@@ -72,15 +74,11 @@ class RuntimeItemLoader:
                             ),
                             manually_added=manual_routing.manually_added,
                         ),
-                        host_resolution_profile=(
-                            host_profiles[host_profile_id]
-                            if host_profile_id is not None
-                            else None
+                        host_resolution_profile=_optional_profile(
+                            host_profiles, domain.host_resolution_profile_id
                         ),
-                        ip_location_profile=(
-                            ip_profiles[ip_profile_id]
-                            if ip_profile_id is not None
-                            else None
+                        ip_location_profile=_optional_profile(
+                            ip_profiles, domain.ip_location_profile_id
                         ),
                     )
                 )

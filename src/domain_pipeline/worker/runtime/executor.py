@@ -156,11 +156,12 @@ class RuntimeCacheResources:
 
 @dataclasses.dataclass(frozen=True)
 class RuntimeWorkerResources:
-    """Runtime-owned cache and output writer resources."""
+    """Worker-local cache, output, and coordination resources."""
 
     cache: RuntimeCacheResources
     writer: ResultOutputWriter
     dns_coordinator_state: DNSQueryCoordinatorState
+    busy_state: BusyStateRecorder
 
 
 @dataclasses.dataclass(frozen=True)
@@ -348,6 +349,7 @@ class PipelineExecutor:
                 ),
             ),
             dns_coordinator_state=DNSQueryCoordinatorState(),
+            busy_state=BusyStateRecorder(),
         )
         stage_concurrency = _runtime_stage_concurrency_counts(config)
         concurrency_settings = _runtime_stage_concurrency_settings(config)
@@ -370,7 +372,6 @@ class PipelineExecutor:
                 thread_name_prefix="dns-host-resolution",
             ),
         )
-        self.busy_state = BusyStateRecorder()
         self._lookup_services = RuntimeLookupServices(
             dns_cache=RuntimeDNSCacheLookupService(
                 config=config,
@@ -406,6 +407,11 @@ class PipelineExecutor:
     def cache_stats(self) -> Counter[str]:
         """Return mutable runtime cache counters."""
         return self._resources.cache.stats
+
+    @property
+    def busy_state(self) -> BusyStateRecorder:
+        """Return the worker's shared stage activity recorder."""
+        return self._resources.busy_state
 
     @property
     def stage_concurrency(self) -> RuntimeStageConcurrencyCounts:

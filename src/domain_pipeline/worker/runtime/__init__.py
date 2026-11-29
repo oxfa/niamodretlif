@@ -3,7 +3,32 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .contracts import (
+        CompletedInputDomainResult,
+        DelegationRootWorkItem,
+        HostResolutionWorkItem,
+        IpLocationWorkItem,
+        ParsedInputDomain,
+        RegistrableDomainResult,
+        RuntimeManualRouting,
+    )
+    from .dns_factory import RuntimeDNSCheckerFactory
+    from .executor import PipelineExecutor, run_prepared_pipeline_async
+    from .loading import RuntimeItemLoader
+    from .queues import RuntimeQueueSet
+    from .runner import (
+        WorkerBatchRunner,
+        run_prepared_pipeline,
+        run_worker,
+    )
+    from .stages import (
+        DelegationStage,
+        HostResolutionStage,
+        IpLocationStage,
+    )
 
 _EXPORTS = {
     "CompletedInputDomainResult": "contracts",
@@ -26,7 +51,26 @@ _EXPORTS = {
     "IpLocationStage": "stages",
 }
 
-__all__ = list(_EXPORTS)
+__all__ = [
+    "CompletedInputDomainResult",
+    "DelegationRootWorkItem",
+    "HostResolutionWorkItem",
+    "IpLocationWorkItem",
+    "ParsedInputDomain",
+    "RegistrableDomainResult",
+    "RuntimeManualRouting",
+    "RuntimeDNSCheckerFactory",
+    "PipelineExecutor",
+    "run_prepared_pipeline_async",
+    "RuntimeItemLoader",
+    "RuntimeQueueSet",
+    "WorkerBatchRunner",
+    "run_prepared_pipeline",
+    "run_worker",
+    "DelegationStage",
+    "HostResolutionStage",
+    "IpLocationStage",
+]
 
 
 def __getattr__(name: str) -> Any:

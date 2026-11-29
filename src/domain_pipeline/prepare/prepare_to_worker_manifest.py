@@ -30,11 +30,7 @@ from domain_pipeline.paths.layout import PathLayout
 from domain_pipeline.prepare.stage_concurrency import (
     RuntimeStageConcurrencyAdaptiveConfig,
 )
-from domain_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
-from domain_pipeline.worker.ip_location.constants import (
-    IP_LOCATION_PROVIDER_GEOJS,
-    IP_LOCATION_PROVIDER_IPINFO_LITE,
-)
+from domain_pipeline.prepare.sources.parser import DomainListParser
 
 
 class PrepareWorkerModel(BaseModel):
@@ -136,10 +132,7 @@ class WorkerRuntimeIpLocationProfile(PrepareWorkerModel):
     cache_ttl_days: int
     policy: WorkerRuntimeLocationPolicyProfile
     requires_region_lookup: bool
-    effective_provider: Literal[
-        IP_LOCATION_PROVIDER_IPINFO_LITE,
-        IP_LOCATION_PROVIDER_GEOJS,
-    ]
+    effective_provider: Literal["ipinfo_lite", "geojs"]
 
 
 class PreparedRuntimeProfiles(PrepareWorkerModel):
@@ -230,33 +223,13 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
             used[stage].add(index)
 
         for root_key, root_work in self.delegation_roots.items():
-            parsed_root = parser.parse_source_item(
-                root_key, file_format=InputFileFormat.PLAIN
-            )
-            if (
-                parsed_root is None
-                or parsed_root.error_reason is not None
-                or len(parsed_root.targets) != 1
-                or parsed_root.targets[0].error_reason is not None
-                or parsed_root.targets[0].host != root_key
-                or parsed_root.targets[0].registrable_domain != root_key
-            ):
+            if not parser.matches_plain_target(root_key, root_key):
                 raise ValueError(
                     f"delegation_roots key is not a registrable domain: {root_key!r}"
                 )
             record_profile("delegation", root_work.delegation_profile_id, root_key)
             for input_domain, work in root_work.input_domains.items():
-                parsed_input = parser.parse_source_item(
-                    input_domain, file_format=InputFileFormat.PLAIN
-                )
-                if (
-                    parsed_input is None
-                    or parsed_input.error_reason is not None
-                    or len(parsed_input.targets) != 1
-                    or parsed_input.targets[0].error_reason is not None
-                    or parsed_input.targets[0].host != input_domain
-                    or parsed_input.targets[0].registrable_domain != root_key
-                ):
+                if not parser.matches_plain_target(input_domain, root_key):
                     raise ValueError(
                         "input domain does not match its registrable root: "
                         f"{input_domain!r} under {root_key!r}"
@@ -553,16 +526,13 @@ def _worker_runtime_with_paths(
         runtime["cache"]["baseline_cache_file"] = (
             relative.workflow_state.runtime_cache_path().as_posix()
         )
-        runtime["output_spec"] = {
-            name: getattr(wp, name).as_posix()
-            for name in (
-                "result_root",
-                "unactionable",
-                "review",
-                "domain_results",
-                "cache",
-            )
-        }
+        runtime["output_spec"] = WorkerOutputSpec(
+            result_root=wp.result_root.as_posix(),
+            unactionable=wp.unactionable.as_posix(),
+            review=wp.review.as_posix(),
+            domain_results=wp.domain_results.as_posix(),
+            cache=wp.cache.as_posix(),
+        ).model_dump(mode="json")
         runtime["debug_log_path"] = wp.debug_log.as_posix()
     except (KeyError, TypeError) as exc:
         raise ValueError("invalid prepare worker runtime configuration") from exc

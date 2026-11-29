@@ -97,7 +97,7 @@ class WorkerStatusLifecycle:
                         failure_reason=failure_reason,
                     )
                 )
-            except Exception as status_exc:
+            except (OSError, ValueError) as status_exc:
                 return {
                     "batch_id": batch_id,
                     "worker_id": worker_id,
@@ -146,7 +146,7 @@ class WorkerStatusLifecycle:
                     )
                 ),
             )
-        except Exception as status_exc:
+        except (OSError, ValueError) as status_exc:
             failure_reason = (
                 "unable to initialize worker status: "
                 + (str(status_exc).strip() or status_exc.__class__.__name__)
@@ -162,7 +162,7 @@ class WorkerStatusLifecycle:
                 result_status_path: str | None = self.store.status_relative_path(
                     batch_id=batch_id, worker_id=worker_id
                 )
-            except Exception as failure_status_exc:
+            except (OSError, ValueError) as failure_status_exc:
                 status_recording_error = (
                     str(failure_status_exc).strip()
                     or failure_status_exc.__class__.__name__
@@ -370,5 +370,3 @@ def initialize_worker_statuses(
 def finalize_worker_statuses(request: WorkerStatusFinalizeRequest) -> list[str]:
     """Finalize one worker status from the workflow command layer."""
     return WorkerStatusLifecycle().finalize(request)
-
-

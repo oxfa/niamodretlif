@@ -8,6 +8,7 @@
 #   "publicsuffix2>=2.20191221",
 #   "PyYAML>=6.0",
 #   "pydantic>=2.8,<3",
+#   "typing-extensions",
 # ]
 # ///
 """Executable entry point for the domain pipeline CLI."""

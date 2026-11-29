@@ -9,15 +9,18 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
     ValidationError,
     field_validator,
     model_validator,
+    with_config,
 )
 
 from domain_pipeline.config_namespace import CONFIG_NAMESPACE_PATTERN
 from domain_pipeline.handoff_io import read_csv, read_yaml, write_csv, write_yaml
 from domain_pipeline.paths.layout import PathLayout
 from domain_pipeline.prepare.config.models import validate_unique_output_paths
+from domain_pipeline.worker.output.rows import IPLocationOutputFields
 
 
 def _validate_publish_path(value: str, *, field_name: str) -> str:
@@ -103,7 +106,8 @@ class AggregateOutputSpec(PrepareAggregateModel):
         return [(publish_root / Path(item.path), item.format) for item in self.filtered]
 
 
-class PreparationTerminalRow(PrepareAggregateModel):
+@with_config(ConfigDict(extra="forbid"))
+class PreparationTerminalRow(IPLocationOutputFields):
     """Raw preparation terminal row, including prepare-owned provenance."""
 
     host: str
@@ -118,16 +122,14 @@ class PreparationTerminalRow(PrepareAggregateModel):
     host_resolution_reason: str
     canonical_name: str
     resolved_ips: list[str]
-    ip_location_status: str
-    ip_location_reason: str
-    ip_location_policy_status: str
-    ip_location_policy_reason: str
-    ip_location_provider: str
     ip_location_countries: list[str]
     ip_location_region_codes: list[str]
     ip_location_region_names: list[str]
     source_id: str
     source_input_label: str
+
+
+_PREPARATION_TERMINAL_ROW = TypeAdapter(PreparationTerminalRow)
 
 
 class PrepareAggregateManifest(PrepareAggregateModel):
@@ -156,7 +158,9 @@ class PrepareAggregateManifest(PrepareAggregateModel):
         cls, values: list[dict[str, Any]]
     ) -> list[dict[str, Any]]:
         return [
-            PreparationTerminalRow.model_validate(value).model_dump(mode="json")
+            _PREPARATION_TERMINAL_ROW.dump_python(
+                _PREPARATION_TERMINAL_ROW.validate_python(value), mode="json"
+            )
             for value in values
         ]
 

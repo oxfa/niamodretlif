@@ -92,7 +92,7 @@ class WorkerBatchRunner:
                 worker_id=request.worker_id,
                 state_root=request.state_root,
             )
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             error_reason = self._redact_error_reason(
                 str(exc).strip() or exc.__class__.__name__
             )
@@ -137,7 +137,9 @@ class WorkerBatchRunner:
                     state_root=request.state_root,
                 )
                 if initialized["conclusion"] == STATUS_FAILURE:
-                    reason = str(initialized.get("failure_reason") or "worker initialization failed")
+                    reason = str(
+                        initialized.get("failure_reason") or "worker initialization failed"
+                    )
                     return self._failure_payload(
                         request,
                         reason,
@@ -156,7 +158,7 @@ class WorkerBatchRunner:
                 result_root=result_root,
                 log_path=log_path,
             )
-        except Exception as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             reason = self._redact_error_reason(
                 str(exc).strip() or exc.__class__.__name__
             )
@@ -227,7 +229,7 @@ class WorkerBatchRunner:
                         request=request,
                         prepare_manifest=prepare_manifest,
                     )
-                except Exception as exc:
+                except WorkerRuntimeExecutionError as exc:
                     error_reason = self._redact_error_reason(
                         str(exc).strip() or exc.__class__.__name__
                     )
@@ -238,7 +240,7 @@ class WorkerBatchRunner:
                         request=request,
                         failure_reason=error_reason,
                     )
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             capture_reason = self._redact_error_reason(
                 str(exc).strip() or exc.__class__.__name__
             )
@@ -335,7 +337,7 @@ class WorkerBatchRunner:
                 )
             )
             return status_path, None
-        except Exception as exc:
+        except (OSError, ValueError) as exc:
             status_error = self._redact_error_reason(
                 str(exc).strip() or exc.__class__.__name__
             )

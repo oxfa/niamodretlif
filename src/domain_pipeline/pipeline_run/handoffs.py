@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from dataclasses import dataclass
@@ -72,9 +73,14 @@ def stage_worker_inputs(
 
 
 def validate_worker_inputs(
-    *, state_root: Path, batch_id: str, worker_ids_json: str, destination: Path
+    *,
+    state_root: Path,
+    batch_id: str,
+    worker_ids_json: str,
+    destination: Path,
+    upload_action: Path | None = None,
 ) -> None:
-    """Validate the complete staged worker set against class-declared paths."""
+    """Validate the complete staged worker set before optionally writing upload steps."""
     worker_ids = json.loads(worker_ids_json)
     if (
         not isinstance(worker_ids, list)
@@ -97,6 +103,39 @@ def validate_worker_inputs(
         actual = {p.relative_to(root) for p in root.rglob("*") if p.is_file()}
         if actual != expected or any(p.is_symlink() for p in root.rglob("*")):
             raise ValueError(f"invalid staged worker files: {worker}")
+    if upload_action is not None:
+        _write_worker_input_upload_action(upload_action, destination, batch_id, worker_ids)
+
+
+def _write_worker_input_upload_action(
+    action_path: Path, staging_root: Path, batch_id: str, worker_ids: list[str]
+) -> None:
+    if not re.fullmatch(r"batch-[0-9]+-attempt-[0-9]+", batch_id) or any(
+        not re.fullmatch(r"worker-[0-9]+", worker) for worker in worker_ids
+    ):
+        raise ValueError("invalid batch or worker ID for artifact upload")
+    if re.search(r"[\r\n*?\[\]{}]", staging_root.as_posix()):
+        raise ValueError("artifact upload requires a literal worker staging path")
+    steps = [
+        {
+            "name": f"Upload input for {worker}",
+            "uses": "actions/upload-artifact@v7",
+            "with": {
+                "name": f"prepare-to-worker_{worker}_{batch_id}",
+                "path": (staging_root / worker).as_posix(),
+                "include-hidden-files": "true",
+                "if-no-files-found": "error",
+            },
+        }
+        for worker in worker_ids
+    ]
+    action = {
+        "name": "Upload prepared worker inputs",
+        "description": "Upload one staged input artifact per configured worker",
+        "runs": {"using": "composite", "steps": steps},
+    }
+    action_path.parent.mkdir(parents=True, exist_ok=True)
+    action_path.write_text(yaml.safe_dump(action, sort_keys=False), encoding="utf-8")
 
 
 def _validate_identity(
@@ -182,39 +221,49 @@ def _validate_archive(source: Path, *, handoff: str, members: tuple[HandoffMembe
                 raise ValueError(f"invalid handoff entry: {item}")
 
 
+def _validate_worker_input_identity(
+    source: Path, *, state_root: Path, layout: PathLayout, request: HandoffRequest
+) -> None:
+    state = layout.workflow_state
+    batch_id, worker_id = request.batch_id, request.worker_id
+    if worker_id is None:
+        raise ValueError("worker ID is required for worker handoff")
+    if request.config_name is None:
+        raise ValueError("worker config name is required")
+    runtime_path = state.prepare_worker_config_path(batch_id=batch_id, worker_id=worker_id)
+    archived_runtime = source / runtime_path.relative_to(state_root)
+    try:
+        runtime = read_strict_json(archived_runtime)
+    except ValueError as exc:
+        raise ValueError(f"handoff identity mismatch: {archived_runtime}") from exc
+    _validate_identity(
+        archived_runtime,
+        runtime,
+        batch_id=batch_id,
+        worker_id=worker_id,
+        config_name=request.config_name,
+    )
+    identity_path = state.prepare_worker_identity_path(
+        batch_id=batch_id, worker_id=worker_id
+    )
+    archived_identity = source / identity_path.relative_to(state_root)
+    try:
+        identity = read_strict_json(archived_identity)
+    except ValueError as exc:
+        raise ValueError(f"handoff identity mismatch: {identity_path}") from exc
+    if identity != {"batch_id": batch_id, "worker_id": worker_id}:
+        raise ValueError(f"handoff identity mismatch: {identity_path}")
+
+
 def _validate_restored_identity(
     source: Path, *, state_root: Path, layout: PathLayout, request: HandoffRequest
 ) -> None:
     state = layout.workflow_state
     handoff, batch_id, worker_id = request.handoff, request.batch_id, request.worker_id
     if handoff == "prepare-worker":
-        if worker_id is None:
-            raise ValueError("worker ID is required for worker handoff")
-        if request.config_name is None:
-            raise ValueError("worker config name is required")
-        runtime_path = state.prepare_worker_config_path(batch_id=batch_id, worker_id=worker_id)
-        archived_runtime = source / runtime_path.relative_to(state_root)
-        try:
-            runtime = read_strict_json(archived_runtime)
-        except ValueError as exc:
-            raise ValueError(f"handoff identity mismatch: {archived_runtime}") from exc
-        _validate_identity(
-            archived_runtime,
-            runtime,
-            batch_id=batch_id,
-            worker_id=worker_id,
-            config_name=request.config_name,
+        _validate_worker_input_identity(
+            source, state_root=state_root, layout=layout, request=request
         )
-        identity_path = state.prepare_worker_identity_path(
-            batch_id=batch_id, worker_id=worker_id
-        )
-        archived_identity = source / identity_path.relative_to(state_root)
-        try:
-            identity = read_strict_json(archived_identity)
-        except ValueError as exc:
-            raise ValueError(f"handoff identity mismatch: {identity_path}") from exc
-        if identity != {"batch_id": batch_id, "worker_id": worker_id}:
-            raise ValueError(f"handoff identity mismatch: {identity_path}")
     elif handoff == "prepare-aggregate":
         if request.config_name is None:
             raise ValueError("aggregate config name is required")
@@ -314,6 +363,32 @@ def export_diagnostic(
         shutil.copy2(source, destination)
 
 
+def _verified_prepare_members(
+    state_root: Path, layout: PathLayout, request: HandoffRequest,
+    members: tuple[HandoffMember, ...],
+) -> tuple[HandoffMember, ...]:
+    if request.require_runtime:
+        config = layout.workflow_state.prepare_aggregate_config_path(
+            batch_id=request.batch_id
+        )
+        _validate_prepare_aggregate_identity(
+            config,
+            batch_id=request.batch_id,
+            config_name=request.config_name,
+        )
+    try:
+        _validate_sources(state_root, batch_id=request.batch_id)
+    except (ValueError, OSError, UnicodeError) as exc:
+        if request.require_runtime:
+            raise
+        source_paths = set(_source_paths(state_root, batch_id=request.batch_id))
+        members = tuple(
+            member for member in members if member.source not in source_paths
+        )
+        print(f"Skipping unverified source items: {exc}", file=sys.stderr)
+    return members
+
+
 def stage_handoff(
     *,
     state_root: Path,
@@ -344,25 +419,7 @@ def stage_handoff(
             raise FileNotFoundError(f"required handoff member missing: {member.source}")
         _check_source_file(state_root, member.source)
     if request.handoff == "prepare-aggregate":
-        if request.require_runtime:
-            config = layout.workflow_state.prepare_aggregate_config_path(
-                batch_id=request.batch_id
-            )
-            _validate_prepare_aggregate_identity(
-                config,
-                batch_id=request.batch_id,
-                config_name=request.config_name,
-            )
-        try:
-            _validate_sources(state_root, batch_id=request.batch_id)
-        except (ValueError, OSError, UnicodeError) as exc:
-            if request.require_runtime:
-                raise
-            source_paths = set(_source_paths(state_root, batch_id=request.batch_id))
-            members = tuple(
-                member for member in members if member.source not in source_paths
-            )
-            print(f"Skipping unverified source items: {exc}", file=sys.stderr)
+        members = _verified_prepare_members(state_root, layout, request, members)
     if destination.exists() and any(destination.iterdir()):
         raise ValueError(f"handoff staging directory is not empty: {destination}")
     destination.mkdir(parents=True, exist_ok=True)

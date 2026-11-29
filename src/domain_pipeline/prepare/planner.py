@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections import defaultdict
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from domain_pipeline.prepare.models import (
     MANUALLY_SELECTED_FOR_FILTERED_SOURCE_ID,
     PreparedInputDomainPlan,
     PreparedInputSet,
+    PreparedSources,
     PreparedManualRouting,
     PreparedRootPlan,
 )
@@ -55,6 +57,14 @@ class _PreparedSourceContext:
 
 
 @dataclasses.dataclass
+class _SourceParseProgress:
+    """Source parse outputs and their entry count while planning a batch."""
+
+    entry_count: int = 0
+    files: dict[str, ParsedSourceFile] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
 class PreparationCollections:
     """Mutable collections built while preparing one config."""
 
@@ -66,10 +76,7 @@ class PreparationCollections:
     )
     terminal_rows: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     matched_hosts: set[str] = dataclasses.field(default_factory=set)
-    parsed_source_entry_count: int = 0
-    parsed_source_files: dict[str, ParsedSourceFile] = dataclasses.field(
-        default_factory=dict
-    )
+    parse_progress: _SourceParseProgress = dataclasses.field(default_factory=_SourceParseProgress)
 
 
 @dataclasses.dataclass
@@ -197,7 +204,7 @@ class PreparationPlanner:
 
         self._append_missing_manually_selected_rows(state)
 
-        root_plans = self._root_plans(
+        root_plans = self.plan_roots(
             source_jobs_by_id=state.source_jobs_by_id,
             entries_by_host=state.collections.entries_by_host,
             source_ids_by_host=state.collections.source_ids_by_host,
@@ -205,23 +212,25 @@ class PreparationPlanner:
         )
         return PreparedInputSet(
             config=config,
-            source_jobs_by_id=state.source_jobs_by_id,
-            parsed_source_entry_count=state.collections.parsed_source_entry_count,
-            entries_by_source=dict(entries_by_source),
+            sources=PreparedSources(
+                jobs_by_id=state.source_jobs_by_id,
+                parsed_entry_count=state.collections.parse_progress.entry_count,
+                entries_by_source=dict(entries_by_source),
+                source_ids_by_host={
+                    host: tuple(sorted(source_ids))
+                    for host, source_ids in state.collections.source_ids_by_host.items()
+                },
+                parsed_files=dict(state.collections.parse_progress.files),
+            ),
             manual_routing_by_host=dict(state.collections.manual_routing_by_host),
             root_plans=root_plans,
             preparation_terminal_rows=state.collections.terminal_rows,
-            source_ids_by_host={
-                host: tuple(sorted(source_ids))
-                for host, source_ids in state.collections.source_ids_by_host.items()
-            },
             manually_added_entries=dict(
                 state.manual_inputs.manually_added_entries
             ),
             excluded_source_hosts=set(
                 state.manual_inputs.manually_excluded_from_sources_entries
             ),
-            parsed_source_files=dict(state.collections.parsed_source_files),
         )
 
     def _collect_configured_source_entries(self, state: PreparationState) -> None:
@@ -234,12 +243,12 @@ class PreparationPlanner:
                 source_name=job.input_label,
                 forced_format=forced_format,
             )
-            state.collections.parsed_source_files[job.source_id] = parsed_source_file
+            state.collections.parse_progress.files[job.source_id] = parsed_source_file
             for entry in state.parser.entries_from_parsed_source_file(
                 parsed_source_file
             ):
                 host = entry.host
-                state.collections.parsed_source_entry_count += 1
+                state.collections.parse_progress.entry_count += 1
                 state.collections.matched_hosts.add(host)
                 if host in excluded_hosts:
                     continue
@@ -352,154 +361,140 @@ class PreparationPlanner:
                 )
             )
 
-    def _root_plans(
+    def plan_roots(
         self,
         *,
         source_jobs_by_id: dict[str, SourceJob],
         entries_by_host: dict[str, DomainEntry],
-        source_ids_by_host: dict[str, set[str] | tuple[str, ...]],
+        source_ids_by_host: Mapping[str, Collection[str]],
         manual_routing_by_host: dict[str, PreparedManualRouting],
     ) -> dict[str, PreparedRootPlan]:
+        """Group prepared entries by root and resolve their effective profiles."""
         root_entries: dict[str, dict[str, DomainEntry]] = defaultdict(dict)
         for host, entry in entries_by_host.items():
             if entry.registrable_domain:
                 root_entries[entry.registrable_domain][host] = entry
 
         root_plans: dict[str, PreparedRootPlan] = {}
-        for registrable_domain, entries in sorted(root_entries.items()):
-            delegation_profiles_by_source: dict[str, dict[str, Any]] = {}
-            for host in sorted(entries):
-                source_ids = tuple(sorted(source_ids_by_host.get(host, ())))
-                routing = manual_routing_by_host.get(host, PreparedManualRouting())
-                if routing.manually_added and not source_ids:
-                    source_ids = tuple(sorted(source_jobs_by_id))
-                for source_id in source_ids:
-                    delegation_profiles_by_source[source_id] = (
-                        effective_delegation_profile(
-                            source_jobs_by_id[source_id].config
-                        )
+        for root, entries in sorted(root_entries.items()):
+            delegation_sources = {
+                source_id
+                for host in entries
+                for source_id in (
+                    source_ids_by_host.get(host, ())
+                    or (
+                        source_jobs_by_id
+                        if manual_routing_by_host.get(host, PreparedManualRouting()).manually_added
+                        else ()
                     )
-
-            profile_keys = {
-                _profile_key(profile)
-                for profile in delegation_profiles_by_source.values()
+                )
             }
-            if len(profile_keys) > 1:
-                raise ValueError(
-                    conflicting_delegation_behavior_message(
-                        registrable_domain, delegation_profiles_by_source
-                    )
-                )
-            if not delegation_profiles_by_source:
-                raise ValueError(
-                    f"registrable domain {registrable_domain!r} has no effective "
-                    "delegation profile"
-                )
-            delegation_profile = delegation_profiles_by_source[
-                sorted(delegation_profiles_by_source)[0]
-            ]
-
-            input_domains: dict[str, PreparedInputDomainPlan] = {}
-            for host, entry in sorted(entries.items()):
-                routing = manual_routing_by_host.get(host, PreparedManualRouting())
-                host_profile: dict[str, Any] | None = None
-                ip_profile: dict[str, Any] | None = None
-                if not (
-                    routing.manually_selected_for_filtered or routing.manually_added
-                ):
-                    source_ids = tuple(sorted(source_ids_by_host.get(host, ())))
-                    if not source_ids:
-                        raise ValueError(
-                            f"ordinary input domain {host!r} has no source profile"
-                        )
-                    source_configs = [
-                        source_jobs_by_id[source_id].config
-                        for source_id in source_ids
-                    ]
-                    host_enabled = {
-                        bool(source["host_resolution"].get("enabled", False))
-                        for source in source_configs
-                    }
-                    if len(host_enabled) > 1:
-                        raise _domain_profile_conflict(
-                            registrable_domain,
-                            host,
-                            source_ids,
-                            "different host-resolution enablement",
-                        )
-                    if True in host_enabled:
-                        effective_host_profiles = {
-                            source_id: effective_host_resolution_profile(
-                                source_jobs_by_id[source_id].config
-                            )
-                            for source_id in source_ids
-                        }
-                        host_profile_keys = {
-                            _profile_key(
-                                profile
-                                if host == registrable_domain
-                                else {
-                                    key: value
-                                    for key, value in profile.items()
-                                    if key
-                                    != "resolve_www_for_registrable_domain"
-                                }
-                            )
-                            for profile in effective_host_profiles.values()
-                        }
-                        if len(host_profile_keys) > 1:
-                            raise _domain_profile_conflict(
-                                registrable_domain,
-                                host,
-                                source_ids,
-                                "different effective host-resolution profile",
-                            )
-                        host_profile = effective_host_profiles[source_ids[0]]
-
-                        ip_enabled = {
-                            bool(source["ip_location"].get("enabled", False))
-                            for source in source_configs
-                        }
-                        if len(ip_enabled) > 1:
-                            raise _domain_profile_conflict(
-                                registrable_domain,
-                                host,
-                                source_ids,
-                                "different IP-location enablement",
-                            )
-                        if True in ip_enabled:
-                            effective_ip_profiles = {
-                                source_id: effective_ip_location_profile(
-                                    source_jobs_by_id[source_id].config
-                                )
-                                for source_id in source_ids
-                            }
-                            if len(
-                                {
-                                    _profile_key(profile)
-                                    for profile in effective_ip_profiles.values()
-                                }
-                            ) > 1:
-                                raise _domain_profile_conflict(
-                                    registrable_domain,
-                                    host,
-                                    source_ids,
-                                    "different effective IP-location profile",
-                                )
-                            ip_profile = effective_ip_profiles[source_ids[0]]
-                input_domains[host] = PreparedInputDomainPlan(
-                    host=entry.host,
-                    manual_routing=routing,
-                    host_resolution_profile=host_profile,
-                    ip_location_profile=ip_profile,
-                )
-
-            root_plans[registrable_domain] = PreparedRootPlan(
-                registrable_domain=registrable_domain,
-                delegation_profile=delegation_profile,
-                input_domains=input_domains,
+            delegation = _root_delegation_profile(root, delegation_sources, source_jobs_by_id)
+            root_plans[root] = PreparedRootPlan(
+                registrable_domain=root,
+                delegation_profile=delegation,
+                input_domains=_plan_input_domains(
+                    root, entries, source_jobs_by_id, source_ids_by_host, manual_routing_by_host
+                ),
             )
         return root_plans
+
+
+def _plan_input_domains(
+    root: str,
+    entries: Mapping[str, DomainEntry],
+    source_jobs_by_id: Mapping[str, SourceJob],
+    source_ids_by_host: Mapping[str, Collection[str]],
+    manual_routing_by_host: Mapping[str, PreparedManualRouting],
+) -> dict[str, PreparedInputDomainPlan]:
+    input_domains: dict[str, PreparedInputDomainPlan] = {}
+    for host, entry in sorted(entries.items()):
+        routing = manual_routing_by_host.get(host, PreparedManualRouting())
+        host_profile = ip_profile = None
+        if not (routing.manually_selected_for_filtered or routing.manually_added):
+            source_configs = {
+                source_id: source_jobs_by_id[source_id].config
+                for source_id in sorted(source_ids_by_host.get(host, ()))
+            }
+            host_profile, ip_profile = _effective_domain_profiles(
+                root, host, source_configs
+            )
+        input_domains[host] = PreparedInputDomainPlan(
+            host=entry.host,
+            manual_routing=routing,
+            host_resolution_profile=host_profile,
+            ip_location_profile=ip_profile,
+        )
+    return input_domains
+
+
+def _root_delegation_profile(
+    root: str, source_ids: set[str], source_jobs: Mapping[str, SourceJob]
+) -> dict[str, Any]:
+    profiles = {
+        source_id: effective_delegation_profile(source_jobs[source_id].config)
+        for source_id in sorted(source_ids)
+    }
+    if not profiles:
+        raise ValueError(f"registrable domain {root!r} has no effective delegation profile")
+    if len({_profile_key(profile) for profile in profiles.values()}) > 1:
+        raise ValueError(conflicting_delegation_behavior_message(root, profiles))
+    return next(iter(profiles.values()))
+
+
+def _effective_domain_profiles(
+    root: str, host: str, source_configs: dict[str, dict[str, Any]]
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if not source_configs:
+        raise ValueError(f"ordinary input domain {host!r} has no source profile")
+    source_ids = tuple(source_configs)
+    host_enabled = {
+        bool(source["host_resolution"].get("enabled", False))
+        for source in source_configs.values()
+    }
+    if len(host_enabled) > 1:
+        raise _domain_profile_conflict(
+            root, host, source_ids, "different host-resolution enablement"
+        )
+    if True not in host_enabled:
+        return None, None
+    host_profiles = [
+        effective_host_resolution_profile(source) for source in source_configs.values()
+    ]
+    comparable = (
+        host_profiles if host == root else [
+            {
+                key: value for key, value in profile.items()
+                if key != "resolve_www_for_registrable_domain"
+            }
+            for profile in host_profiles
+        ]
+    )
+    if len({_profile_key(profile) for profile in comparable}) > 1:
+        raise _domain_profile_conflict(
+            root, host, source_ids, "different effective host-resolution profile"
+        )
+    return host_profiles[0], _effective_ip_profile(root, host, source_configs)
+
+
+def _effective_ip_profile(
+    root: str, host: str, source_configs: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    ip_enabled = {
+        bool(source["ip_location"].get("enabled", False)) for source in source_configs.values()
+    }
+    if len(ip_enabled) > 1:
+        raise _domain_profile_conflict(
+            root, host, tuple(source_configs), "different IP-location enablement"
+        )
+    if True not in ip_enabled:
+        return None
+    profiles = [effective_ip_location_profile(source) for source in source_configs.values()]
+    if len({_profile_key(profile) for profile in profiles}) > 1:
+        raise _domain_profile_conflict(
+            root, host, tuple(source_configs), "different effective IP-location profile"
+        )
+    return profiles[0]
 
 
 def _profile_key(profile: dict[str, Any]) -> str:

@@ -21,6 +21,7 @@ from pydantic import (
 from domain_pipeline.handoff_io import (
     read_csv,
     read_yaml,
+    write_compact_json,
     write_csv,
     write_yaml,
 )
@@ -29,7 +30,7 @@ from domain_pipeline.prepare.prepare_to_worker_manifest import (
     PrepareWorkerManifest,
     load_prepare_worker_manifest_for_worker,
 )
-from domain_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
+from domain_pipeline.prepare.sources.parser import DomainEntry, DomainListParser, InputFileFormat
 from domain_pipeline.routing.policies import DelegationRoutingPolicy, ROUTE_REASON_TEXT
 from domain_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
 from domain_pipeline.worker.delegation.lookup import (
@@ -318,8 +319,7 @@ def project_worker_review_rows(manifest: WorkerAggregateManifest) -> list[Review
         projected.append(
             projector.project(
                 build_worker_result_row(
-                    host=result.input_domain,
-                    registrable_domain=result.registrable_domain,
+                    entry=DomainEntry(result.input_domain, result.registrable_domain),
                     route=result.route,
                     route_code=result.route_code,
                     route_reason=result.route_reason,
@@ -763,12 +763,11 @@ def finalize_worker_aggregate_handoff(
     if prepare_manifest is None:
         raise RuntimeError("prepare worker manifest loader returned no manifest")
     paths = prepare_manifest.resolve_paths(state_root)
-    expected_input_domains_by_root = _expected_input_domains_by_root(prepare_manifest)
     unactionable_domains = _read_text_values(paths["unactionable"])
     review_rows = _read_review_rows(paths["review"])
     envelope = _read_jsonl_result_envelope(paths["domain_results"])
     validate_worker_domain_results(
-        expected_input_domains_by_root=expected_input_domains_by_root,
+        expected_input_domains_by_root=_expected_input_domains_by_root(prepare_manifest),
         envelope=envelope,
     )
     _validate_worker_domain_outputs(
@@ -777,8 +776,7 @@ def finalize_worker_aggregate_handoff(
         review_rows=review_rows,
     )
     path = _manifest_path(batch_id=batch_id, worker_id=worker_id, state_root=state_root)
-    root = path.parent
-    root.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     # Mark the handoff incomplete before replacing any data.
     write_worker_aggregate_manifest(
         WorkerAggregateManifest.empty(
@@ -798,20 +796,9 @@ def finalize_worker_aggregate_handoff(
         tuple(REVIEW_OUTPUT_COLUMNS),
         review_rows,
     )
-    domain_results_path = state_paths.worker_handoff_domain_results_path(
-        batch_id=batch_id, worker_id=worker_id
-    )
-    domain_results_path.parent.mkdir(parents=True, exist_ok=True)
-    domain_results_path.write_text(
-        json.dumps(
-            envelope.model_dump(mode="json"),
-            ensure_ascii=False,
-            allow_nan=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        )
-        + "\n",
-        encoding="utf-8",
+    write_compact_json(
+        state_paths.worker_handoff_domain_results_path(batch_id=batch_id, worker_id=worker_id),
+        envelope.model_dump(mode="json"),
     )
     cache = state_paths.worker_handoff_cache_path(
         batch_id=batch_id, worker_id=worker_id

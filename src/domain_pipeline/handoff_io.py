@@ -6,6 +6,7 @@ import csv
 import json
 import math
 import os
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -154,3 +155,14 @@ def read_csv(path: Path, fields: tuple[str, ...]) -> list[dict[str, str]]:
     if any(None in row or any(value is None for value in row.values()) for row in rows):
         raise ValueError(f"invalid CSV row in {path}")
     return rows
+
+
+def write_jsonl(path: Path, records: Iterable[dict[str, Any]]) -> None:
+    """Write stable, newline-delimited JSON records to a handoff path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        for record in records:
+            handle.write(
+                json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True)
+            )
+            handle.write("\n")

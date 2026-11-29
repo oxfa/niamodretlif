@@ -10,13 +10,14 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from domain_pipeline.handoff_io import read_strict_json, write_json
+from domain_pipeline.handoff_io import read_strict_json, write_json, write_jsonl
 from domain_pipeline.prepare.models import PreparedInputSet
-from domain_pipeline.prepare.sources.jobs import SourceJob
 from domain_pipeline.prepare.sources.parser import (
     DomainListParser,
     InputFileFormat,
+    ParsedSourceFile,
     ParsedSourceItem,
+    ParsedSourceTarget,
 )
 
 _BY_INPUT_DOMAIN = "valid_source_items_by_input_domain"
@@ -24,6 +25,15 @@ _WITHOUT_REGISTRABLE_DOMAIN = (
     "valid_source_items_without_extractable_registrable_domain"
 )
 _ADBLOCK_METADATA = "adblock_metadata"
+
+
+@dataclass
+class _SourceRows:
+    """Rows and parse facts collected together for one source corpus."""
+
+    items: list[dict[str, Any]] = field(default_factory=list)
+    parsed_items: dict[str, ParsedSourceItem] = field(default_factory=dict)
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -69,114 +79,25 @@ class SourceItemHandoff:
         """Build indexed source-item records from prepare's parsed source jobs."""
         excluded_hosts = prepared_inputs.excluded_source_hosts
         source_metadata: list[dict[str, Any]] = []
-        records: list[dict[str, Any]] = []
-        parsed_items: dict[str, ParsedSourceItem] = {}
-        diagnostics: list[dict[str, Any]] = []
+        rows = _SourceRows()
 
-        for source_ordinal, job in enumerate(prepared_inputs.source_jobs_by_id.values()):
-            parsed_source_file = prepared_inputs.parsed_source_files.get(job.source_id)
+        for source_ordinal, job in enumerate(prepared_inputs.sources.jobs_by_id.values()):
+            parsed_source_file = prepared_inputs.sources.parsed_files.get(job.source_id)
             if parsed_source_file is None:
                 raise ValueError(
                     "prepare parse results are missing for configured source "
                     f"{job.source_id!r}"
                 )
-            input_format = parsed_source_file.file_format
-            source_metadata.append(
-                {
-                    "source_ordinal": source_ordinal,
-                    "source_id": job.source_id,
-                    "source_label": job.input_label,
-                    "input_format": input_format.value,
-                }
-            )
-            if input_format in {InputFileFormat.UNKNOWN, InputFileFormat.MIXED}:
-                for source_line in parsed_source_file.lines:
-                    line_number = source_line.line_number
-                    raw_line = source_line.raw_line
-                    if source_line.is_ignored:
-                        continue
-                    diagnostics.append(
-                        _diagnostic(
-                            batch_id=batch_id,
-                            source_ordinal=source_ordinal,
-                            job=job,
-                            line_number=line_number,
-                            input_format=input_format,
-                            raw_text=raw_line,
-                            reason=f"source_file_format_{input_format.value}",
-                        )
-                    )
-                continue
+            metadata = {
+                "source_ordinal": source_ordinal,
+                "source_id": job.source_id,
+                "source_label": job.input_label,
+                "input_format": parsed_source_file.file_format.value,
+            }
+            source_metadata.append(metadata)
+            _compile_source_records(batch_id, metadata, parsed_source_file, excluded_hosts, rows)
 
-            for source_line in parsed_source_file.lines:
-                line_number = source_line.line_number
-                raw_line = source_line.raw_line
-                parsed = source_line.parsed_item
-                if parsed is None:
-                    continue
-                item_id = f"{job.source_id}:{line_number}"
-                if parsed.error_reason is not None:
-                    diagnostics.append(
-                        _diagnostic(
-                            batch_id=batch_id,
-                            source_ordinal=source_ordinal,
-                            job=job,
-                            line_number=line_number,
-                            input_format=input_format,
-                            raw_text=raw_line,
-                            reason=parsed.error_reason,
-                        )
-                    )
-                    continue
-
-                target_associations: list[dict[str, Any]] = []
-                for target_ordinal, target in enumerate(parsed.targets, start=1):
-                    target_associations.append(
-                        {
-                            "association_id": f"{item_id}:target:{target_ordinal}",
-                            "target_ordinal": target_ordinal,
-                            "host": target.host,
-                            "registrable_domain": target.registrable_domain,
-                            "role": target.role,
-                            "error_reason": target.error_reason,
-                            "excluded_from_sources": target.host in excluded_hosts,
-                        }
-                    )
-                    if target.error_reason is not None:
-                        diagnostics.append(
-                            _diagnostic(
-                                batch_id=batch_id,
-                                source_ordinal=source_ordinal,
-                                job=job,
-                                line_number=line_number,
-                                input_format=input_format,
-                                raw_text=raw_line,
-                                reason=target.error_reason,
-                                target_ordinal=target_ordinal,
-                            )
-                        )
-
-                is_metadata = parsed.is_metadata
-                no_target_reason = parsed.no_target_reason
-                if not target_associations and not no_target_reason and not is_metadata:
-                    continue
-                record = {
-                    "item_id": item_id,
-                    "source_ordinal": source_ordinal,
-                    "source_id": job.source_id,
-                    "source_label": job.input_label,
-                    "source_line_number": line_number,
-                    "input_format": input_format.value,
-                    "original_text": raw_line,
-                    "item_kind": parsed.item_kind,
-                    "target_associations": target_associations,
-                    "no_target_reason": no_target_reason,
-                    "is_metadata": is_metadata,
-                }
-                records.append(record)
-                parsed_items[item_id] = parsed
-
-        by_domain, without_domain, adblock_metadata = _index_occurrences(records)
+        by_domain, without_domain, adblock_metadata = _index_occurrences(rows.items)
         index_payload = {
             "batch_id": batch_id,
             "sources": source_metadata,
@@ -186,10 +107,10 @@ class SourceItemHandoff:
         }
         handoff = cls(
             batch_id=batch_id,
-            item_records=tuple(records),
+            item_records=tuple(rows.items),
             index_payload=index_payload,
-            diagnostic_records=tuple(diagnostics),
-            parsed_items_by_id=parsed_items,
+            diagnostic_records=tuple(rows.diagnostics),
+            parsed_items_by_id=rows.parsed_items,
         )
         handoff.validate()
         return handoff
@@ -202,14 +123,13 @@ class SourceItemHandoff:
         items_path: Path,
         index_path: Path,
         diagnostics_path: Path,
-        validate_semantics: bool = False,
         excluded_source_hosts: set[str] | None = None,
     ) -> SourceItemHandoff:
         """Load the prepare-owned aggregate source handoff.
 
-        Semantic reparsing is optional because staging also loads this handoff
-        after prepare has already validated its source inputs. Aggregate
-        readiness enables it at the cross-job trust boundary.
+        Supplying the prepare exclusions enables semantic reparsing at the
+        cross-job trust boundary. The staging caller validates the stored
+        schema and index without reparsing the source text.
         """
         try:
             item_records = tuple(_read_jsonl(items_path))
@@ -235,11 +155,7 @@ class SourceItemHandoff:
                 )
             ),
         )
-        if validate_semantics:
-            if excluded_source_hosts is None:
-                raise ValueError(
-                    "source-item semantic validation requires prepare exclusions"
-                )
+        if excluded_source_hosts is not None:
             parsed_items = handoff.validate_source_semantics(
                 excluded_source_hosts=excluded_source_hosts
             )
@@ -257,7 +173,7 @@ class SourceItemHandoff:
         # The final diagnostics path marks completion of all three files.
         diagnostics_path.unlink(missing_ok=True)
         self.validate()
-        _write_jsonl(items_path, self.item_records)
+        write_jsonl(items_path, self.item_records)
         write_json(index_path, self.index_payload)
         diagnostics_path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(
@@ -267,7 +183,7 @@ class SourceItemHandoff:
         ) as temporary_file:
             temporary_diagnostics = Path(temporary_file.name)
         try:
-            _write_jsonl(temporary_diagnostics, self.diagnostic_records)
+            write_jsonl(temporary_diagnostics, self.diagnostic_records)
             temporary_diagnostics.replace(diagnostics_path)
         finally:
             temporary_diagnostics.unlink(missing_ok=True)
@@ -287,33 +203,7 @@ class SourceItemHandoff:
             raise ValueError("source-item index has unsupported or missing fields")
         if payload["batch_id"] != self.batch_id:
             raise ValueError("source-item index batch identity mismatch")
-        sources = payload["sources"]
-        if not isinstance(sources, list):
-            raise ValueError("source-item index sources must be a list")
-        source_ids: set[str] = set()
-        for ordinal, source in enumerate(sources):
-            if (
-                not isinstance(source, dict)
-                or set(source)
-                != {"source_ordinal", "source_id", "source_label", "input_format"}
-                or type(source["source_ordinal"]) is not int
-                or source["source_ordinal"] != ordinal
-                or any(
-                    not isinstance(source.get(key), str) or not source[key]
-                    for key in ("source_id", "source_label", "input_format")
-                )
-            ):
-                raise ValueError("source-item index contains invalid source metadata")
-            source_id = source["source_id"]
-            if source_id in source_ids:
-                raise ValueError(
-                    f"source-item index contains duplicate source ID: {source_id}"
-                )
-            source_ids.add(source_id)
-            try:
-                InputFileFormat(source["input_format"])
-            except ValueError as exc:
-                raise ValueError("source-item index contains unknown format") from exc
+        sources = _validate_sources_metadata(payload["sources"])
 
         item_ids: set[str] = set()
         for record in self.item_records:
@@ -527,28 +417,139 @@ def _validate_reference_membership(
         remaining.remove(values)
 
 
-def _diagnostic(
-    *,
+def _compile_source_records(
     batch_id: str,
-    source_ordinal: int,
-    job: SourceJob,
-    line_number: int,
-    input_format: InputFileFormat,
-    raw_text: str,
-    reason: str,
-    target_ordinal: int | None = None,
+    metadata: dict[str, Any],
+    source: ParsedSourceFile,
+    excluded_hosts: set[str],
+    rows: _SourceRows,
+) -> None:
+    unsupported = source.file_format in {InputFileFormat.UNKNOWN, InputFileFormat.MIXED}
+    for line in source.lines:
+        location = {
+            **metadata,
+            "source_line_number": line.line_number,
+            "original_text": line.raw_line,
+        }
+        if unsupported:
+            if not line.is_ignored:
+                rows.diagnostics.append(
+                    _diagnostic(
+                        batch_id, location, f"source_file_format_{source.file_format.value}"
+                    )
+                )
+            continue
+        parsed = line.parsed_item
+        if parsed is None:
+            continue
+        if parsed.error_reason is not None:
+            rows.diagnostics.append(_diagnostic(batch_id, location, parsed.error_reason))
+            continue
+        item_id = f"{metadata['source_id']}:{line.line_number}"
+        associations, errors = _target_rows(
+            batch_id, location, item_id, parsed.targets, excluded_hosts
+        )
+        rows.diagnostics.extend(errors)
+        if not (associations or parsed.no_target_reason or parsed.is_metadata):
+            continue
+        rows.items.append(
+            {
+                "item_id": item_id,
+                **location,
+                "item_kind": parsed.item_kind,
+                "target_associations": associations,
+                "no_target_reason": parsed.no_target_reason,
+                "is_metadata": parsed.is_metadata,
+            }
+        )
+        rows.parsed_items[item_id] = parsed
+
+
+def _target_rows(
+    batch_id: str,
+    location: dict[str, Any],
+    item_id: str,
+    targets: tuple[ParsedSourceTarget, ...],
+    excluded_hosts: set[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    associations: list[dict[str, Any]] = []
+    diagnostics: list[dict[str, Any]] = []
+    for ordinal, target in enumerate(targets, start=1):
+        associations.append(
+            {
+                "association_id": f"{item_id}:target:{ordinal}",
+                "target_ordinal": ordinal,
+                "host": target.host,
+                "registrable_domain": target.registrable_domain,
+                "role": target.role,
+                "error_reason": target.error_reason,
+                "excluded_from_sources": target.host in excluded_hosts,
+            }
+        )
+        if target.error_reason is not None:
+            diagnostics.append(_diagnostic(batch_id, location, target.error_reason, ordinal))
+    return associations, diagnostics
+
+
+def _diagnostic(
+    batch_id: str, location: dict[str, Any], reason: str, target_ordinal: int | None = None
 ) -> dict[str, Any]:
     return {
         "batch_id": batch_id,
-        "source_ordinal": source_ordinal,
-        "source_id": job.source_id,
-        "source_label": job.input_label,
-        "source_line_number": line_number,
-        "input_format": input_format.value,
-        "original_text": raw_text,
+        **location,
         "reason": reason,
         "target_ordinal": target_ordinal,
     }
+
+
+def _validate_sources_metadata(sources: Any) -> list[dict[str, Any]]:
+    if not isinstance(sources, list):
+        raise ValueError("source-item index sources must be a list")
+    source_ids: set[str] = set()
+    for ordinal, source in enumerate(sources):
+        if (
+            not isinstance(source, dict)
+            or set(source)
+            != {"source_ordinal", "source_id", "source_label", "input_format"}
+            or not _is_integer_at_least(source["source_ordinal"], 0)
+            or source["source_ordinal"] != ordinal
+            or any(
+                not isinstance(source.get(key), str) or not source[key]
+                for key in ("source_id", "source_label", "input_format")
+            )
+        ):
+            raise ValueError("source-item index contains invalid source metadata")
+        source_id = source["source_id"]
+        if source_id in source_ids:
+            raise ValueError(
+                f"source-item index contains duplicate source ID: {source_id}"
+            )
+        source_ids.add(source_id)
+        try:
+            InputFileFormat(source["input_format"])
+        except ValueError as exc:
+            raise ValueError("source-item index contains unknown format") from exc
+    return sources
+
+
+def _is_nonempty_string(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _is_integer_at_least(value: Any, minimum: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= minimum
+
+
+def _matches_source(record: dict[str, Any], sources: list[dict[str, Any]]) -> bool:
+    ordinal = record["source_ordinal"]
+    return (
+        _is_integer_at_least(ordinal, 0)
+        and ordinal < len(sources)
+        and all(
+            record[key] == sources[ordinal][key]
+            for key in ("source_id", "source_label", "input_format")
+        )
+    )
 
 
 def _validate_item_record(record: Any, sources: list[dict[str, Any]]) -> None:
@@ -567,35 +568,25 @@ def _validate_item_record(record: Any, sources: list[dict[str, Any]]) -> None:
     }
     if not isinstance(record, dict) or set(record) != fields:
         raise ValueError("source-item record has unsupported or missing fields")
-    ordinal = record["source_ordinal"]
-    if (
-        not isinstance(ordinal, int)
-        or isinstance(ordinal, bool)
-        or ordinal < 0
-        or ordinal >= len(sources)
-        or record["source_id"] != sources[ordinal]["source_id"]
-        or record["source_label"] != sources[ordinal]["source_label"]
-        or record["input_format"] != sources[ordinal]["input_format"]
-    ):
+    if not _matches_source(record, sources):
         raise ValueError("source-item record source identity mismatch")
     line_number = record["source_line_number"]
     if (
-        not isinstance(record["item_id"], str)
-        or not record["item_id"]
+        not _is_integer_at_least(line_number, 1)
+        or not _is_nonempty_string(record["item_id"])
         or record["item_id"] != f"{record['source_id']}:{line_number}"
-        or not isinstance(line_number, int)
-        or isinstance(line_number, bool)
-        or line_number < 1
-        or any(
-            not isinstance(record[key], str) or not record[key]
+        or not all(
+            _is_nonempty_string(record[key])
             for key in ("source_id", "source_label", "input_format", "item_kind")
         )
-        or not isinstance(record["target_associations"], list)
+    ):
+        raise ValueError("source-item record has invalid values")
+    associations = record["target_associations"]
+    reason = record["no_target_reason"]
+    if (
+        not isinstance(associations, list)
         or not isinstance(record["is_metadata"], bool)
-        or (
-            record["no_target_reason"] is not None
-            and (not isinstance(record["no_target_reason"], str) or not record["no_target_reason"])
-        )
+        or (reason is not None and not _is_nonempty_string(reason))
     ):
         raise ValueError("source-item record has invalid values")
     _validate_physical_line(record["original_text"])
@@ -603,59 +594,51 @@ def _validate_item_record(record: Any, sources: list[dict[str, Any]]) -> None:
         if (
             record["input_format"] != InputFileFormat.ADBLOCK.value
             or record["item_kind"] != "metadata"
-            or record["target_associations"]
-            or record["no_target_reason"] != "format_metadata"
+            or associations
+            or reason != "format_metadata"
         ):
             raise ValueError("invalid AdBlock metadata source item")
-    elif record["target_associations"] and record["no_target_reason"] is not None:
+    elif associations and reason is not None:
         raise ValueError("targeted source item cannot have a no-target reason")
-    elif not record["target_associations"] and not record["no_target_reason"]:
+    elif not associations and not reason:
         raise ValueError("source item without targets requires a reason")
 
     target_ordinals: set[int] = set()
-    for association in record["target_associations"]:
-        association_fields = {
-            "association_id",
-            "target_ordinal",
-            "host",
-            "registrable_domain",
-            "role",
-            "error_reason",
-            "excluded_from_sources",
-        }
-        if not isinstance(association, dict) or set(association) != association_fields:
-            raise ValueError("source-item target association has invalid fields")
-        target_ordinal = association["target_ordinal"]
-        if (
-            not isinstance(target_ordinal, int)
-            or isinstance(target_ordinal, bool)
-            or target_ordinal < 1
-            or target_ordinal in target_ordinals
-            or association["association_id"]
-            != f"{record['item_id']}:target:{target_ordinal}"
-            or not isinstance(association["host"], str)
-            or not association["host"]
-            or (
-                association["registrable_domain"] is not None
-                and (
-                    not isinstance(association["registrable_domain"], str)
-                    or not association["registrable_domain"]
-                )
-            )
-            or not isinstance(association["role"], str)
-            or not association["role"]
-            or (
-                association["error_reason"] is not None
-                and (
-                    not isinstance(association["error_reason"], str)
-                    or not association["error_reason"]
-                    or association["registrable_domain"] is not None
-                )
-            )
-            or not isinstance(association["excluded_from_sources"], bool)
-        ):
+    for association in associations:
+        ordinal = _validate_target_association(association, record["item_id"])
+        if ordinal in target_ordinals:
             raise ValueError("source-item target association has invalid values")
-        target_ordinals.add(target_ordinal)
+        target_ordinals.add(ordinal)
+
+
+def _validate_target_association(association: Any, item_id: str) -> int:
+    fields = {
+        "association_id",
+        "target_ordinal",
+        "host",
+        "registrable_domain",
+        "role",
+        "error_reason",
+        "excluded_from_sources",
+    }
+    if not isinstance(association, dict) or set(association) != fields:
+        raise ValueError("source-item target association has invalid fields")
+    ordinal = association["target_ordinal"]
+    if (
+        not _is_integer_at_least(ordinal, 1)
+        or association["association_id"] != f"{item_id}:target:{ordinal}"
+        or not _is_nonempty_string(association["host"])
+        or not _is_nonempty_string(association["role"])
+        or not isinstance(association["excluded_from_sources"], bool)
+    ):
+        raise ValueError("source-item target association has invalid values")
+    root = association["registrable_domain"]
+    error = association["error_reason"]
+    if root is not None and not _is_nonempty_string(root):
+        raise ValueError("source-item target association has invalid values")
+    if error is not None and (not _is_nonempty_string(error) or root is not None):
+        raise ValueError("source-item target association has invalid values")
+    return ordinal
 
 
 def _validate_diagnostic(
@@ -674,42 +657,17 @@ def _validate_diagnostic(
     }
     if not isinstance(diagnostic, dict) or set(diagnostic) != fields:
         raise ValueError("source-item diagnostic has unsupported or missing fields")
-    ordinal = diagnostic["source_ordinal"]
+    ordinal = diagnostic["target_ordinal"]
     if (
         diagnostic["batch_id"] != batch_id
-        or not isinstance(ordinal, int)
-        or isinstance(ordinal, bool)
-        or ordinal < 0
-        or ordinal >= len(sources)
-        or diagnostic["source_id"] != sources[ordinal]["source_id"]
-        or diagnostic["source_label"] != sources[ordinal]["source_label"]
-        or diagnostic["input_format"] != sources[ordinal]["input_format"]
-        or not isinstance(diagnostic["source_line_number"], int)
-        or isinstance(diagnostic["source_line_number"], bool)
-        or diagnostic["source_line_number"] < 1
-        or not isinstance(diagnostic["reason"], str)
-        or not diagnostic["reason"]
-        or (
-            diagnostic["target_ordinal"] is not None
-            and (
-                not isinstance(diagnostic["target_ordinal"], int)
-                or isinstance(diagnostic["target_ordinal"], bool)
-                or diagnostic["target_ordinal"] < 1
-            )
-        )
+        or not _matches_source(diagnostic, sources)
+        or not _is_integer_at_least(diagnostic["source_line_number"], 1)
+        or not _is_nonempty_string(diagnostic["reason"])
     ):
         raise ValueError("source-item diagnostic identity or values are invalid")
+    if ordinal is not None and not _is_integer_at_least(ordinal, 1):
+        raise ValueError("source-item diagnostic identity or values are invalid")
     _validate_physical_line(diagnostic["original_text"])
-
-
-def _write_jsonl(path: Path, records: tuple[dict[str, Any], ...]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        for record in records:
-            handle.write(
-                json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True)
-            )
-            handle.write("\n")
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:

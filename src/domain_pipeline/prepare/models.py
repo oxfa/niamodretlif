@@ -48,23 +48,26 @@ class PreparedManualRouting:
 
 
 @dataclasses.dataclass
+class PreparedSources:
+    """Source jobs and parsed inputs retained for assignment and aggregate output."""
+
+    jobs_by_id: dict[str, SourceJob]
+    parsed_entry_count: int = 0
+    entries_by_source: dict[str, list[DomainEntry]] = dataclasses.field(default_factory=dict)
+    source_ids_by_host: dict[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    parsed_files: dict[str, ParsedSourceFile] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
 class PreparedInputSet:
     """Prepared entries, root plans, and preparation-owned terminal rows."""
 
     config: dict[str, Any]
-    source_jobs_by_id: dict[str, SourceJob]
-    parsed_source_entry_count: int
-    entries_by_source: dict[str, list[DomainEntry]]
+    sources: PreparedSources
     manual_routing_by_host: dict[str, PreparedManualRouting]
     root_plans: dict[str, PreparedRootPlan]
     preparation_terminal_rows: list[dict[str, Any]]
-    source_ids_by_host: dict[str, tuple[str, ...]] = dataclasses.field(
-        default_factory=dict
-    )
     manually_added_entries: dict[str, DomainEntry] = dataclasses.field(
         default_factory=dict
     )
     excluded_source_hosts: set[str] = dataclasses.field(default_factory=set)
-    parsed_source_files: dict[str, ParsedSourceFile] = dataclasses.field(
-        default_factory=dict
-    )

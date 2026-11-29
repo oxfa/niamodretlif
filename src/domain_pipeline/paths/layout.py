@@ -160,7 +160,9 @@ class PrepareHandoffPaths(WorkflowStateBasePaths):
     def prepare_worker_config_path(self, *, batch_id: str, worker_id: str) -> Path:
         """Return the prepare worker config path."""
         return (
-            self.prepare_worker_manifest_root(batch_id=batch_id) / worker_id / "runtime-config.json"
+            self.prepare_worker_manifest_root(batch_id=batch_id)
+            / worker_id
+            / "worker-input-manifest.json"
         )
 
     def prepare_worker_identity_path(self, *, batch_id: str, worker_id: str) -> Path:
@@ -249,7 +251,8 @@ class WorkflowStatePathLayout(PrepareHandoffPaths):
     def worker_aggregate_manifest_path(self, *, batch_id: str, worker_id: str) -> Path:
         """Return the worker-owned aggregate handoff manifest path."""
         return (
-            self.worker_result_root(batch_id=batch_id, worker_id=worker_id) / "handoff-state.yaml"
+            self.worker_result_root(batch_id=batch_id, worker_id=worker_id)
+            / "worker-result-manifest.yaml"
         )
 
     def worker_publish_output_root(self, *, batch_id: str, worker_id: str) -> Path:

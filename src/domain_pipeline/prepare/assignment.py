@@ -7,7 +7,7 @@ import logging
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from domain_pipeline.paths.layout import PathLayout, WorkflowStatePathLayout
 from domain_pipeline.prepare.models import (
@@ -131,22 +131,31 @@ def aggregate_output_spec_from_config(config: dict[str, Any]) -> AggregateOutput
     )
 
 
-class _ProfileTable[Profile: PrepareWorkerModel]:
+_ProfileT = TypeVar("_ProfileT", bound=PrepareWorkerModel)
+
+
+class _ProfileTable(Generic[_ProfileT]):
     """Assign indices by first occurrence of each normalized profile."""
 
-    def __init__(self, model: type[Profile]) -> None:
+    def __init__(self, model: type[_ProfileT]) -> None:
         self.model = model
-        self.entries: list[Profile] = []
+        self._entries: list[_ProfileT] = []
         self._indices: dict[str, int] = {}
 
+    @property
+    def entries(self) -> list[_ProfileT]:
+        """Return the ordered profiles without exposing the index's backing list."""
+        return self._entries.copy()
+
     def index_for(self, value: dict[str, Any]) -> int:
+        """Return the stable index for an effective stage profile."""
         profile = self.model.model_validate(value)
         key = profile_value_key(profile)
         index = self._indices.get(key)
         if index is None:
-            index = len(self.entries)
+            index = len(self._entries)
             self._indices[key] = index
-            self.entries.append(profile)
+            self._entries.append(profile)
         return index
 
 
@@ -283,7 +292,9 @@ class WorkerAssignmentPlanner:
             for input_domain, work in sorted(plan.input_domains.items()):
                 payload: dict[str, Any] = {
                     "manual_routing": PreparedManualRoutingProfile(
-                        manually_selected_for_filtered=work.manual_routing.manually_selected_for_filtered,
+                        manually_selected_for_filtered=(
+                            work.manual_routing.manually_selected_for_filtered
+                        ),
                         manually_added=work.manual_routing.manually_added,
                     ),
                 }

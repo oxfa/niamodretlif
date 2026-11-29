@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import dataclasses
-from typing import Any, Protocol, TypedDict
+from typing import Any, Protocol
+
+from typing_extensions import TypedDict
 
 from domain_pipeline.routing.policies import ROUTE_REASON_TEXT
 from domain_pipeline.routing.route_codes import (
@@ -21,6 +23,16 @@ from domain_pipeline.worker.ip_location.providers import (
     LocationPolicyDecision,
     IPLocationResult,
 )
+
+def delegation_display_fields(result: DelegationResult | None) -> dict[str, Any]:
+    """Project the delegation status and nameservers for an output row."""
+    status = result.status if result is not None else "skipped"
+    return {
+        "delegation_status": status,
+        "delegation_reason": status,
+        "delegation_nameservers": list(result.nameservers) if result is not None else [],
+    }
+
 
 REVIEW_OUTPUT_COLUMNS = (
     "host",
@@ -70,7 +82,17 @@ class SourceContextLike(Protocol):
         raise NotImplementedError
 
 
-class ReviewOutputRow(TypedDict):
+class IPLocationOutputFields(TypedDict):
+    """IP-location diagnostics shared by raw terminal rows and review output."""
+
+    ip_location_status: str
+    ip_location_reason: str
+    ip_location_policy_status: str
+    ip_location_policy_reason: str
+    ip_location_provider: str
+
+
+class ReviewOutputRow(IPLocationOutputFields):
     """Typed projection used by the review CSV output."""
 
     host: str
@@ -81,11 +103,6 @@ class ReviewOutputRow(TypedDict):
     delegation_reason: str
     host_resolution_status: str
     host_resolution_reason: str
-    ip_location_status: str
-    ip_location_reason: str
-    ip_location_policy_status: str
-    ip_location_policy_reason: str
-    ip_location_provider: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -242,15 +259,7 @@ def _build_terminal_row(request: BaseRowRequest) -> dict[str, Any]:
         "route": transition.route,
         "route_code": transition.route_code.value,
         "route_reason": transition.route_reason,
-        "delegation_status": (
-            delegation_result.status if delegation_result is not None else "skipped"
-        ),
-        "delegation_reason": (
-            delegation_result.status if delegation_result is not None else "skipped"
-        ),
-        "delegation_nameservers": (
-            list(delegation_result.nameservers) if delegation_result is not None else []
-        ),
+        **delegation_display_fields(delegation_result),
         "host_resolution_status": (
             host_resolution_result.status
             if host_resolution_result is not None

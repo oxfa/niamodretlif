@@ -16,6 +16,32 @@ def _relative_workflow_paths() -> WorkflowStatePathLayout:
     return PathLayout(Path(".")).workflow_state
 
 
+def _validate_status_times(path: Path, payload: dict[str, Any]) -> None:
+    timestamps = payload["timestamps"]
+    if not isinstance(timestamps, dict) or set(timestamps) != {
+        "started_at",
+        "finished_at",
+    }:
+        raise ValueError(f"invalid worker status timestamps in {path}")
+    if not isinstance(timestamps["started_at"], str) or not timestamps[
+        "started_at"
+    ]:
+        raise ValueError(f"invalid worker status start time in {path}")
+    finished_at = timestamps["finished_at"]
+    if finished_at is not None and not isinstance(finished_at, str):
+        raise ValueError(f"invalid worker status finish time in {path}")
+    conclusion = payload["conclusion"]
+    if conclusion == "in_progress":
+        if finished_at is not None or payload["failure_reason"] is not None:
+            raise ValueError(f"invalid in-progress worker status in {path}")
+    elif not isinstance(finished_at, str) or not finished_at:
+        raise ValueError(f"terminal worker status is missing finish time in {path}")
+    elif conclusion == "success" and payload["failure_reason"] is not None:
+        raise ValueError(f"successful worker status carries a failure in {path}")
+    elif conclusion == "failure" and not payload["failure_reason"]:
+        raise ValueError(f"failed worker status is missing its reason in {path}")
+
+
 class WorkerStatusStore:
     """Read and write worker status YAML through workflow paths."""
 
@@ -78,29 +104,7 @@ class WorkerStatusStore:
             payload["failure_reason"], str
         ):
             raise ValueError(f"invalid worker status failure reason in {path}")
-        timestamps = payload["timestamps"]
-        if not isinstance(timestamps, dict) or set(timestamps) != {
-            "started_at",
-            "finished_at",
-        }:
-            raise ValueError(f"invalid worker status timestamps in {path}")
-        if not isinstance(timestamps["started_at"], str) or not timestamps[
-            "started_at"
-        ]:
-            raise ValueError(f"invalid worker status start time in {path}")
-        finished_at = timestamps["finished_at"]
-        if finished_at is not None and not isinstance(finished_at, str):
-            raise ValueError(f"invalid worker status finish time in {path}")
-        conclusion = payload["conclusion"]
-        if conclusion == "in_progress":
-            if finished_at is not None or payload["failure_reason"] is not None:
-                raise ValueError(f"invalid in-progress worker status in {path}")
-        elif not isinstance(finished_at, str) or not finished_at:
-            raise ValueError(f"terminal worker status is missing finish time in {path}")
-        elif conclusion == "success" and payload["failure_reason"] is not None:
-            raise ValueError(f"successful worker status carries a failure in {path}")
-        elif conclusion == "failure" and not payload["failure_reason"]:
-            raise ValueError(f"failed worker status is missing its reason in {path}")
+        _validate_status_times(path, payload)
         return payload
 
     def write_status(self, path: Path, payload: dict[str, Any]) -> None:

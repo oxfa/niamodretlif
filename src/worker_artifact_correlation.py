@@ -7,6 +7,7 @@
 #   "publicsuffix2>=2.20191221",
 #   "PyYAML>=6.0",
 #   "pydantic>=2.8,<3",
+#   "typing-extensions",
 # ]
 # ///
 """Restore worker artifacts only when their latest job records identify them."""
@@ -50,6 +51,7 @@ RECEIPT_TIMESTAMP = re.compile(
 )
 UPLOAD_STEP = "Upload worker bundle"
 RECEIPT_STEP = "Record worker artifact receipt"
+WORKER_ARTIFACT_PREFIX = "worker-to-aggregate_"
 
 
 class CorrelationError(Exception):
@@ -60,12 +62,20 @@ class RequestsHaltedError(CorrelationError):
     """Further API requests must stop after a response that may be rate-limited."""
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(
-        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
-    ) -> None:
-        """Decline redirects so credentials remain confined to the API host."""
-        return None
+class _APIResponseProcessor(urllib.request.HTTPErrorProcessor):
+    """Report HTTP errors and redirects directly to the authenticated API caller."""
+
+    def http_response(
+        self, request: urllib.request.Request, response: http.client.HTTPResponse
+    ) -> http.client.HTTPResponse:
+        """Keep redirect handling in the client that separates API and download requests."""
+        if not 200 <= response.status < 300:
+            raise urllib.error.HTTPError(
+                request.full_url, response.status, response.reason, response.headers, response
+            )
+        return response
+
+    https_response = http_response
 
 
 class GitHubActionsAPI:
@@ -81,7 +91,7 @@ class GitHubActionsAPI:
             raise ValueError("GH_TOKEN is required")
         self.base = f"{api_url.rstrip('/')}/repos/{repository}/actions"
         self.token = token
-        self._opener = urllib.request.build_opener(_NoRedirect())
+        self._opener = urllib.request.build_opener(_APIResponseProcessor())
 
     def _open_api(self, request: urllib.request.Request) -> Any:
         """Retry the same API GET once after a bad gateway response."""
@@ -291,11 +301,14 @@ def validate_metadata(
     metadata: Any, artifact_id: int, run_id: str, batch_id: str, worker_id: str
 ) -> str:
     """Verify artifact identity and return its SHA256 digest."""
-    expected_name = f"workflow-internal-worker-bundle-{batch_id}-{worker_id}"
+    expected_name = f"{WORKER_ARTIFACT_PREFIX}{worker_id}_{batch_id}"
+    if not isinstance(metadata, dict):
+        raise CorrelationError("artifact metadata identity mismatch")
+    metadata_id = metadata.get("id")
     if (
-        not isinstance(metadata, dict)
-        or type(metadata.get("id")) is not int
-        or metadata.get("id") != artifact_id
+        not isinstance(metadata_id, int)
+        or isinstance(metadata_id, bool)
+        or metadata_id != artifact_id
         or metadata.get("name") != expected_name
         or metadata.get("expired") is not False
     ):
@@ -507,7 +520,7 @@ def main() -> int:
             args.api_url, args.repository, os.environ.get("GH_TOKEN", "")
         )
         args.destination.mkdir(parents=True, exist_ok=True)
-        if any(args.destination.glob("workflow-internal-worker-bundle-*")):
+        if any(args.destination.glob(f"{WORKER_ARTIFACT_PREFIX}*")):
             raise ValueError("destination contains existing worker bundles")
         try:
             jobs = api.latest_jobs(args.run_id)
@@ -536,7 +549,7 @@ def main() -> int:
                 continue
             root = (
                 args.destination
-                / f"workflow-internal-worker-bundle-{args.batch_id}-{worker}"
+                / f"{WORKER_ARTIFACT_PREFIX}{worker}_{args.batch_id}"
             )
             root.mkdir()
             for name, data in files.items():
