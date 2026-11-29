@@ -682,7 +682,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WORKER_IDS_JSON: ${{ needs.prepare_run.outputs.worker_ids_json }}
         run: |
-          uv run src/worker_artifact_correlation.py \
+          ./src/pipeline_run.py collect-worker-results \
             --api-url "${{ github.api_url }}" \
             --repository "$GITHUB_REPOSITORY" \
             --run-id "$GITHUB_RUN_ID" \

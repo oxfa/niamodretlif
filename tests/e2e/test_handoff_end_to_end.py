@@ -11,6 +11,8 @@ import sys
 import zipfile
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 from tests.support import PROJECT_ROOT
 from tests.support.handoff_test_support import (
@@ -25,6 +27,9 @@ from tests.support.worker_result_support import actionable_root_row
 from domain_pipeline.aggregate.runner import AggregateBatchRunner
 from domain_pipeline.handoff_io import read_yaml, write_yaml
 from domain_pipeline.paths import PathLayout
+from domain_pipeline.pipeline_run import artifact_correlation
+from domain_pipeline.pipeline_run.artifact_correlation import GitHubActionsAPI
+from domain_pipeline.pipeline_run.commands import main as pipeline_main
 from domain_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
     restore_handoff,
@@ -51,7 +56,6 @@ from domain_pipeline.worker.worker_to_aggregate_manifest import (
     load_worker_aggregate_manifest,
     parse_worker_domain_results_jsonl_text,
 )
-from worker_artifact_correlation import GitHubActionsAPI, correlate_worker
 
 
 def _domain_results_fixture() -> dict[str, list[dict]]:
@@ -566,6 +570,31 @@ class LocalAPI(GitHubActionsAPI):
         super().__init__("https://api.github.com", "owner/repo", "fixture-token")
         self.payload = payload
 
+    def latest_jobs(self, run_id: str) -> list[dict]:
+        assert run_id == "123"
+        return [
+            {
+                "name": f"batch / Run workers ({WORKER})",
+                "id": 10,
+                "status": "completed",
+                "conclusion": "success",
+                "steps": [
+                    {
+                        "name": "Upload worker bundle",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "number": 4,
+                    },
+                    {
+                        "name": "Record worker artifact receipt",
+                        "status": "completed",
+                        "conclusion": "success",
+                        "number": 5,
+                    },
+                ],
+            }
+        ]
+
     def step_log(self, job_id: int, number: int) -> bytes:
         assert (job_id, number) == (10, 5)
         return f"2026-11-22T00:00:00.000Z ARTIFACT_RECEIPT 123 {BATCH} {WORKER} 456\n".encode()
@@ -609,34 +638,23 @@ def _correlate_and_restore(tmp_path: Path) -> None:
     _assert_staged_cache(staged_cache)
     payload = _archive_worker_bundle(worker_bundle)
 
-    jobs = [
-        {
-            "name": f"batch / Run workers ({WORKER})",
-            "id": 10,
-            "status": "completed",
-            "conclusion": "success",
-            "steps": [
-                {
-                    "name": "Upload worker bundle",
-                    "status": "completed",
-                    "conclusion": "success",
-                    "number": 4,
-                },
-                {
-                    "name": "Record worker artifact receipt",
-                    "status": "completed",
-                    "conclusion": "success",
-                    "number": 5,
-                },
-            ],
-        }
-    ]
-    accepted = correlate_worker(LocalAPI(payload), jobs, "123", BATCH, WORKER)
-    restored_bundle = tmp_path / "validated-bundle"
-    for name, data in accepted.items():
-        target = restored_bundle / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
+    downloads = tmp_path / "downloads"
+    with (
+        patch.object(artifact_correlation, "GitHubActionsAPI", return_value=LocalAPI(payload)),
+        patch.dict("os.environ", {"GH_TOKEN": "fixture-token"}),
+    ):
+        assert pipeline_main(
+            [
+                "collect-worker-results",
+                "--api-url", "https://api.github.com",
+                "--repository", "owner/repo",
+                "--run-id", "123",
+                "--batch-id", BATCH,
+                "--worker-ids-json", json.dumps([WORKER]),
+                "--destination", str(downloads),
+            ]
+        ) == 0
+    restored_bundle = downloads / f"worker-to-aggregate_{WORKER}_{BATCH}"
     assert (
         restored_bundle / cache_log.relative_to(worker_root)
     ).read_text() == "cache fixture log\n"

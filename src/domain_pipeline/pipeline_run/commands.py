@@ -13,6 +13,10 @@ from typing import Any
 from domain_pipeline.aggregate.readiness import validate_aggregate_readiness
 from domain_pipeline.aggregate.runner import aggregate_batch
 from domain_pipeline.paths.layout import PathLayout
+from domain_pipeline.pipeline_run.artifact_correlation import (
+    WorkerArtifactCollectionRequest,
+    collect_worker_results,
+)
 from domain_pipeline.pipeline_run.cache_lifecycle import (
     CacheLifecycleInspectionRequest,
     inspect_cache_lifecycle,
@@ -333,6 +337,16 @@ def _build_workflow_command_handlers(
 ) -> dict[str, Any]:
     return {
         "aggregate": lambda: _handle_aggregate(args, state_root),
+        "collect-worker-results": lambda: collect_worker_results(
+            WorkerArtifactCollectionRequest(
+                api_url=args.api_url,
+                repository=args.repository,
+                run_id=args.run_id,
+                batch_id=args.batch_id,
+                worker_ids_json=args.worker_ids_json,
+                destination=args.destination,
+            )
+        ),
         "handoff-stage-worker-inputs": lambda: stage_worker_inputs(
             state_root=state_root,
             batch_id=args.batch_id,
@@ -414,6 +428,21 @@ def _add_log_level_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_handoff_subcommands(subparsers: Any) -> None:
+    collect_parser = subparsers.add_parser(
+        "collect-worker-results", help="Download and stage verified worker results"
+    )
+    _add_arguments(
+        collect_parser,
+        [
+            ("--api-url", {"required": True}),
+            ("--repository", {"required": True}),
+            ("--run-id", {"required": True}),
+            ("--batch-id", {"required": True}),
+            ("--worker-ids-json", {"required": True}),
+            ("--destination", {"type": Path, "required": True}),
+        ],
+    )
+
     worker_spec_parser = subparsers.add_parser("handoff-stage-worker-inputs")
     _add_root_args(worker_spec_parser)
     _add_arguments(

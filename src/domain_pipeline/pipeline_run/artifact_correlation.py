@@ -1,21 +1,9 @@
-#!/usr/bin/env python3
-# /// script
-# dependencies = [
-#   "requests>=2.31",
-#   "tenacity>=9.0",
-#   "dnspython>=2.4",
-#   "publicsuffix2>=2.20191221",
-#   "PyYAML>=6.0",
-#   "pydantic>=2.8,<3",
-#   "typing-extensions",
-# ]
-# ///
-"""Restore worker artifacts only when their latest job records identify them."""
+"""Collect worker artifacts whose latest job records identify them."""
 
 from __future__ import annotations
 
-import argparse
 import csv
+from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import http.client
@@ -490,22 +478,26 @@ def correlate_worker(
     return validate_archive(api.artifact_zip(artifact_id), digest, batch_id, worker_id)
 
 
-def main() -> int:
-    """Restore eligible worker artifacts from the current workflow run."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--api-url", required=True)
-    parser.add_argument("--repository", required=True)
-    parser.add_argument("--run-id", required=True)
-    parser.add_argument("--batch-id", required=True)
-    parser.add_argument("--worker-ids-json", required=True)
-    parser.add_argument("--destination", type=Path, required=True)
-    args = parser.parse_args()
+@dataclass(frozen=True)
+class WorkerArtifactCollectionRequest:
+    """Identify the workflow run, expected workers, and staging directory."""
+
+    api_url: str
+    repository: str
+    run_id: str
+    batch_id: str
+    worker_ids_json: str
+    destination: Path
+
+
+def collect_worker_results(request: WorkerArtifactCollectionRequest) -> int:
+    """Stage verified worker artifacts from the current workflow run."""
     try:
-        if not re.fullmatch(r"[1-9][0-9]*", args.run_id) or not re.fullmatch(
-            r"batch-[0-9]+-attempt-[0-9]+", args.batch_id
+        if not re.fullmatch(r"[1-9][0-9]*", request.run_id) or not re.fullmatch(
+            r"batch-[0-9]+-attempt-[0-9]+", request.batch_id
         ):
             raise ValueError("invalid run or batch ID")
-        ids = json.loads(args.worker_ids_json)
+        ids = json.loads(request.worker_ids_json)
         if (
             not isinstance(ids, list)
             or not ids
@@ -517,13 +509,13 @@ def main() -> int:
         ):
             raise ValueError("invalid expected worker IDs")
         api = GitHubActionsAPI(
-            args.api_url, args.repository, os.environ.get("GH_TOKEN", "")
+            request.api_url, request.repository, os.environ.get("GH_TOKEN", "")
         )
-        args.destination.mkdir(parents=True, exist_ok=True)
-        if any(args.destination.glob(f"{WORKER_ARTIFACT_PREFIX}*")):
+        request.destination.mkdir(parents=True, exist_ok=True)
+        if any(request.destination.glob(f"{WORKER_ARTIFACT_PREFIX}*")):
             raise ValueError("destination contains existing worker bundles")
         try:
-            jobs = api.latest_jobs(args.run_id)
+            jobs = api.latest_jobs(request.run_id)
         except CorrelationError as exc:
             for worker in ids:
                 print(
@@ -534,7 +526,7 @@ def main() -> int:
         incomplete_workers: list[str] = []
         for index, worker in enumerate(ids):
             try:
-                files = correlate_worker(api, jobs, args.run_id, args.batch_id, worker)
+                files = correlate_worker(api, jobs, request.run_id, request.batch_id, worker)
             except RequestsHaltedError as exc:
                 for remaining_worker in ids[index:]:
                     print(
@@ -548,8 +540,8 @@ def main() -> int:
                 incomplete_workers.append(worker)
                 continue
             root = (
-                args.destination
-                / f"{WORKER_ARTIFACT_PREFIX}{worker}_{args.batch_id}"
+                request.destination
+                / f"{WORKER_ARTIFACT_PREFIX}{worker}_{request.batch_id}"
             )
             root.mkdir()
             for name, data in files.items():
@@ -568,7 +560,3 @@ def main() -> int:
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         print(f"Correlation setup failed: {exc}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

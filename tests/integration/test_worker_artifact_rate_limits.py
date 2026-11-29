@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import urllib.error
 from collections.abc import Callable
 from email.message import Message
@@ -11,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import worker_artifact_correlation as correlation
+from domain_pipeline.pipeline_run import artifact_correlation as correlation
+from domain_pipeline.pipeline_run.commands import main
 
 
 @pytest.mark.parametrize("response", [(403, False), (403, True), (429, False), (429, True)])
@@ -20,7 +20,7 @@ def test_denied_request_stops_remaining_workers_but_keeps_accepted_bundle(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     response: tuple[int, bool],
-    correlation_args: Callable[[str], list[str]],
+    collect_worker_args: Callable[[str], list[str]],
 ) -> None:
     """Avoid more requests after a response that could indicate rate limiting."""
     status, redirected = response
@@ -58,11 +58,6 @@ def test_denied_request_stops_remaining_workers_but_keeps_accepted_bundle(
         api.step_log(2, 5)
         raise AssertionError("the denied request should not return")
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        correlation_args('["worker-01", "worker-02", "worker-03"]'),
-    )
     monkeypatch.setenv("GH_TOKEN", "fixture-token")
     monkeypatch.setattr(
         correlation.urllib.request,
@@ -73,7 +68,7 @@ def test_denied_request_stops_remaining_workers_but_keeps_accepted_bundle(
     monkeypatch.setattr(correlation.GitHubActionsAPI, "latest_jobs", lambda *_a: [])
     monkeypatch.setattr(correlation, "correlate_worker", correlate)
 
-    assert correlation.main() == 1
+    assert main(collect_worker_args('["worker-01", "worker-02", "worker-03"]')) == 1
     assert requests == (["api", "download"] if redirected else ["api"])
     bundle = tmp_path / "worker-to-aggregate_worker-01_batch-123-attempt-1"
     assert (bundle / "accepted.txt").read_bytes() == b"kept"
@@ -87,7 +82,7 @@ def test_denied_request_stops_remaining_workers_but_keeps_accepted_bundle(
 def test_missing_artifact_does_not_stop_other_workers(
     monkeypatch: pytest.MonkeyPatch,
     redirected: bool,
-    correlation_args: Callable[[str], list[str]],
+    collect_worker_args: Callable[[str], list[str]],
 ) -> None:
     """An ordinary 404 remains a worker-local failure."""
     requests: list[str] = []
@@ -119,11 +114,6 @@ def test_missing_artifact_does_not_stop_other_workers(
         api.step_log(2, 5)
         raise AssertionError("the missing request should not return")
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        correlation_args('["worker-01", "worker-02"]'),
-    )
     monkeypatch.setenv("GH_TOKEN", "fixture-token")
     monkeypatch.setattr(
         correlation.urllib.request,
@@ -134,14 +124,14 @@ def test_missing_artifact_does_not_stop_other_workers(
     monkeypatch.setattr(correlation.GitHubActionsAPI, "latest_jobs", lambda *_a: [])
     monkeypatch.setattr(correlation, "correlate_worker", correlate)
 
-    assert correlation.main() == 1
+    assert main(collect_worker_args('["worker-01", "worker-02"]')) == 1
     assert requests == (["api", "download", "api", "download"] if redirected else ["api", "api"])
 
 
 def test_rate_limited_job_listing_marks_all_workers_incomplete(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    correlation_args: Callable[[str], list[str]],
+    collect_worker_args: Callable[[str], list[str]],
 ) -> None:
     """Test rate limited job listing marks all workers incomplete."""
     requests: list[str] = []
@@ -153,11 +143,6 @@ def test_rate_limited_job_listing_marks_all_workers_incomplete(
             "https://api.github.com/fixture", 429, "Too Many Requests", Message(), None
         )
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        correlation_args('["worker-01", "worker-02"]'),
-    )
     monkeypatch.setenv("GH_TOKEN", "fixture-token")
     monkeypatch.setattr(
         correlation.urllib.request,
@@ -165,7 +150,7 @@ def test_rate_limited_job_listing_marks_all_workers_incomplete(
         lambda *_a, **_k: SimpleNamespace(open=open_response),
     )
 
-    assert correlation.main() == 1
+    assert main(collect_worker_args('["worker-01", "worker-02"]')) == 1
     assert requests == ["api"]
     output = capsys.readouterr().err
     assert "INCOMPLETE worker-01" in output

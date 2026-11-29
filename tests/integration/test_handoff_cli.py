@@ -212,6 +212,9 @@ def test_workflow_uses_exact_names_for_worker_input_and_aggregate_handoffs(
     assert aggregate["Download prepared batch artifact"]["with"]["name"] == (
         "prepare-to-aggregate_${{ needs.prepare_run.outputs.batch_id }}"
     )
+    assert aggregate["Select and download worker bundles"]["run"].startswith(
+        "./src/pipeline_run.py collect-worker-results "
+    )
     assert workers["Upload worker bundle"]["with"]["name"] == (
         "worker-to-aggregate_${{ matrix.worker_id }}_"
         "${{ needs.prepare_run.outputs.batch_id }}"

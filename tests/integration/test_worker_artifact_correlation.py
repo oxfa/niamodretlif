@@ -14,19 +14,17 @@ import yaml
 from domain_pipeline.aggregate.runner import AggregateBatchRunner
 from domain_pipeline.aggregate.cache_merge import AggregateCacheMerger
 from domain_pipeline.paths import PathLayout
-from domain_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
-from domain_pipeline.worker.worker_to_aggregate_manifest import (
-    load_worker_aggregate_manifest_for_worker,
-)
-
-
-from worker_artifact_correlation import (
+from domain_pipeline.pipeline_run.artifact_correlation import (
     CorrelationError,
     GitHubActionsAPI,
     correlate_worker,
     receipt_id,
     select_job,
     validate_archive,
+)
+from domain_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
+from domain_pipeline.worker.worker_to_aggregate_manifest import (
+    load_worker_aggregate_manifest_for_worker,
 )
 
 RUN = "123"

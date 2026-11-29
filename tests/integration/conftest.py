@@ -7,12 +7,12 @@ import pytest
 
 
 @pytest.fixture
-def correlation_args(tmp_path: Path) -> Callable[[str], list[str]]:
+def collect_worker_args(tmp_path: Path) -> Callable[[str], list[str]]:
     """Build command arguments for a worker artifact correlation test."""
 
     def build(worker_ids_json: str) -> list[str]:
         return [
-            "worker_artifact_correlation.py",
+            "collect-worker-results",
             "--api-url",
             "https://api.github.com",
             "--repository",
