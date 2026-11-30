@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from workflow_pipeline.handoff_io import read_yaml, write_yaml
+from workflow_pipeline.pipeline_run.handoff_io import read_yaml, write_yaml
 
 from workflow_pipeline.paths.layout import PathLayout, WorkflowStatePathLayout
 from workflow_pipeline.prepare.assignment import relative_path

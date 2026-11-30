@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import Field, ValidationError, field_validator
 
 from workflow_pipeline.aggregate.config import AggregateConfig
-from workflow_pipeline.config_namespace import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.pipeline_run.config_schema import StrictModel
 from workflow_pipeline.prepare.config import (
     InputConfig,

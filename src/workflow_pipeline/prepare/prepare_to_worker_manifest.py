@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.config_namespace import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.worker.config import (
     DNSECSConfig,
     DNSQueryRateLimitConfig,
@@ -24,7 +24,7 @@ from workflow_pipeline.worker.config import (
     HostResolutionTTLConfig,
 )
 from workflow_pipeline.worker.host_resolution.lookup import validate_host_resolution_cache_ttls
-from workflow_pipeline.handoff_io import read_strict_json, write_compact_json
+from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, write_compact_json
 from workflow_pipeline.paths.layout import PathLayout
 from workflow_pipeline.worker.runtime.stage_concurrency import RuntimeStageConcurrencyAdaptiveConfig
 from workflow_pipeline.prepare.sources.parser import DomainListParser

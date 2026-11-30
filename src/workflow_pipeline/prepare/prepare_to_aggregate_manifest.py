@@ -16,8 +16,8 @@ from pydantic import (
     with_config,
 )
 
-from workflow_pipeline.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.handoff_io import read_csv, read_strict_json, write_compact_json, write_csv
+from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.pipeline_run.handoff_io import read_csv, read_strict_json, write_compact_json, write_csv
 from workflow_pipeline.paths.layout import PathLayout
 from workflow_pipeline.pipeline_run.config_schema import validate_unique_output_paths
 from workflow_pipeline.worker.output.rows import IPLocationOutputFields

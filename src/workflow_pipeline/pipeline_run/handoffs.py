@@ -11,8 +11,8 @@ from pathlib import Path
 
 import yaml
 
-from workflow_pipeline.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.handoff_io import read_strict_json, read_yaml
+from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, read_yaml
 from workflow_pipeline.prepare.source_items import SourceItemHandoff
 
 from workflow_pipeline.paths import HandoffMember, PathLayout

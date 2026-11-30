@@ -10,7 +10,7 @@ import pytest
 
 from tests.support.worker_result_support import actionable_root_row, filtered_input_row
 
-from workflow_pipeline.handoff_io import write_csv
+from workflow_pipeline.pipeline_run.handoff_io import write_csv
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.routing.policies import ROUTE_REASON_TEXT
 from workflow_pipeline.routing.route_codes import RouteCode

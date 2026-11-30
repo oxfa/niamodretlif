@@ -12,7 +12,7 @@ from tests.support.handoff_test_support import (
     write_prepared_batch,
 )
 
-from workflow_pipeline.handoff_io import read_strict_json, write_json
+from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, write_json
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,

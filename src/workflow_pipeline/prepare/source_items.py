@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from workflow_pipeline.handoff_io import read_strict_json, write_json, write_jsonl
+from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, write_json, write_jsonl
 from workflow_pipeline.prepare.models import PreparedInputSet
 from workflow_pipeline.prepare.sources.parser import (
     DomainListParser,

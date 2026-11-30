@@ -25,7 +25,7 @@ from tests.support.handoff_test_support import (
 from tests.support.worker_result_support import actionable_root_row
 
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.handoff_io import read_strict_json, read_yaml, write_json, write_yaml
+from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, read_yaml, write_json, write_yaml
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run import artifact_correlation
 from workflow_pipeline.pipeline_run.artifact_correlation import GitHubActionsAPI

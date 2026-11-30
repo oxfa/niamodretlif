@@ -24,7 +24,7 @@ from typing import Any
 
 import yaml
 
-from workflow_pipeline.handoff_io import ensure_csv_field_capacity, validate_yaml_tree
+from workflow_pipeline.pipeline_run.handoff_io import ensure_csv_field_capacity, validate_yaml_tree
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (

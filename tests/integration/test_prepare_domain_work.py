@@ -13,7 +13,7 @@ from tests.support.handoff_test_support import downstream_source, file_source_pa
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.aggregate.readiness import validate_aggregate_readiness
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.handoff_io import read_strict_json
+from workflow_pipeline.pipeline_run.handoff_io import read_strict_json
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, restore_handoff, stage_handoff
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter

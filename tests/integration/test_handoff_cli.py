@@ -9,7 +9,7 @@ import yaml
 
 from tests.support.handoff_test_support import empty_source_item_index
 
-from workflow_pipeline.handoff_io import write_csv, write_json
+from workflow_pipeline.pipeline_run.handoff_io import write_csv, write_json
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import stage_worker_inputs
 

@@ -40,7 +40,7 @@ from workflow_pipeline.pipeline_run.settings import (
     validate_run_settings,
 )
 from workflow_pipeline.prepare.batch_writer import prepare_batch, write_prepared_batch
-from workflow_pipeline.publish.git import (
+from workflow_pipeline.pipeline_run.publish import (
     commit_paths,
     configure_actor,
     prepare_publish_worktree,

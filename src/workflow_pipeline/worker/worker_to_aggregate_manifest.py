@@ -18,7 +18,7 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.handoff_io import (
+from workflow_pipeline.pipeline_run.handoff_io import (
     read_csv,
     read_yaml,
     write_compact_json,

@@ -8,7 +8,7 @@ import pytest
 
 from tests.support.handoff_test_support import prepared_source_fixture
 
-from workflow_pipeline.handoff_io import write_jsonl
+from workflow_pipeline.pipeline_run.handoff_io import write_jsonl
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, stage_handoff
 from workflow_pipeline.prepare import source_items

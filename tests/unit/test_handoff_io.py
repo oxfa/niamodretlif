@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from workflow_pipeline.handoff_io import read_csv, read_yaml, write_csv, write_yaml
+from workflow_pipeline.pipeline_run.handoff_io import read_csv, read_yaml, write_csv, write_yaml
 
 
 def test_yaml_roundtrip_preserves_nested_values(tmp_path: Path) -> None:
