@@ -8,12 +8,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.runtime_stage_support import validated_worker_assignment
 from tests.support.worker_result_support import actionable_root_row, filtered_input_row
-
-from workflow_pipeline.pipeline_run.handoff_io import write_csv
-from workflow_pipeline.paths import PathLayout
-from workflow_pipeline.routing.policies import ROUTE_REASON_TEXT
-from workflow_pipeline.routing.route_codes import RouteCode
+from workflow_pipeline.aggregate.review import (
+    REVIEW_OUTPUT_COLUMNS,
+    ReviewRowProjector,
+    write_projected_review_rows,
+)
+from workflow_pipeline.pipeline_run.route_codes import ROUTE_REASON_TEXT, RouteCode
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
@@ -27,16 +29,26 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
-from workflow_pipeline.worker.output.manager import write_projected_review_rows
-from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
+from workflow_pipeline.worker.runtime.result_collector import (
+    validate_assignment_coverage,
+)
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
     WorkerDomainResultsEnvelope,
-    load_worker_aggregate_manifest_for_worker,
-    project_worker_review_rows,
-    validate_worker_domain_results,
-    write_worker_aggregate_manifest,
+    load_worker_aggregate_manifest,
+    validate_worker_result_bundle,
+    worker_aggregate_handoff_path,
+    worker_review_facts,
 )
+
+
+def _validate_result(expected_input_domains_by_root, envelope):
+    assignment = validated_worker_assignment(expected_input_domains_by_root)
+    validate_assignment_coverage(assignment, envelope)
+    validate_worker_result_bundle(
+        registrable_domain_results=envelope.registrable_domain_results,
+        input_domain_results=envelope.input_domain_results,
+    )
 
 
 def _envelope(
@@ -62,7 +74,7 @@ def test_rejects_missing_root_result() -> None:
         ValueError,
         match="worker registrable-domain results do not match assigned roots",
     ):
-        validate_worker_domain_results(
+        _validate_result(
             expected_input_domains_by_root={
                 "example.com": {"example.com"},
                 "example.org": {"example.org"},
@@ -76,7 +88,7 @@ def test_rejects_duplicate_root_result() -> None:
     with pytest.raises(
         ValueError, match="worker registrable-domain results contain duplicates"
     ):
-        validate_worker_domain_results(
+        _validate_result(
             expected_input_domains_by_root={"example.com": {"example.com"}},
             envelope=_envelope(roots=[actionable_root_row(), actionable_root_row()]),
         )
@@ -88,7 +100,7 @@ def test_rejects_unexpected_root_result() -> None:
         ValueError,
         match="worker registrable-domain results do not match assigned roots",
     ):
-        validate_worker_domain_results(
+        _validate_result(
             expected_input_domains_by_root={"example.com": {"example.com"}},
             envelope=_envelope(roots=[actionable_root_row(), actionable_root_row("example.org")]),
         )
@@ -99,7 +111,7 @@ def test_rejects_missing_input_domain_result() -> None:
     with pytest.raises(
         ValueError, match="worker input-domain results do not match assigned domains"
     ):
-        validate_worker_domain_results(
+        _validate_result(
             expected_input_domains_by_root={
                 "example.com": {"example.com", "ads.example.com"}
             },
@@ -112,7 +124,7 @@ def test_rejects_duplicate_input_domain_result() -> None:
     with pytest.raises(
         ValueError, match="worker input-domain results contain duplicates"
     ):
-        validate_worker_domain_results(
+        _validate_result(
             expected_input_domains_by_root={"example.com": {"example.com"}},
             envelope=_envelope(inputs=[filtered_input_row(), filtered_input_row()]),
         )
@@ -123,7 +135,7 @@ def test_rejects_unexpected_input_domain_result() -> None:
     with pytest.raises(
         ValueError, match="worker input-domain results do not match assigned domains"
     ):
-        validate_worker_domain_results(
+        _validate_result(
             expected_input_domains_by_root={"example.com": {"example.com"}},
             envelope=_envelope(
                 inputs=[filtered_input_row(), filtered_input_row("ads.example.com")]
@@ -136,34 +148,20 @@ def _write_finalized_results(
     *,
     roots: list[dict[str, object]],
     inputs: list[dict[str, object]],
-    review_rows: list[dict[str, str]] | None = None,
 ) -> None:
     identity = {"batch_id": "batch-123-attempt-1", "worker_id": "worker-1"}
-    write_worker_aggregate_manifest(
-        WorkerAggregateManifest.empty(**identity, finalized=True),
-        state_root=state_root,
-    )
-    paths = PathLayout(state_root).workflow_state
-    result_path = paths.worker_handoff_domain_results_path(**identity)
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(
-        json.dumps(
-            {"registrable_domain_results": roots, "input_domain_results": inputs}
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    paths.worker_handoff_unactionable_path(**identity).write_text("", encoding="utf-8")
-    write_csv(
-        paths.worker_handoff_review_path(**identity),
-        tuple(REVIEW_OUTPUT_COLUMNS),
-        review_rows or [],
-    )
+    result = worker_aggregate_handoff_path(state_root=state_root, **identity)
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_text(json.dumps({
+        **identity, "conclusion": "success", "cache": None,
+        "registrable_domain_results": roots, "input_domain_results": inputs,
+    }))
 
 
-def _load_finalized_results(state_root: Path) -> WorkerAggregateManifest | None:
-    return load_worker_aggregate_manifest_for_worker(
-        batch_id="batch-123-attempt-1", worker_id="worker-1", state_root=state_root
+def _load_finalized_results(state_root: Path) -> WorkerAggregateManifest:
+    identity = {"batch_id": "batch-123-attempt-1", "worker_id": "worker-1"}
+    return load_worker_aggregate_manifest(
+        worker_aggregate_handoff_path(state_root=state_root, **identity), **identity,
     )
 
 
@@ -211,15 +209,6 @@ def _review_input_row(
         "route_code": route_code.value,
         "route_reason": ROUTE_REASON_TEXT[route_code],
         **evidence,
-    }
-
-
-def _review_sidecar(host: str, root: str, route_code: RouteCode) -> dict[str, str]:
-    return {
-        "host": host,
-        "registrable_domain": root,
-        "route_code": route_code.value,
-        "review_reason": "fixture reason",
     }
 
 
@@ -273,21 +262,8 @@ def test_finalized_worker_requires_exact_terminal_delegation_fanout(
         tmp_path,
         roots=[_review_root(host)],
         inputs=[_review_input_row(host, host, route_code, **downstream_evidence)],
-        review_rows=[_review_sidecar(host, host, route_code)],
     )
     with pytest.raises(ValueError, match=message):
-        _load_finalized_results(tmp_path)
-
-
-def test_finalized_worker_checks_review_sidecar_root(tmp_path: Path) -> None:
-    """Finalized worker checks review sidecar root."""
-    _write_finalized_results(
-        tmp_path,
-        roots=[_review_root("example.com")],
-        inputs=[_review_input_row("example.com", "example.com", _TERMINAL_ROUTE_CODE)],
-        review_rows=[_review_sidecar("example.com", "example.net", _TERMINAL_ROUTE_CODE)],
-    )
-    with pytest.raises(ValueError, match="worker review row does not match"):
         _load_finalized_results(tmp_path)
 
 
@@ -342,16 +318,11 @@ def test_final_review_bytes_use_ordered_worker_evidence(tmp_path: Path) -> None:
                 host_resolution_results=[asdict(result) for result in host_queries],
             ),
         ],
-        review_rows=[
-            _review_sidecar("example.com", "example.com", host_code),
-            _review_sidecar("example.net", "example.net", _TERMINAL_ROUTE_CODE),
-            _review_sidecar(ip_host, "example.com", ip_code),
-        ],
     )
     manifest = _load_finalized_results(tmp_path)
     assert manifest is not None
     review_path = tmp_path / "final-review.csv"
-    write_projected_review_rows(review_path, project_worker_review_rows(manifest))
+    write_projected_review_rows(review_path, ReviewRowProjector().project_many(worker_review_facts(manifest)))
     expected = (
         ",".join(f'"{column}"' for column in REVIEW_OUTPUT_COLUMNS) + "\r\n"
         '"example.com","example.com","host_resolution_to_review_servfail",'

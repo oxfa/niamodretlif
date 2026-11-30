@@ -5,21 +5,60 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+from workflow_pipeline.prepare.prepare_to_worker_manifest import PreparedRuntimeMetadata
+from workflow_pipeline.worker.config import WorkerSourceSettings
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
     DelegationSoaEvidence,
 )
-from workflow_pipeline.prepare.sources.parser import DomainEntry
-from workflow_pipeline.routing.policies import HostResolutionRoutingPolicy
-from workflow_pipeline.worker.output.writer import ResultOutputWriter
+from workflow_pipeline.worker.profiles import effective_delegation_profile
+from workflow_pipeline.worker.routing import HostResolutionRoutingPolicy
+from workflow_pipeline.worker.runtime.busy_state import BusyStateRecorder
 from workflow_pipeline.worker.runtime.contracts import (
+    AssignedDomain,
     CompletedResultEvidence,
     RegistrableDomainResult,
 )
-from workflow_pipeline.worker.runtime.busy_state import BusyStateRecorder
 from workflow_pipeline.worker.runtime.queues import RuntimeQueueSet
-from workflow_pipeline.worker.runtime.results import CompletedResultRequest, build_completed_result
+from workflow_pipeline.worker.runtime.result_collector import WorkerResultCollector
+from workflow_pipeline.worker.runtime.results import (
+    CompletedResultRequest,
+    build_completed_result,
+)
+
+
+def validated_worker_assignment(
+    domains_by_root: dict[str, set[str]],
+) -> PreparedRuntimeMetadata:
+    """Build a root-only fixture through Prepare's assignment validation."""
+    settings = WorkerSourceSettings().effective_payload(source_id="fixture")
+    return PreparedRuntimeMetadata.model_validate(
+        {
+            "profiles": {
+                "delegation": [effective_delegation_profile(settings)]
+                if domains_by_root
+                else [],
+                "host_resolution": [],
+                "ip_location": [],
+            },
+            "delegation_roots": {
+                root: {
+                    "delegation_profile_id": 0,
+                    "input_domains": {
+                        host: {
+                            "manual_routing": {
+                                "manually_selected_for_filtered": False,
+                                "manually_added": False,
+                            },
+                        }
+                        for host in sorted(hosts)
+                    },
+                }
+                for root, hosts in domains_by_root.items()
+            },
+        }
+    )
 
 
 def capture_completed_runtime() -> SimpleNamespace:
@@ -54,8 +93,8 @@ def review_delegation() -> DelegationResult:
 
 
 
-def write_filtered_worker_result(writer: ResultOutputWriter, host: str) -> None:
-    """Record an actionable root, its filtered input result, and write the sidecars."""
+def collect_filtered_worker_result(writer: WorkerResultCollector, host: str) -> None:
+    """Record an actionable root, its filtered input result, in the collector."""
     delegation = actionable_delegation()
     writer.add_root_result(
         RegistrableDomainResult(
@@ -67,13 +106,12 @@ def write_filtered_worker_result(writer: ResultOutputWriter, host: str) -> None:
     writer.add(
         build_completed_result(
             CompletedResultRequest(
-                entry=DomainEntry(host, delegation.domain),
+                entry=AssignedDomain(host, delegation.domain),
                 route_transition=HostResolutionRoutingPolicy().skipped(),
                 evidence=CompletedResultEvidence(delegation_result=delegation),
             )
         )
     )
-    writer.write()
 
 
 def runtime_stage_settings(adaptive: dict[str, Any]) -> dict[str, Any]:

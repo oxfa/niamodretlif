@@ -1,43 +1,26 @@
-"""Exercise the data encodings used by the inter-job handoffs."""
+"""Exercise the strict JSON encoding used by data handoffs."""
 
-import json
 from pathlib import Path
 
 import pytest
 
-from workflow_pipeline.pipeline_run.handoff_io import read_csv, read_yaml, write_csv, write_yaml
+from workflow_pipeline.pipeline_run.handoff_io import (
+    read_strict_json,
+    write_compact_json,
+)
 
 
-def test_yaml_roundtrip_preserves_nested_values(tmp_path: Path) -> None:
-    """Preserve nulls, nested records and strings that resemble YAML scalars."""
-    path = tmp_path / "records.yaml"
-    value = [{"root": "on", "date": "2024-01-02", "items": [None, True, 7, "域"]}]
-    write_yaml(path, value)
-    assert read_yaml(path) == value
+@pytest.mark.parametrize("value", [[], {"records": ["域", "a\nb", "on", [None, True, 7]]}])
+def test_json_roundtrip_preserves_nested_values_and_text(tmp_path: Path, value):
+    path = tmp_path / "records.json"
+    write_compact_json(path, value)
+    assert read_strict_json(path) == value
+    assert path.read_bytes().endswith(b"\n")
 
 
-def test_empty_yaml_sequence_has_an_explicit_yaml_document(tmp_path: Path) -> None:
-    """An empty result remains YAML rather than a renamed JSON document."""
-    path = tmp_path / "empty.yaml"
-    write_yaml(path, [])
-    assert read_yaml(path) == []
-    with pytest.raises(json.JSONDecodeError):
-        json.loads(path.read_text(encoding="utf-8"))
-
-
-@pytest.mark.parametrize("text", ["date: 2024-01-02\n", "root: &node [*node]\n"])
-def test_yaml_rejects_non_json_value_trees(tmp_path: Path, text: str) -> None:
-    """Reject timestamp objects and recursive aliases from YAML input."""
-    path = tmp_path / "records.yaml"
-    path.write_text(text, encoding="utf-8")
+@pytest.mark.parametrize("text", ['{"a": 1, "a": 2}', '{"a": 1e999}', '{"a": NaN}', 'date: now'])
+def test_strict_json_rejects_invalid_documents(tmp_path, text):
+    path = tmp_path / "records.json"
+    path.write_text(text)
     with pytest.raises(ValueError):
-        read_yaml(path)
-
-
-def test_csv_roundtrip_preserves_quoted_values(tmp_path: Path) -> None:
-    """Preserve commas, Unicode, quotes and embedded newlines in CSV fields."""
-    path = tmp_path / "rows.csv"
-    fields = ("name", "value")
-    rows = [{"name": "域,\"example\"", "value": "first\nsecond"}]
-    write_csv(path, fields, rows)
-    assert read_csv(path, fields) == rows
+        read_strict_json(path)

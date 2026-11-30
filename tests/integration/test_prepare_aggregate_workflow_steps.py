@@ -1,8 +1,8 @@
 """Exercise the Actions credential gate with offline HTTP fixtures."""
 
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -184,17 +184,11 @@ def test_aggregate_runs_one_barrier_and_exports_result_before_exit(
 
 def test_worker_failure_gate_uses_finalization_and_step_outcomes(jobs: dict[str, Any]) -> None:
     steps = {step.get("id"): step for step in jobs["run_workers"]["steps"]}
-    assert steps["finalize_failure"]["if"] == (
-        "${{ always() && steps.finalize_success.outcome != 'success' }}"
-    )
-    main_condition = next(
-        line for line in steps["fail_worker"]["run"].splitlines()
-        if line.startswith('if [ -n "${failed_steps}" ]')
-    )
-    assert main_condition == (
-        'if [ -n "${failed_steps}" ] || '
-        '[ "${{ steps.finalize_success.outcome }}" != "success" ]; then'
-    )
+    assert {"init", "finalize_handoff", "finalize_success", "finalize_failure"}.isdisjoint(steps)
+    gate = steps["fail_worker"]
+    assert 'select(.value.outcome == "failure")' in gate["run"]
+    for step_id in ("process", "upload_worker_bundle", "record_worker_artifact_receipt"):
+        assert f"steps.{step_id}.outcome" in gate["run"]
 
 
 def test_prepare_batch_uses_supplied_plan(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -259,11 +253,6 @@ def test_failed_aggregate_stages_diagnostics_with_optional_marker(
     if marker_exists:
         marker.parent.mkdir(parents=True)
         marker.write_text('{"failure_reason":"fixture"}\n')
-    stub = tmp_path / "src" / "pipeline_run.py"
-    stub.parent.mkdir()
-    stub.write_text('#!/bin/bash\ntest "$1" = handoff-export-diagnostic\n')
-    stub.chmod(0o700)
-
     steps = jobs["aggregate_and_publish"]["steps"]
     stage = next(step for step in steps if step.get("name") == "Stage aggregate log artifact")
     script = stage["run"]

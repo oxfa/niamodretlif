@@ -10,6 +10,8 @@ from typing import Any
 
 import requests
 
+from workflow_pipeline.pipeline_run.route_codes import TerminalRouteTransition
+from workflow_pipeline.worker.cache.repository import utc_now
 from workflow_pipeline.worker.cache.requests import (
     CacheIdentity,
     CacheTimestamps,
@@ -19,9 +21,7 @@ from workflow_pipeline.worker.cache.requests import (
     IpLocationCacheIdentity,
     IpLocationCacheWriteRequest,
 )
-from workflow_pipeline.worker.cache.repository import utc_now
 from workflow_pipeline.worker.cache.service import CacheHitSource
-from workflow_pipeline.routing import IpLocationRoutingPolicy, TerminalRouteTransition
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.ip_location.providers import (
@@ -30,6 +30,7 @@ from workflow_pipeline.worker.ip_location.providers import (
     build_ip_location_provider,
     evaluate_ip_location_policy,
 )
+from workflow_pipeline.worker.routing import IpLocationRoutingPolicy
 from workflow_pipeline.worker.runtime.busy_state import BusyReason, BusyStateRecorder
 from workflow_pipeline.worker.runtime.results import (
     delegation_result_from_cache_record,
@@ -65,7 +66,9 @@ class IpLocationCachePartition:
 def _ip_location_provider_token(ip_location_config: Mapping[str, Any]) -> str:
     """Return runtime-only IP-location token without persisting environment secrets."""
     if "token" in ip_location_config:
-        raise ValueError("ip_location.token is unsupported; use the runtime environment")
+        raise ValueError(
+            "ip_location.token is unsupported; use the runtime environment"
+        )
     env_token = os.environ.get("IP_LOCATION_IPINFO_TOKEN", "").strip()
     logger.debug(
         "IpLocation provider token source=%s",
@@ -99,10 +102,11 @@ class RuntimeDNSCacheLookupService:
         """Run or cache-read one root-level delegation lookup."""
         now = utc_now()
         async with self.busy_state.track(BusyReason.CACHE_READ):
-            cached, source = (
-                await self.cache_resources.reader.get_fresh_delegation_with_source(
-                    registrable_domain, resolver_key, now
-                )
+            (
+                cached,
+                source,
+            ) = await self.cache_resources.reader.get_fresh_delegation_with_source(
+                registrable_domain, resolver_key, now
             )
         if cached is not None:
             cached_result = delegation_result_from_cache_record(cached)
@@ -145,10 +149,11 @@ class RuntimeDNSCacheLookupService:
         """Run or cache-read one host-resolution lookup."""
         now = utc_now()
         async with self.busy_state.track(BusyReason.CACHE_READ):
-            cached, source = (
-                await self.cache_resources.reader.get_fresh_host_resolution_with_source(
-                    host, resolver_key, now
-                )
+            (
+                cached,
+                source,
+            ) = await self.cache_resources.reader.get_fresh_host_resolution_with_source(
+                host, resolver_key, now
             )
         if cached is not None:
             cached_result = host_resolution_result_from_cache_record(cached)
@@ -272,10 +277,11 @@ class RuntimeIpLocationService:
         missing_ips: list[str] = []
         seen_missing_ips: set[str] = set()
         for ip in ips:
-            cached, source = (
-                await self.cache_resources.reader.get_fresh_ip_location_with_source(
-                    provider_name, ip, checked_at
-                )
+            (
+                cached,
+                source,
+            ) = await self.cache_resources.reader.get_fresh_ip_location_with_source(
+                provider_name, ip, checked_at
             )
             if cached is not None:
                 self._record_cache_hit("ip_location", source)

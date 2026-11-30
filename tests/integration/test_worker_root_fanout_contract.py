@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 
 from tests.support.runtime_stage_support import actionable_delegation, review_delegation
-
+from workflow_pipeline.pipeline_run.route_codes import (
+    RouteCode,
+    TerminalRouteTransition,
+)
 from workflow_pipeline.prepare.sources.parser import DomainEntry
-from workflow_pipeline.routing.policies import DelegationRoutingPolicy
-from workflow_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
+from workflow_pipeline.worker.routing import DelegationRoutingPolicy
 from workflow_pipeline.worker.runtime.busy_state import BusyStateRecorder
 from workflow_pipeline.worker.runtime.contracts import (
     DelegationRootWorkItem,

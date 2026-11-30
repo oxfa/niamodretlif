@@ -43,19 +43,3 @@ def filtered_input_row(
         "ip_location_results": [],
         "ip_location_policy": None,
     }
-
-
-def successful_worker_status(batch_id: str, worker_id: str) -> dict[str, object]:
-    """Build a complete successful worker status for a result archive."""
-    return {
-        "batch_id": batch_id,
-        "worker_id": worker_id,
-        "conclusion": "success",
-        "commit_sha_produced": "",
-        "timestamps": {
-            "started_at": "2026-11-25T00:00:00Z",
-            "finished_at": "2026-11-25T00:00:01Z",
-        },
-        "retry_count": 0,
-        "failure_reason": None,
-    }

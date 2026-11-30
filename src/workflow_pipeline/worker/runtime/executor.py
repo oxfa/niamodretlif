@@ -11,17 +11,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from workflow_pipeline.routing import TerminalRouteTransition
-from workflow_pipeline.worker.runtime.contracts import (
-    ParsedInputDomain,
-    RegistrableDomainResult,
-)
+from workflow_pipeline.pipeline_run.route_codes import TerminalRouteTransition
 from workflow_pipeline.worker.cache.repository import CacheRepository
 from workflow_pipeline.worker.cache.service import (
     CacheBundle,
     build_cache_bundle,
 )
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
+from workflow_pipeline.worker.dns_query.query_coordinator import (
+    DNSQueryCoordinatorState,
+)
 from workflow_pipeline.worker.host_resolution.lookup import (
     HostResolutionResult,
     combine_host_resolution_results,
@@ -31,16 +30,11 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     build_ip_location_provider,
 )
-from workflow_pipeline.worker.output.writer import ResultOutputWriter
-from workflow_pipeline.worker.runtime.dns_factory import RuntimeDNSCheckerFactory
-from workflow_pipeline.worker.dns_query.query_coordinator import (
-    DNSQueryCoordinatorState,
-)
 from workflow_pipeline.worker.runtime.adaptive import (
     AdaptiveDNSPressureState,
-    AdaptiveStageSupervisorRequest,
     AdaptiveStageDecisionEngine,
     AdaptiveStageSupervisor,
+    AdaptiveStageSupervisorRequest,
     raise_task_exception,
 )
 from workflow_pipeline.worker.runtime.busy_state import BusyReason, BusyStateRecorder
@@ -50,26 +44,37 @@ from workflow_pipeline.worker.runtime.capacity import (
     capacity_state_for_groups,
     discover_dns_capacity_groups,
 )
-from workflow_pipeline.worker.runtime.config_validation import validate_worker_runtime_payload
+from workflow_pipeline.worker.runtime.config_validation import (
+    validate_worker_runtime_payload,
+)
+from workflow_pipeline.worker.runtime.constants import (
+    DELEGATION_STAGE_CONCURRENCY,
+    DNS_HOST_RESOLUTION_STAGE_CONCURRENCY,
+    IP_LOCATION_STAGE_CONCURRENCY,
+)
+from workflow_pipeline.worker.runtime.contracts import (
+    ParsedInputDomain,
+    RegistrableDomainResult,
+)
+from workflow_pipeline.worker.runtime.dns_factory import RuntimeDNSCheckerFactory
 from workflow_pipeline.worker.runtime.loading import RuntimeItemLoader
 from workflow_pipeline.worker.runtime.lookup_services import (
     RuntimeDNSCacheLookupService,
     RuntimeIpLocationService,
 )
 from workflow_pipeline.worker.runtime.queues import RuntimeQueueSet
+from workflow_pipeline.worker.runtime.result_collector import WorkerResultCollector
 from workflow_pipeline.worker.runtime.results import (
     CompletedResultRequest,
     build_completed_result,
 )
 from workflow_pipeline.worker.runtime.stages import (
     DelegationStage,
-    IpLocationStage,
     HostResolutionStage,
+    IpLocationStage,
 )
-from workflow_pipeline.worker.runtime.constants import (
-    DELEGATION_STAGE_CONCURRENCY,
-    DNS_HOST_RESOLUTION_STAGE_CONCURRENCY,
-    IP_LOCATION_STAGE_CONCURRENCY,
+from workflow_pipeline.worker.worker_to_aggregate_manifest import (
+    WorkerDomainResultsEnvelope,
 )
 
 if TYPE_CHECKING:
@@ -155,7 +160,7 @@ class RuntimeWorkerResources:
     """Worker-local cache, output, and coordination resources."""
 
     cache: RuntimeCacheResources
-    writer: ResultOutputWriter
+    writer: WorkerResultCollector
     dns_coordinator_state: DNSQueryCoordinatorState
     busy_state: BusyStateRecorder
 
@@ -330,12 +335,7 @@ class PipelineExecutor:
         )
         self._resources = RuntimeWorkerResources(
             cache=RuntimeCacheResources(bundle=cache_bundle),
-            writer=ResultOutputWriter(
-                output_spec=dict(config.get("output_spec", {})),
-                expected_input_domains_by_root=(
-                    self._loader.expected_input_domains_by_root()
-                ),
-            ),
+            writer=WorkerResultCollector(assignment=prepared_metadata),
             dns_coordinator_state=DNSQueryCoordinatorState(),
             busy_state=BusyStateRecorder(),
         )
@@ -491,9 +491,7 @@ class PipelineExecutor:
         """Resolve the input itself and, for a root input, its selected www name."""
         host_profile = parsed.host_resolution_profile
         if host_profile is None:
-            raise ValueError(
-                f"host resolution is disabled for {parsed.entry.host!r}"
-            )
+            raise ValueError(f"host resolution is disabled for {parsed.entry.host!r}")
         checker_factory = RuntimeDNSCheckerFactory(
             coordinator_state=self._resources.dns_coordinator_state
         )
@@ -536,9 +534,7 @@ class PipelineExecutor:
         """Run or cache-read the optional IP-location stage and evaluate its policy."""
         ip_location_profile = parsed.ip_location_profile
         if ip_location_profile is None:
-            raise ValueError(
-                f"IP location is disabled for {parsed.entry.host!r}"
-            )
+            raise ValueError(f"IP location is disabled for {parsed.entry.host!r}")
         return await self._lookup_services.ip_location.lookup_ip_location(
             ip_location_config=ip_location_profile,
             host_resolution_result=host_resolution_result,
@@ -936,26 +932,25 @@ class PipelineExecutor:
         await self._drain_result_queue(queue_bundle, tasks.result_task)
         await self._stop_cache_writers(self.cache_bundle, tasks.cache_tasks)
 
-    async def run_async(self) -> int:
+    async def run_async(self) -> WorkerDomainResultsEnvelope:
         """Run the prepared assignments through async stage queues."""
         queue_bundle = RuntimeQueueSet.create()
         self._log_run_start()
         tasks = await self._start_runtime_tasks(queue_bundle)
         try:
             await self._drain_runtime(queue_bundle, tasks)
-            writer_result = self._resources.writer.write()
+            results = self._resources.writer.finish()
             logger.info(
-                "Pipeline emitted counts=%s cache_counts=%s outputs=%s",
-                dict(writer_result.counts),
+                "Pipeline emitted counts=%s cache_counts=%s",
+                dict(self._resources.writer.counts),
                 dict(sorted(self.cache_stats.items())),
-                writer_result.output_paths,
             )
-            return 0
+            return results
         except Exception:
             await self._cancel_runtime_tasks(tasks)
             raise
 
-    def run(self) -> int:
+    def run(self) -> WorkerDomainResultsEnvelope:
         """Run the async DAG from synchronous callers."""
         return asyncio.run(self.run_async())
 
@@ -965,7 +960,7 @@ async def run_prepared_pipeline_async(
     *,
     prepared_metadata: PreparedRuntimeMetadata,
     max_runtime_seconds: float | None = None,
-) -> int:
+) -> WorkerDomainResultsEnvelope:
     """Run one workflow-owned runtime payload."""
     runtime = PipelineExecutor.from_runtime_payload(
         runtime_config,

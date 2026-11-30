@@ -10,50 +10,38 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     ValidationError,
     model_validator,
 )
 
 from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.pipeline_run.handoff_io import (
+    read_strict_json,
+    write_compact_json,
+)
+from workflow_pipeline.pipeline_run.paths import PathLayout, require_path_component
+from workflow_pipeline.prepare.sources.parser import DomainListParser
 from workflow_pipeline.worker.config import (
+    DelegationTTLConfig,
     DNSECSConfig,
     DNSQueryRateLimitConfig,
     DNSResolverConfig,
-    DelegationTTLConfig,
     HostResolutionTTLConfig,
 )
-from workflow_pipeline.worker.host_resolution.lookup import validate_host_resolution_cache_ttls
-from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, write_compact_json
-from workflow_pipeline.paths.layout import PathLayout
-from workflow_pipeline.worker.runtime.stage_concurrency import RuntimeStageConcurrencyAdaptiveConfig
-from workflow_pipeline.prepare.sources.parser import DomainListParser
+from workflow_pipeline.worker.host_resolution.lookup import (
+    validate_host_resolution_cache_ttls,
+)
+from workflow_pipeline.worker.runtime.stage_concurrency import (
+    RuntimeStageConcurrencyAdaptiveConfig,
+)
 
 
 class PrepareWorkerModel(BaseModel):
     """Base prepare-to-worker manifest model that rejects unknown fields."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class WorkerOutputSpec(PrepareWorkerModel):
-    """Repo-relative per-worker publish-snapshot and internal-state paths."""
-
-    result_root: str
-    unactionable: str
-    review: str
-    domain_results: str
-    cache: str
-
-    def resolve_paths(self, state_root: Path) -> dict[str, Path]:
-        """Return resolved per-worker paths rooted at one pipeline-run workspace root."""
-        return {
-            "result_root": state_root / Path(self.result_root),
-            "unactionable": state_root / Path(self.unactionable),
-            "review": state_root / Path(self.review),
-            "domain_results": state_root / Path(self.domain_results),
-            "cache": state_root / Path(self.cache),
-        }
 
 
 class WorkerRuntimeRootDNSQueryProfile(PrepareWorkerModel):
@@ -174,7 +162,10 @@ class PreparedInputDomainWork(PrepareWorkerModel):
             and self.ip_location_profile_id is None
         ):
             raise ValueError("ip_location_profile_id must be omitted when disabled")
-        if self.ip_location_profile_id is not None and self.host_resolution_profile_id is None:
+        if (
+            self.ip_location_profile_id is not None
+            and self.host_resolution_profile_id is None
+        ):
             raise ValueError("ip_location_profile_id requires host resolution")
         if (
             self.manual_routing.manually_selected_for_filtered
@@ -205,6 +196,9 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
 
     profiles: PreparedRuntimeProfiles
     delegation_roots: dict[str, PreparedDelegationRootWork]
+    _validated_domains_by_root: dict[str, frozenset[str]] | None = PrivateAttr(
+        default=None
+    )
 
     @model_validator(mode="after")
     def _validate_assignment(self) -> "PreparedRuntimeMetadata":
@@ -218,7 +212,9 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
 
         def record_profile(stage: str, index: int, owner: str) -> None:
             if index >= len(tables[stage]):
-                raise ValueError(f"{owner!r}: {stage}_profile_id {index} is out of range")
+                raise ValueError(
+                    f"{owner!r}: {stage}_profile_id {index} is out of range"
+                )
             used[stage].add(index)
 
         for root_key, root_work in self.delegation_roots.items():
@@ -234,9 +230,13 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
                         f"{input_domain!r} under {root_key!r}"
                     )
                 if work.host_resolution_profile_id is not None:
-                    record_profile("host_resolution", work.host_resolution_profile_id, input_domain)
+                    record_profile(
+                        "host_resolution", work.host_resolution_profile_id, input_domain
+                    )
                 if work.ip_location_profile_id is not None:
-                    record_profile("ip_location", work.ip_location_profile_id, input_domain)
+                    record_profile(
+                        "ip_location", work.ip_location_profile_id, input_domain
+                    )
         for stage, table in tables.items():
             if len({profile_value_key(profile) for profile in table}) != len(table):
                 raise ValueError(f"duplicate profile in {stage} table")
@@ -244,11 +244,28 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
                 unused = sorted(set(range(len(table))) - used[stage])
                 raise ValueError(f"unused profile IDs in {stage} table: {unused}")
         self._validate_host_cache_ttls()
+        self._validated_domains_by_root = self._input_domains_by_root()
         return self
+
+    def validated_input_domains_by_root(self) -> dict[str, frozenset[str]]:
+        """Return the root and host keys checked by Prepare assignment validation."""
+        if self._validated_domains_by_root is not None:
+            domains_by_root = self._input_domains_by_root()
+            if domains_by_root == self._validated_domains_by_root:
+                return domains_by_root
+        raise TypeError("coverage requires a validated Prepare assignment")
+
+    def _input_domains_by_root(self) -> dict[str, frozenset[str]]:
+        return {
+            root: frozenset(work.input_domains)
+            for root, work in self.delegation_roots.items()
+        }
 
     def _validate_host_cache_ttls(self) -> None:
         """Verify overlapping queried names after profile references are validated."""
-        profiles = [profile.model_dump(mode="json") for profile in self.profiles.host_resolution]
+        profiles = [
+            profile.model_dump(mode="json") for profile in self.profiles.host_resolution
+        ]
         for root, work in self.delegation_roots.items():
             validate_host_resolution_cache_ttls(
                 root,
@@ -269,19 +286,6 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
                 if domain["ip_location_profile_id"] is None:
                     domain.pop("ip_location_profile_id")
         return payload
-
-
-class WorkerRuntimeCacheSpec(PrepareWorkerModel):
-    """Derived SQLite paths for one worker."""
-
-    cache_file: str
-    baseline_cache_file: str = ""
-
-    @model_validator(mode="after")
-    def _validate_cache_paths(self) -> "WorkerRuntimeCacheSpec":
-        if not self.cache_file.strip():
-            raise ValueError("runtime cache_file is required")
-        return self
 
 
 class WorkerRuntimeStageConcurrencyMinimumsSpec(PrepareWorkerModel):
@@ -317,40 +321,7 @@ class WorkerRuntimeSpec(PrepareWorkerModel):
     """Prepare-owned runtime config for one worker execution."""
 
     config_name: str
-    cache: WorkerRuntimeCacheSpec
     runtime: WorkerRuntimeSettingsSpec
-    output_spec: WorkerOutputSpec
-    debug_log_path: str
-
-    def to_runtime_payload(
-        self,
-        *,
-        source_root: Path,
-        state_root: Path,
-    ) -> dict[str, Any]:
-        """Return the runtime config payload with paths resolved for execution."""
-        payload = {
-            "config_name": self.config_name,
-            "cache": self.cache.model_dump(mode="json"),
-            "runtime": self.runtime.model_dump(mode="json"),
-            "output_spec": {
-                key: str(path.resolve())
-                for key, path in self.output_spec.resolve_paths(state_root).items()
-            },
-            "debug_log_path": str(
-                (state_root / Path(self.debug_log_path)).resolve()
-            ),
-        }
-        cache_payload = payload["cache"]
-        cache_file = str(cache_payload.get("cache_file", "")).strip()
-        baseline_cache_file = str(cache_payload.get("baseline_cache_file", "")).strip()
-        if cache_file:
-            cache_payload["cache_file"] = str((state_root / Path(cache_file)).resolve())
-        if baseline_cache_file:
-            cache_payload["baseline_cache_file"] = str(
-                (source_root / Path(baseline_cache_file)).resolve()
-            )
-        return payload
 
 
 class PrepareWorkerManifest(PrepareWorkerModel):
@@ -361,22 +332,29 @@ class PrepareWorkerManifest(PrepareWorkerModel):
     runtime_spec: WorkerRuntimeSpec
     prepared_metadata: PreparedRuntimeMetadata
 
-    def resolve_paths(self, state_root: Path) -> dict[str, Path]:
-        """Return resolved worker output paths for this manifest."""
-        return self.runtime_spec.output_spec.resolve_paths(state_root)
 
-    def resolve_log_path(self, state_root: Path) -> Path:
-        """Return the resolved worker debug log path persisted in this manifest."""
-        return state_root / Path(self.runtime_spec.debug_log_path)
+def prepare_worker_handoff_path(
+    *, batch_id: str, worker_id: str, state_root: Path
+) -> Path:
+    """Return the canonical JSON assignment for a worker."""
+    require_path_component(batch_id)
+    require_path_component(worker_id)
+    return (
+        PathLayout(state_root).workflow_state.batch_root(batch_id=batch_id)
+        / "workers"
+        / worker_id
+        / f"prepare-to-{worker_id}-handoff.json"
+    )
 
 
 def write_prepare_worker_handoff(
     manifest: PrepareWorkerManifest, *, state_root: Path
 ) -> Path:
     """Write the designated worker's source-blind work manifest."""
-    paths = PathLayout(state_root).workflow_state
-    config_path = paths.prepare_worker_config_path(
-        batch_id=manifest.batch_id, worker_id=manifest.worker_id
+    config_path = prepare_worker_handoff_path(
+        batch_id=manifest.batch_id,
+        worker_id=manifest.worker_id,
+        state_root=state_root,
     )
     write_compact_json(
         config_path,
@@ -384,7 +362,9 @@ def write_prepare_worker_handoff(
             "batch_id": manifest.batch_id,
             "worker_id": manifest.worker_id,
             "config_name": manifest.runtime_spec.config_name,
-            "runtime_spec": {"runtime": manifest.runtime_spec.runtime.model_dump(mode="json")},
+            "runtime_spec": {
+                "runtime": manifest.runtime_spec.runtime.model_dump(mode="json")
+            },
             "prepared_metadata": manifest.prepared_metadata.to_manifest_payload(),
         },
     )
@@ -396,12 +376,13 @@ def load_prepare_worker_manifest_for_worker(
     batch_id: str,
     worker_id: str,
     state_root: Path,
+    config_name: str | None = None,
 ) -> PrepareWorkerManifest:
     """Load the designated worker's source-blind JSON work manifest."""
-    layout = PathLayout(state_root)
-    paths = layout.workflow_state
-    config_path = paths.prepare_worker_config_path(
-        batch_id=batch_id, worker_id=worker_id
+    config_path = prepare_worker_handoff_path(
+        batch_id=batch_id,
+        worker_id=worker_id,
+        state_root=state_root,
     )
     if not config_path.is_file():
         raise FileNotFoundError(
@@ -418,23 +399,22 @@ def load_prepare_worker_manifest_for_worker(
         raise ValueError(f"invalid prepare worker configuration {config_path}")
     if payload["batch_id"] != batch_id or payload["worker_id"] != worker_id:
         raise ValueError("prepare worker configuration identity mismatch")
+    if config_name is not None and config_name != payload["config_name"]:
+        raise ValueError("prepare worker configuration identity mismatch")
     config_name = payload["config_name"]
     if not isinstance(config_name, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
         config_name
     ):
         raise ValueError("prepare worker config_name is required")
-    runtime = _worker_runtime_with_paths(
-        payload["runtime_spec"],
-        batch_id=batch_id,
-        worker_id=worker_id,
-        config_name=config_name,
-    )
+    runtime = payload["runtime_spec"]
+    if not isinstance(runtime, dict) or set(runtime) != {"runtime"}:
+        raise ValueError("invalid prepare worker runtime fields")
     try:
         manifest = PrepareWorkerManifest.model_validate(
             {
                 "batch_id": batch_id,
                 "worker_id": worker_id,
-                "runtime_spec": runtime,
+                "runtime_spec": {**runtime, "config_name": config_name},
                 "prepared_metadata": payload["prepared_metadata"],
             }
         )
@@ -465,33 +445,3 @@ def _require_effective_fields(value: object, path: str) -> None:
     elif isinstance(value, list):
         for index, item in enumerate(value):
             _require_effective_fields(item, f"{path}.{index}")
-
-
-def _worker_runtime_with_paths(
-    runtime: Any, *, batch_id: str, worker_id: str, config_name: str
-) -> dict[str, Any]:
-    """Validate worker configuration and restore its derived paths."""
-    if not isinstance(runtime, dict) or set(runtime) != {"runtime"}:
-        raise ValueError("invalid prepare worker runtime fields")
-    runtime["config_name"] = config_name
-    # Derive paths from the validated identities, rather than trusting handoff paths.
-    relative = PathLayout(Path("."))
-    wp = relative.worker_paths(
-        batch_id=batch_id, worker_id=worker_id, config_name=config_name
-    )
-    try:
-        runtime["cache"] = {
-            "cache_file": wp.cache.as_posix(),
-            "baseline_cache_file": relative.workflow_state.runtime_cache_path().as_posix(),
-        }
-        runtime["output_spec"] = WorkerOutputSpec(
-            result_root=wp.result_root.as_posix(),
-            unactionable=wp.unactionable.as_posix(),
-            review=wp.review.as_posix(),
-            domain_results=wp.domain_results.as_posix(),
-            cache=wp.cache.as_posix(),
-        ).model_dump(mode="json")
-        runtime["debug_log_path"] = wp.debug_log.as_posix()
-    except (KeyError, TypeError) as exc:
-        raise ValueError("invalid prepare worker runtime configuration") from exc
-    return runtime

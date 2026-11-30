@@ -2,8 +2,8 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 from typing import NamedTuple
 
 import pytest
@@ -26,33 +26,6 @@ class _StepCase(NamedTuple):
     [
         pytest.param(
             _StepCase(
-                'init',
-                'initialize-worker-statuses',
-                {'conclusion': 'success'},
-                0,
-                'overall_conclusion=success',
-                '',
-            ),
-            id='init-success',
-        ),
-        pytest.param(
-            _StepCase(
-                'init',
-                'initialize-worker-statuses',
-                {
-                    'conclusion': 'failure',
-                    'failure_reason': 'manifest missing\nfor worker',
-                    'status_recording_error': 'disk full',
-                },
-                0,
-                'overall_conclusion=failure',
-                'manifest missing for worker; additionally, failure status could not '
-                'be recorded: disk full',
-            ),
-            id='init-failure',
-        ),
-        pytest.param(
-            _StepCase(
                 'process',
                 'worker',
                 {'overall_conclusion': 'success', 'error_reason': None},
@@ -69,11 +42,11 @@ class _StepCase(NamedTuple):
                 {
                     'overall_conclusion': 'failure',
                     'error_reason': 'worker input failed\nvalidation',
-                    'status_recording_error': 'disk full',
+                    'handoff_recording_error': 'disk full',
                 },
                 1,
                 'overall_conclusion=failure',
-                'worker input failed validation; failure status could not be recorded: disk full',
+                'worker input failed validation; terminal result could not be recorded: disk full',
             ),
             id='process-failure',
         ),
@@ -87,28 +60,6 @@ class _StepCase(NamedTuple):
                 'worker command failed (exit status 1): stub CLI diagnostic ',
             ),
             id='process-stderr-fallback',
-        ),
-        pytest.param(
-            _StepCase(
-                'finalize_handoff',
-                'finalize-worker-aggregate-handoff',
-                {'handoff_finalized': True},
-                0,
-                'handoff_finalized=true',
-                '',
-            ),
-            id='finalize-handoff-success',
-        ),
-        pytest.param(
-            _StepCase(
-                'finalize_handoff',
-                'finalize-worker-aggregate-handoff',
-                {'handoff_finalized': False},
-                1,
-                'handoff_finalized=false',
-                'worker handoff finalization failed (exit status 1): stub CLI diagnostic ',
-            ),
-            id='finalize-handoff-stderr-fallback',
         ),
     ],
 )

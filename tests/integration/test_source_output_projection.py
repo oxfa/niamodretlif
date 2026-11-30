@@ -1,14 +1,20 @@
 """Verify source parsing, provenance, and filtered output projection."""
 
 from __future__ import annotations
+
 import subprocess
 from pathlib import Path
-import pytest
-from tests.support.filtered_output_support import render_filtered_output, source_item_handoff
 
-from workflow_pipeline.aggregate.readiness import validate_standalone_manual_additions
-from workflow_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
-from workflow_pipeline.prepare.source_items import SourceItemHandoff
+import pytest
+
+from tests.support.filtered_output_support import (
+    render_filtered_output,
+    source_item_handoff,
+)
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
+    ManuallyAddedDomain,
+    validate_standalone_manual_additions,
+)
 from workflow_pipeline.prepare.sources import parser as parser_module
 from workflow_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
 
@@ -430,31 +436,8 @@ def test_source_item_semantics_reject_a_reintroduced_excluded_target(
     record = source_items.item_records[0]
     association = record["target_associations"][0]
     association["excluded_from_sources"] = False
-    source_items.index_payload["valid_source_items_by_input_domain"] = {
-        excluded_host: [
-            {
-                "item_id": record["item_id"],
-                "association_id": association["association_id"],
-            }
-        ]
-    }
-    items_path = tmp_path / "source-items.jsonl"
-    index_path = tmp_path / "source-item-index.json"
-    diagnostics_path = tmp_path / "source-item-diagnostics.jsonl"
-    source_items.write(
-        items_path=items_path,
-        index_path=index_path,
-        diagnostics_path=diagnostics_path,
-    )
-
     with pytest.raises(ValueError, match="exclusion decision does not match"):
-        SourceItemHandoff.load(
-            batch_id="batch",
-            items_path=items_path,
-            index_path=index_path,
-            diagnostics_path=diagnostics_path,
-            excluded_source_hosts={excluded_host},
-        )
+        source_items.replay({excluded_host})
 
 
 def test_filtered_output_deduplicates_rendered_hosts_not_provenance(

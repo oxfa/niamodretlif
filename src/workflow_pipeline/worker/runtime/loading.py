@@ -5,8 +5,8 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from workflow_pipeline.prepare.sources.parser import DomainEntry
 from workflow_pipeline.worker.runtime.contracts import (
+    AssignedDomain,
     DelegationRootWorkItem,
     ParsedInputDomain,
     RuntimeItemPosition,
@@ -62,7 +62,7 @@ class RuntimeItemLoader:
                 manual_routing = domain.manual_routing
                 items.append(
                     ParsedInputDomain(
-                        entry=DomainEntry(
+                        entry=AssignedDomain(
                             host=input_domain, registrable_domain=registrable_domain
                         ),
                         position=RuntimeItemPosition(
@@ -95,13 +95,6 @@ class RuntimeItemLoader:
     def delegation_work_items(self) -> list[DelegationRootWorkItem]:
         """Return one work item for every assigned root and its input domains."""
         return list(self._work_items)
-
-    def expected_input_domains_by_root(self) -> dict[str, set[str]]:
-        """Return the exact root-to-domain assignment expected from this worker."""
-        return {
-            work_item.registrable_domain: {item.entry.host for item in work_item.items}
-            for work_item in self._work_items
-        }
 
     def all_input_domains(self) -> list[ParsedInputDomain]:
         """Return every input-domain item in deterministic worker order."""

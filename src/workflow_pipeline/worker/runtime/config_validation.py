@@ -31,10 +31,7 @@ CACHE_KEYS = frozenset(
     }
 )
 WORKER_RUNTIME_PAYLOAD_KEYS = frozenset(
-    {"config_name", "cache", "runtime", "output_spec", "debug_log_path"}
-)
-WORKER_OUTPUT_SPEC_KEYS = frozenset(
-    {"result_root", "unactionable", "review", "domain_results", "cache"}
+    {"config_name", "cache", "runtime", "debug_log_path"}
 )
 
 
@@ -77,17 +74,6 @@ def validate_worker_runtime_payload(
         value = config[key]
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"worker runtime payload {key} must be a nonempty string")
-
-    output_spec = mapping_payload(config["output_spec"], path="output_spec")
-    if set(output_spec) != WORKER_OUTPUT_SPEC_KEYS:
-        missing = sorted(WORKER_OUTPUT_SPEC_KEYS - set(output_spec))
-        unknown = sorted(set(output_spec) - WORKER_OUTPUT_SPEC_KEYS)
-        raise ValueError(
-            f"output_spec fields mismatch: missing={missing} unknown={unknown}"
-        )
-    for key, value in output_spec.items():
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"output_spec.{key} must be a nonempty string")
 
     cache = mapping_payload(config["cache"], path="cache")
     require_exact_keys(cache, expected_keys=CACHE_KEYS, path="cache")

@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import csv
-from dataclasses import dataclass
-from datetime import datetime
 import hashlib
 import http.client
 import io
@@ -19,17 +16,14 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import yaml
-
-from workflow_pipeline.pipeline_run.handoff_io import ensure_csv_field_capacity, validate_yaml_tree
-from workflow_pipeline.paths import PathLayout
-from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
-    validate_worker_handoff_state,
-    parse_worker_domain_results_jsonl_text,
+    parse_worker_aggregate_manifest,
+    worker_aggregate_handoff_path,
 )
 
 API_VERSION = "2026-03-10"
@@ -59,7 +53,11 @@ class _APIResponseProcessor(urllib.request.HTTPErrorProcessor):
         """Keep redirect handling in the client that separates API and download requests."""
         if not 200 <= response.status < 300:
             raise urllib.error.HTTPError(
-                request.full_url, response.status, response.reason, response.headers, response
+                request.full_url,
+                response.status,
+                response.reason,
+                response.headers,
+                response,
             )
         return response
 
@@ -293,11 +291,13 @@ def validate_metadata(
     if not isinstance(metadata, dict):
         raise CorrelationError("artifact metadata identity mismatch")
     metadata_id = metadata.get("id")
+    name = metadata.get("name")
     if (
         not isinstance(metadata_id, int)
         or isinstance(metadata_id, bool)
         or metadata_id != artifact_id
-        or metadata.get("name") != expected_name
+        or not isinstance(name, str)
+        or not re.fullmatch(re.escape(expected_name) + r"-attempt-[1-9][0-9]*", name)
         or metadata.get("expired") is not False
     ):
         raise CorrelationError("artifact metadata identity mismatch")
@@ -305,9 +305,7 @@ def validate_metadata(
     if not isinstance(workflow_run, dict) or str(workflow_run.get("id")) != run_id:
         raise CorrelationError("artifact metadata identity mismatch")
     digest = metadata.get("digest")
-    if (
-        not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-    ):
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise CorrelationError("invalid artifact digest")
     return digest
 
@@ -318,10 +316,12 @@ def validate_archive(
     """Verify the archive contents and return the allowed files."""
     if f"sha256:{hashlib.sha256(payload).hexdigest()}" != digest:
         raise CorrelationError("artifact digest mismatch")
-    members = PathLayout(Path(".")).worker_to_aggregator.members(
-        batch_id=batch_id, worker_id=worker_id
-    )
-    allowed = {member.archive_path.as_posix() for member in members}
+    path = worker_aggregate_handoff_path(
+        batch_id=batch_id,
+        worker_id=worker_id,
+        state_root=Path("."),
+    ).as_posix()
+    allowed = {path}
     allowed_dirs = {
         parent.as_posix()
         for name in allowed
@@ -343,123 +343,17 @@ def validate_archive(
                 contents[name] = archive.read(info)
     except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, zlib.error) as exc:
         raise CorrelationError("invalid artifact archive") from exc
-    if not contents:
-        raise CorrelationError("empty artifact archive")
-    _validate_worker_documents(contents, batch_id=batch_id, worker_id=worker_id)
+    if path not in contents:
+        raise CorrelationError("missing required worker result in artifact")
+    try:
+        result = parse_worker_aggregate_manifest(
+            contents[path], batch_id=batch_id, worker_id=worker_id
+        )
+    except (ValueError, RecursionError) as exc:
+        raise CorrelationError("invalid worker result document") from exc
+    if result.conclusion != "success":
+        raise CorrelationError("worker result is not successful")
     return contents
-
-
-def _validate_worker_documents(
-    contents: dict[str, bytes], *, batch_id: str, worker_id: str
-) -> None:
-    """Require successful identity records before restoring a worker result."""
-    paths = PathLayout(Path(".")).workflow_state
-    state_path = paths.worker_aggregate_manifest_path(
-        batch_id=batch_id, worker_id=worker_id
-    ).as_posix()
-    status_path = paths.worker_status_path(
-        batch_id=batch_id, worker_id=worker_id
-    ).as_posix()
-    required_documents = {state_path, status_path}
-    if not required_documents <= contents.keys():
-        raise CorrelationError("incomplete worker identity records")
-    identities: dict[str, dict[str, Any]] = {}
-    for name in required_documents:
-        try:
-            identity = yaml.safe_load(contents[name])
-            validate_yaml_tree(identity)
-        except (yaml.YAMLError, UnicodeDecodeError, ValueError) as exc:
-            raise CorrelationError("invalid worker state YAML") from exc
-        if (
-            not isinstance(identity, dict)
-            or identity.get("batch_id") != batch_id
-            or identity.get("worker_id") != worker_id
-        ):
-            raise CorrelationError("worker state identity mismatch")
-        identities[name] = identity
-    if identities[status_path].get("conclusion") != "success":
-        raise CorrelationError("worker status is not successful")
-    _validate_handoff_state(
-        contents, identities, batch_id=batch_id, worker_id=worker_id
-    )
-
-
-def _validate_handoff_state(
-    contents: dict[str, bytes],
-    identities: dict[str, dict[str, Any]],
-    *,
-    batch_id: str,
-    worker_id: str,
-) -> None:
-    """Check handoff metadata and finalized data requirements."""
-    paths = PathLayout(Path(".")).workflow_state
-    state_path = paths.worker_aggregate_manifest_path(
-        batch_id=batch_id, worker_id=worker_id
-    ).as_posix()
-    try:
-        state = validate_worker_handoff_state(
-            identities[state_path], batch_id=batch_id, worker_id=worker_id
-        )
-    except ValueError as exc:
-        raise CorrelationError("invalid worker handoff state") from exc
-    if not state["handoff_finalized"]:
-        raise CorrelationError("worker handoff was not finalized")
-    _validate_finalized_contents(
-        contents, state, batch_id=batch_id, worker_id=worker_id
-    )
-
-
-def _validate_finalized_contents(
-    contents: dict[str, bytes], state: dict[str, Any], *, batch_id: str, worker_id: str
-) -> None:
-    """Require and validate finalized direct result files."""
-    paths = PathLayout(Path(".")).workflow_state
-    required = {
-        paths.worker_handoff_unactionable_path(
-            batch_id=batch_id, worker_id=worker_id
-        ).as_posix(),
-        paths.worker_handoff_review_path(
-            batch_id=batch_id, worker_id=worker_id
-        ).as_posix(),
-        paths.worker_handoff_domain_results_path(
-            batch_id=batch_id, worker_id=worker_id
-        ).as_posix(),
-    }
-    cache_path = paths.worker_handoff_cache_path(
-        batch_id=batch_id, worker_id=worker_id
-    ).as_posix()
-    if state["cache_present"]:
-        required.add(cache_path)
-    elif cache_path in contents:
-        raise CorrelationError("unexpected worker cache")
-    if not required <= contents.keys():
-        raise CorrelationError("incomplete finalized worker handoff")
-    domain_results_path = paths.worker_handoff_domain_results_path(
-        batch_id=batch_id, worker_id=worker_id
-    ).as_posix()
-    review_path = paths.worker_handoff_review_path(
-        batch_id=batch_id, worker_id=worker_id
-    ).as_posix()
-    unactionable_path = paths.worker_handoff_unactionable_path(
-        batch_id=batch_id, worker_id=worker_id
-    ).as_posix()
-    try:
-        parse_worker_domain_results_jsonl_text(
-            contents[domain_results_path].decode("utf-8")
-        )
-        ensure_csv_field_capacity(len(contents[review_path]))
-        review = csv.DictReader(
-            io.StringIO(contents[review_path].decode("utf-8"), newline=""),
-            strict=True,
-        )
-        if review.fieldnames != list(REVIEW_OUTPUT_COLUMNS):
-            raise ValueError("invalid review columns")
-        for row in review:
-            if None in row or any(value is None for value in row.values()):
-                raise ValueError("invalid review row")
-        contents[unactionable_path].decode("utf-8")
-    except (UnicodeDecodeError, yaml.YAMLError, csv.Error, ValueError) as exc:
-        raise CorrelationError("invalid finalized worker data") from exc
 
 
 def correlate_worker(
@@ -526,7 +420,9 @@ def collect_worker_results(request: WorkerArtifactCollectionRequest) -> int:
         incomplete_workers: list[str] = []
         for index, worker in enumerate(ids):
             try:
-                files = correlate_worker(api, jobs, request.run_id, request.batch_id, worker)
+                files = correlate_worker(
+                    api, jobs, request.run_id, request.batch_id, worker
+                )
             except RequestsHaltedError as exc:
                 for remaining_worker in ids[index:]:
                     print(

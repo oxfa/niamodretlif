@@ -9,13 +9,12 @@ import dns.exception
 import dns.message
 import dns.name
 import dns.rcode
+import dns.rdatatype
 import dns.resolver
 import dns.rrset
-import dns.rdatatype
 import pytest
 
-from workflow_pipeline.routing.policies import DelegationRoutingPolicy
-from workflow_pipeline.routing.route_codes import (
+from workflow_pipeline.pipeline_run.route_codes import (
     RouteCode,
     RouteDestination,
     StageRouteTransition,
@@ -30,7 +29,7 @@ from workflow_pipeline.worker.delegation.lookup import (
 from workflow_pipeline.worker.dns_query.lookup import (
     RetryableDNSLookupError,
 )
-
+from workflow_pipeline.worker.routing import DelegationRoutingPolicy
 
 DOMAIN = "example.com"
 

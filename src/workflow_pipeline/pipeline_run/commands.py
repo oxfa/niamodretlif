@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import logging
 import re
@@ -13,7 +12,6 @@ from typing import Any
 
 from workflow_pipeline.aggregate.readiness import validate_aggregate_readiness
 from workflow_pipeline.aggregate.runner import aggregate_batch
-from workflow_pipeline.paths.layout import PathLayout
 from workflow_pipeline.pipeline_run.artifact_correlation import (
     WorkerArtifactCollectionRequest,
     collect_worker_results,
@@ -26,20 +24,13 @@ from workflow_pipeline.pipeline_run.cache_lifecycle import (
 from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
+    restore_handoff,
     stage_handoff,
     stage_worker_inputs,
     validate_worker_inputs,
-    restore_handoff,
-    export_diagnostic,
     worker_diagnostic_path,
 )
-from workflow_pipeline.pipeline_run.settings import (
-    batch_id_from_run,
-    default_worker_ids,
-    parse_planned_worker_ids,
-    validate_run_settings,
-)
-from workflow_pipeline.prepare.batch_writer import prepare_batch, write_prepared_batch
+from workflow_pipeline.pipeline_run.paths import PathLayout
 from workflow_pipeline.pipeline_run.publish import (
     commit_paths,
     configure_actor,
@@ -47,18 +38,18 @@ from workflow_pipeline.pipeline_run.publish import (
     push_current_branch,
     validate_publish_candidate_sizes,
 )
+from workflow_pipeline.pipeline_run.settings import (
+    batch_id_from_run,
+    default_worker_ids,
+    parse_planned_worker_ids,
+    validate_run_settings,
+)
+from workflow_pipeline.prepare.batch_writer import (
+    invalidate_prepared_handoffs,
+    prepare_batch,
+    write_prepared_batch,
+)
 from workflow_pipeline.worker.runtime.runner import run_worker
-from workflow_pipeline.worker.status.lifecycle import (
-    WorkerStatusLifecycle,
-    WorkerStatusFailureRequest,
-    WorkerStatusFinalizeRequest,
-    WorkerStatusIdentity,
-    finalize_worker_statuses,
-    initialize_worker_statuses,
-)
-from workflow_pipeline.worker.worker_to_aggregate_manifest import (
-    finalize_worker_aggregate_handoff,
-)
 
 
 def _print_json(payload: dict[str, Any]) -> None:
@@ -113,9 +104,7 @@ def _handle_prepare_batch(
     batch_id = getattr(args, "batch_id", None)
     if batch_id is None:
         batch_id = batch_id_from_run(args.run_id, args.run_attempt)
-    PathLayout(state_root).workflow_state.batch_source_item_diagnostics_path(
-        batch_id=batch_id
-    ).unlink(missing_ok=True)
+    invalidate_prepared_handoffs(state_root, batch_id=batch_id, worker_ids=worker_ids)
     config = PipelineConfigLoader().load(source_root / args.config)
     prepared = prepare_batch(
         source_root=source_root,
@@ -128,7 +117,9 @@ def _handle_prepare_batch(
         {
             "batch_id": batch_id,
             "committed_paths": committed_paths,
-            "expected_workers": [manifest.worker_id for manifest in prepared.worker_manifests],
+            "expected_workers": [
+                manifest.worker_id for manifest in prepared.worker_manifests
+            ],
         }
     )
     return 0
@@ -141,25 +132,6 @@ def _handle_validate_run_settings(args: argparse.Namespace) -> int:
         max_parallel_workers_default_raw=args.max_parallel_workers_default,
         worker_runtime_seconds_raw=args.worker_runtime_seconds,
     )
-    _print_json(payload)
-    return 0
-
-
-def _handle_initialize_worker_statuses(args: argparse.Namespace, state_root: Path) -> int:
-    try:
-        payload = initialize_worker_statuses(
-            batch_id=args.batch_id,
-            worker_id=args.worker_id,
-            state_root=state_root,
-        )
-    except (OSError, ValueError, RuntimeError) as exc:
-        payload = {
-            "batch_id": args.batch_id,
-            "worker_id": args.worker_id,
-            "conclusion": "failure",
-            "failure_reason": str(exc).strip() or exc.__class__.__name__,
-            "status_path": None,
-        }
     _print_json(payload)
     return 0
 
@@ -179,62 +151,6 @@ def _handle_worker(
     )
     _print_json(payload)
     return 0 if payload["overall_conclusion"] == "success" else 1
-
-
-def _handle_finalize_worker_statuses(
-    args: argparse.Namespace,
-    state_root: Path,
-) -> int:
-    written_paths = finalize_worker_statuses(
-        WorkerStatusFinalizeRequest(
-            identity=WorkerStatusIdentity(args.batch_id, args.worker_id, state_root),
-            output_commit_sha=args.output_commit_sha,
-            push_retry_count=args.push_retry_count,
-            fallback_conclusion=args.fallback_conclusion,
-            fallback_failure_reason=args.fallback_failure_reason,
-        )
-    )
-    _print_json({"written_paths": written_paths})
-    return 0
-
-
-def _handle_finalize_worker_aggregate_handoff(
-    args: argparse.Namespace,
-    state_root: Path,
-) -> int:
-    try:
-        payload = finalize_worker_aggregate_handoff(
-            batch_id=args.batch_id,
-            worker_id=args.worker_id,
-            state_root=state_root,
-        )
-    except (OSError, ValueError, RuntimeError, csv.Error) as exc:
-        payload = {
-            "batch_id": args.batch_id,
-            "worker_id": args.worker_id,
-            "handoff_finalized": False,
-            "error_reason": str(exc).strip() or exc.__class__.__name__,
-        }
-    if payload.get("handoff_finalized") is not True:
-        failure_reason = str(
-            payload.get("error_reason") or "worker aggregate handoff was not finalized"
-        )
-        try:
-            status_path = WorkerStatusLifecycle().record_failure(
-                WorkerStatusFailureRequest(
-                    identity=WorkerStatusIdentity(
-                        args.batch_id, args.worker_id, state_root
-                    ),
-                    failure_reason=failure_reason,
-                )
-            )
-            payload["failure_status_path"] = status_path
-        except (OSError, ValueError) as status_exc:
-            payload["status_recording_error"] = (
-                str(status_exc).strip() or status_exc.__class__.__name__
-            )
-    _print_json(payload)
-    return 0 if payload.get("handoff_finalized") is True else 1
 
 
 def _handle_validate_aggregate(args: argparse.Namespace, state_root: Path) -> int:
@@ -277,7 +193,9 @@ def _build_command_handlers(
     state_root: Path,
 ) -> dict[str, Any]:
     command_handlers = _build_git_command_handlers(args, source_root, state_root)
-    command_handlers.update(_build_workflow_command_handlers(args, source_root, state_root))
+    command_handlers.update(
+        _build_workflow_command_handlers(args, source_root, state_root)
+    )
     return command_handlers
 
 
@@ -288,53 +206,54 @@ def _build_git_command_handlers(
 ) -> dict[str, Any]:
     publish_root = PathLayout(state_root).output.publish_worktree_root()
     return {
-        "commit-paths": lambda: _configure_command_logging(args.log_level)
-        or _print_json(
-            {
-                "commit_sha": commit_paths(
+        "commit-paths": lambda: (
+            _configure_command_logging(args.log_level)
+            or _print_json(
+                {
+                    "commit_sha": commit_paths(
+                        publish_root,
+                        paths=args.paths,
+                        message=args.message,
+                    )
+                }
+            )
+            or 0
+        ),
+        "configure-git": lambda: configure_actor(publish_root) or 0,
+        "prepare-publish-worktree": lambda: (
+            prepare_publish_worktree(
+                source_root,
+                worktree_path=publish_root,
+                target_branch=args.target_branch,
+                base_ref=args.base_ref,
+            )
+            or 0
+        ),
+        "validate-publish-candidate-sizes": lambda: (
+            _configure_command_logging(args.log_level)
+            or _print_json(
+                validate_publish_candidate_sizes(
                     publish_root,
                     paths=args.paths,
-                    message=args.message,
+                    warning_bytes=args.warning_bytes,
+                    error_bytes=args.error_bytes,
                 )
-            }
-        )
-        or 0,
-        "configure-git": lambda: configure_actor(publish_root) or 0,
-        "finalize-worker-statuses": lambda: _handle_finalize_worker_statuses(
-            args,
-            state_root,
-        ),
-        "finalize-worker-aggregate-handoff": lambda: (
-            _handle_finalize_worker_aggregate_handoff(args, state_root)
-        ),
-        "prepare-publish-worktree": lambda: prepare_publish_worktree(
-            source_root,
-            worktree_path=publish_root,
-            target_branch=args.target_branch,
-            base_ref=args.base_ref,
-        )
-        or 0,
-        "validate-publish-candidate-sizes": lambda: _configure_command_logging(args.log_level)
-        or _print_json(
-            validate_publish_candidate_sizes(
-                publish_root,
-                paths=args.paths,
-                warning_bytes=args.warning_bytes,
-                error_bytes=args.error_bytes,
             )
-        )
-        or 0,
-        "push-branch": lambda: _configure_command_logging(args.log_level)
-        or _print_json(
-            {
-                "retries_used": push_current_branch(
-                    publish_root,
-                    branch=args.branch,
-                    max_retries=args.max_retries,
-                )
-            }
-        )
-        or 0,
+            or 0
+        ),
+        "push-branch": lambda: (
+            _configure_command_logging(args.log_level)
+            or _print_json(
+                {
+                    "retries_used": push_current_branch(
+                        publish_root,
+                        branch=args.branch,
+                        max_retries=args.max_retries,
+                    )
+                }
+            )
+            or 0
+        ),
     }
 
 
@@ -355,56 +274,64 @@ def _build_workflow_command_handlers(
                 destination=args.destination,
             )
         ),
-        "handoff-stage-worker-inputs": lambda: stage_worker_inputs(
-            state_root=state_root,
-            batch_id=args.batch_id,
-            worker_ids_json=args.worker_ids_json,
-            destination=Path(args.destination),
-        )
-        or 0,
-        "handoff-restore": lambda: restore_handoff(
-            state_root=state_root,
-            source=Path(args.archive),
-            request=HandoffRequest(handoff=args.handoff, batch_id=args.batch_id,
-                                   worker_id=args.worker_id, config_name=args.config_name),
-        )
-        or 0,
-        "handoff-validate-worker-inputs": lambda: validate_worker_inputs(
-            state_root=state_root,
-            batch_id=args.batch_id,
-            worker_ids_json=args.worker_ids_json,
-            destination=Path(args.destination),
-            upload_action=args.upload_action,
-        )
-        or 0,
-        "handoff-worker-diagnostic-path": lambda: print(worker_diagnostic_path(
-            state_root=state_root, batch_id=args.batch_id, worker_id=args.worker_id,
-            kind=args.kind,
-        )) or 0,
-        "handoff-export-diagnostic": lambda: export_diagnostic(
-            archive=Path(args.archive), destination=Path(args.destination),
-            request=HandoffRequest(handoff=args.handoff, batch_id=args.batch_id,
-                                   worker_id=args.worker_id), kind=args.kind,
-        )
-        or 0,
-        "handoff-stage": lambda: _print_json(
-            {
-                "staged": stage_handoff(
+        "handoff-stage-worker-inputs": lambda: (
+            stage_worker_inputs(
+                state_root=state_root,
+                batch_id=args.batch_id,
+                worker_ids_json=args.worker_ids_json,
+                destination=Path(args.destination),
+            )
+            or 0
+        ),
+        "handoff-restore": lambda: (
+            restore_handoff(
+                state_root=state_root,
+                source=Path(args.archive),
+                request=HandoffRequest(
+                    handoff=args.handoff,
+                    batch_id=args.batch_id,
+                    worker_id=args.worker_id,
+                    config_name=args.config_name,
+                ),
+            )
+            or 0
+        ),
+        "handoff-validate-worker-inputs": lambda: (
+            validate_worker_inputs(
+                state_root=state_root,
+                batch_id=args.batch_id,
+                worker_ids_json=args.worker_ids_json,
+                destination=Path(args.destination),
+                upload_action=args.upload_action,
+            )
+            or 0
+        ),
+        "worker-diagnostic-path": lambda: (
+            print(
+                worker_diagnostic_path(
                     state_root=state_root,
-                    destination=Path(args.destination),
-                    request=HandoffRequest(
-                        handoff=args.handoff,
-                        batch_id=args.batch_id,
-                        worker_id=args.worker_id,
-                        require_runtime=args.require_runtime,
-                    ),
+                    batch_id=args.batch_id,
+                    worker_id=args.worker_id,
+                    kind=args.kind,
                 )
-            }
-        )
-        or 0,
-        "initialize-worker-statuses": lambda: _handle_initialize_worker_statuses(
-            args,
-            state_root,
+            )
+            or 0
+        ),
+        "handoff-stage": lambda: (
+            _print_json(
+                {
+                    "staged": stage_handoff(
+                        state_root=state_root,
+                        destination=Path(args.destination),
+                        request=HandoffRequest(
+                            handoff=args.handoff,
+                            batch_id=args.batch_id,
+                            worker_id=args.worker_id,
+                        ),
+                    )
+                }
+            )
+            or 0
         ),
         "inspect-cache-lifecycle": lambda: _handle_inspect_cache_lifecycle(args),
         "prepare-batch": lambda: _handle_prepare_batch(args, source_root, state_root),
@@ -414,7 +341,9 @@ def _build_workflow_command_handlers(
     }
 
 
-def _add_root_args(parser: argparse.ArgumentParser, *, state_required: bool = False) -> None:
+def _add_root_args(
+    parser: argparse.ArgumentParser, *, state_required: bool = False
+) -> None:
     parser.add_argument("--source-root", default=".")
     parser.add_argument("--state-root", required=state_required, default=None)
 
@@ -482,7 +411,11 @@ def _add_handoff_subcommands(subparsers: Any) -> None:
             (
                 "--handoff",
                 {
-                    "choices": ["prepare-worker", "prepare-aggregate", "worker-aggregate"],
+                    "choices": [
+                        "prepare-worker",
+                        "prepare-aggregate",
+                        "worker-aggregate",
+                    ],
                     "required": True,
                 },
             ),
@@ -492,22 +425,15 @@ def _add_handoff_subcommands(subparsers: Any) -> None:
             ("--config-name", {"default": None}),
         ],
     )
-    path_parser = subparsers.add_parser("handoff-worker-diagnostic-path")
+    path_parser = subparsers.add_parser("worker-diagnostic-path")
     _add_root_args(path_parser)
-    _add_arguments(path_parser, [
-        ("--batch-id", {"required": True}), ("--worker-id", {"required": True}),
-        ("--kind", {"choices": ["worker-log", "cache-log"], "required": True}),
-    ])
-
-    diagnostic_parser = subparsers.add_parser("handoff-export-diagnostic")
-    _add_root_args(diagnostic_parser)
     _add_arguments(
-        diagnostic_parser,
-        [("--archive", {"required": True}), ("--destination", {"required": True}),
-         ("--handoff", {"choices": ["prepare-aggregate", "worker-aggregate"], "required": True}),
-         ("--batch-id", {"required": True}), ("--worker-id", {"default": None}),
-         ("--kind", {"choices": ["settings", "validation-log", "batch", "batch-log",
-                                  "worker-log", "cache-log"], "required": True})],
+        path_parser,
+        [
+            ("--batch-id", {"required": True}),
+            ("--worker-id", {"required": True}),
+            ("--kind", {"choices": ["worker-log", "cache-log"], "required": True}),
+        ],
     )
 
     stage_parser = subparsers.add_parser("handoff-stage")
@@ -515,14 +441,18 @@ def _add_handoff_subcommands(subparsers: Any) -> None:
     _add_arguments(
         stage_parser,
         [
-            ("--handoff", {"choices": ["prepare-aggregate", "worker-aggregate"], "required": True}),
+            (
+                "--handoff",
+                {
+                    "choices": ["prepare-aggregate", "worker-aggregate"],
+                    "required": True,
+                },
+            ),
             ("--batch-id", {"required": True}),
             ("--worker-id", {"default": None}),
             ("--destination", {"required": True}),
-            ("--require-runtime", {"action": "store_true"}),
         ],
     )
-
 
 
 def _add_workflow_subcommands(subparsers: Any) -> None:
@@ -549,16 +479,6 @@ def _add_workflow_subcommands(subparsers: Any) -> None:
     workers.add_argument("--worker-count", type=int, default=18)
     workers.add_argument("--worker-ids-json", type=parse_planned_worker_ids)
 
-    initialize_status_parser = subparsers.add_parser("initialize-worker-statuses")
-    _add_root_args(initialize_status_parser)
-    _add_arguments(
-        initialize_status_parser,
-        [
-            ("--batch-id", {"required": True}),
-            ("--worker-id", {"required": True}),
-        ],
-    )
-
     worker_parser = subparsers.add_parser("worker")
     _add_root_args(worker_parser)
     _add_arguments(
@@ -574,30 +494,6 @@ def _add_workflow_subcommands(subparsers: Any) -> None:
                 },
             ),
             ("--max-runtime-seconds", {"type": float, "default": None}),
-        ],
-    )
-
-    finalize_status_parser = subparsers.add_parser("finalize-worker-statuses")
-    _add_root_args(finalize_status_parser)
-    _add_arguments(
-        finalize_status_parser,
-        [
-            ("--batch-id", {"required": True}),
-            ("--worker-id", {"required": True}),
-            ("--output-commit-sha", {"required": True}),
-            ("--push-retry-count", {"type": int, "required": True}),
-            ("--fallback-conclusion", {"default": None}),
-            ("--fallback-failure-reason", {"default": None}),
-        ],
-    )
-
-    finalize_handoff_parser = subparsers.add_parser("finalize-worker-aggregate-handoff")
-    _add_root_args(finalize_handoff_parser)
-    _add_arguments(
-        finalize_handoff_parser,
-        [
-            ("--batch-id", {"required": True}),
-            ("--worker-id", {"required": True}),
         ],
     )
 
@@ -698,14 +594,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "prepare-batch":
         if args.batch_id is not None:
             if not re.fullmatch(r"batch-[0-9]+-attempt-[0-9]+", args.batch_id):
-                parser.error("--batch-id must have the form batch-<run-id>-attempt-<attempt>")
+                parser.error(
+                    "--batch-id must have the form batch-<run-id>-attempt-<attempt>"
+                )
             if args.run_attempt is not None:
                 parser.error("--run-attempt requires --run-id")
         elif args.run_attempt is None:
             parser.error("--run-id requires --run-attempt")
     source_root = _resolve_source_root(args)
     state_root = _resolve_state_root(args, source_root)
-    command_handler = _build_command_handlers(args, source_root, state_root).get(args.command)
+    command_handler = _build_command_handlers(args, source_root, state_root).get(
+        args.command
+    )
     if command_handler is not None:
         return command_handler()
     parser.error(f"unknown command {args.command}")

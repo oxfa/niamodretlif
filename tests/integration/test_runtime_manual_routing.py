@@ -9,10 +9,12 @@ from tests.support.runtime_stage_support import (
     capture_completed_runtime,
     review_delegation,
 )
-
+from workflow_pipeline.pipeline_run.route_codes import RouteCode
 from workflow_pipeline.prepare.sources.parser import DomainEntry
-from workflow_pipeline.routing.policies import DelegationRoutingPolicy, ManualRoutingPolicy
-from workflow_pipeline.routing.route_codes import RouteCode
+from workflow_pipeline.worker.routing import (
+    DelegationRoutingPolicy,
+    ManualRoutingPolicy,
+)
 from workflow_pipeline.worker.runtime.contracts import (
     ParsedInputDomain,
     RuntimeItemPosition,

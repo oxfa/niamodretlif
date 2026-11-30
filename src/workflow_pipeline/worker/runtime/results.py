@@ -5,9 +5,11 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from workflow_pipeline.prepare.sources.parser import DomainEntry
-from workflow_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
-from workflow_pipeline.routing.types import ResultRoute
+from workflow_pipeline.pipeline_run.route_codes import (
+    ResultRoute,
+    RouteCode,
+    TerminalRouteTransition,
+)
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationResult,
     DelegationSoaEvidence,
@@ -24,8 +26,8 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
-from workflow_pipeline.worker.output.rows import delegation_display_fields, review_reason_for_row
 from workflow_pipeline.worker.runtime.contracts import (
+    AssignedDomain,
     CompletedInputDomainResult,
     CompletedResultEvidence,
 )
@@ -41,7 +43,7 @@ _IP_LOCATION_FAILURE_PRIORITY = (
 class CompletedResultRequest:
     """Inputs needed to build one terminal input-domain result."""
 
-    entry: DomainEntry
+    entry: AssignedDomain
     route_transition: TerminalRouteTransition
     evidence: CompletedResultEvidence = dataclasses.field(
         default_factory=CompletedResultEvidence
@@ -63,9 +65,21 @@ def _representative_ip_location_result(
     return failed[0]
 
 
+def delegation_display_fields(result: DelegationResult | None) -> dict[str, Any]:
+    """Project the delegation status and nameservers for an output row."""
+    status = result.status if result is not None else "skipped"
+    return {
+        "delegation_status": status,
+        "delegation_reason": status,
+        "delegation_nameservers": list(result.nameservers)
+        if result is not None
+        else [],
+    }
+
+
 def build_worker_result_row(
     *,
-    entry: DomainEntry,
+    entry: AssignedDomain,
     route: ResultRoute,
     route_code: RouteCode,
     route_reason: str,
@@ -118,11 +132,12 @@ def build_worker_result_row(
             selected_ip_result.provider if selected_ip_result is not None else ""
         ),
     }
-    row["review_reason"] = review_reason_for_row(row)
     return row
 
 
-def build_completed_result(request: CompletedResultRequest) -> CompletedInputDomainResult:
+def build_completed_result(
+    request: CompletedResultRequest,
+) -> CompletedInputDomainResult:
     """Build one final source-blind result for the assigned input domain."""
     transition = request.route_transition
     route_code = RouteCode(transition.route_code)
@@ -131,13 +146,6 @@ def build_completed_result(request: CompletedResultRequest) -> CompletedInputDom
         route=transition.route,
         route_code=route_code,
         route_reason=transition.route_reason,
-        row=build_worker_result_row(
-            entry=request.entry,
-            route=transition.route,
-            route_code=route_code,
-            route_reason=transition.route_reason,
-            evidence=request.evidence,
-        ),
         evidence=request.evidence,
     )
 

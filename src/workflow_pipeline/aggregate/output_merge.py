@@ -10,18 +10,20 @@ from typing import Any, Callable, Iterable, cast
 
 from pydantic import BaseModel
 
-from workflow_pipeline.worker.output.manager import (
+from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
+from workflow_pipeline.aggregate.review import (
+    REVIEW_OUTPUT_COLUMNS,
+    ReviewOutputRow,
     review_row_signature,
     write_projected_review_rows,
 )
-from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS, ReviewOutputRow
-from workflow_pipeline.worker.output.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
+    SourceItemHandoff,
 )
-from workflow_pipeline.prepare.source_items import SourceItemHandoff
-from workflow_pipeline.prepare.sources.parser import InputFileFormat
-
+from workflow_pipeline.worker.worker_to_aggregate_manifest import (
+    WorkerAggregateManifest,
+)
 
 _HOST_FORMATTERS: dict[str, Callable[[str], str]] = {
     "plain": lambda host: host,
@@ -42,7 +44,7 @@ class EligibleSourceItem:
 def render_source_item(item: EligibleSourceItem, output_format: str) -> tuple[str, ...]:
     """Render a verified source occurrence according to the destination syntax."""
     record = item.record
-    if record["input_format"] == InputFileFormat.ADBLOCK.value:
+    if record["input_format"] == "adblock":
         if output_format == "adblock":
             if len(item.hosts) == len(record["target_associations"]):
                 return (record["original_text"],)
@@ -184,7 +186,7 @@ class AggregateOutputMerger:
         self,
         source_items: SourceItemHandoff,
         manually_added_domains: Iterable[ManuallyAddedDomain],
-        worker_manifests: Sequence[Any],
+        worker_manifests: Sequence[WorkerAggregateManifest],
     ) -> dict[str, str]:
         """Require exact global root and input-domain result coverage."""
         expected_by_root = self.expected_input_domains(
@@ -195,130 +197,53 @@ class AggregateOutputMerger:
             for registrable_domain, input_domains in expected_by_root.items()
             for input_domain in input_domains
         }
-        root_results: dict[str, str] = {}
+        root_results: set[str] = set()
         input_routes: dict[tuple[str, str], str] = {}
         for manifest in worker_manifests:
-            if not manifest.handoff_finalized:
-                raise ValueError(
-                    f"worker aggregate handoff is not finalized: {manifest.worker_id}"
-                )
-            self._record_root_results(
-                manifest.registrable_domain_results, expected_by_root, root_results
-            )
-            self._record_input_routes(manifest.input_domain_results, expected_inputs, input_routes)
+            for row in manifest.registrable_domain_results:
+                root = row.registrable_domain
+                if root not in expected_by_root:
+                    raise ValueError(
+                        f"worker returned an unexpected registrable-domain result: {root}"
+                    )
+                if root in root_results:
+                    raise ValueError(
+                        f"duplicate registrable-domain result across workers: {root}"
+                    )
+                root_results.add(root)
+            for row in manifest.input_domain_results:
+                key = (row.registrable_domain, row.input_domain)
+                if key not in expected_inputs:
+                    raise ValueError(
+                        f"worker returned an unexpected input-domain result: {key}"
+                    )
+                if key in input_routes:
+                    raise ValueError(
+                        f"duplicate input-domain result across workers: {key}"
+                    )
+                input_routes[key] = row.route
 
-        missing_roots = sorted(expected_by_root.keys() - root_results.keys())
+        missing_roots = sorted(expected_by_root.keys() - root_results)
         if missing_roots:
             raise ValueError(
                 f"worker results are missing registrable-domain outcomes: {missing_roots}"
             )
-        missing_inputs = sorted(expected_inputs - set(input_routes))
+        missing_inputs = sorted(expected_inputs - input_routes.keys())
         if missing_inputs:
             raise ValueError(
-                "worker results are missing input-domain outcomes: "
-                f"{missing_inputs}"
+                f"worker results are missing input-domain outcomes: {missing_inputs}"
             )
-        for registrable_domain, disposition in root_results.items():
-            if disposition not in {"review", "unactionable"}:
-                continue
-            for input_domain in expected_by_root[registrable_domain]:
-                route = input_routes[(registrable_domain, input_domain)]
-                if route != disposition:
-                    raise ValueError(
-                        "input-domain route does not match its terminal root outcome: "
-                        f"{input_domain} under {registrable_domain}"
-                    )
         return {host: route for (_, host), route in input_routes.items()}
 
-    def _record_root_results(
-        self,
-        rows: Iterable[Any],
-        expected_roots: Mapping[str, set[str]],
-        root_results: dict[str, str],
-    ) -> None:
-        for result in rows:
-            row = self._result_row(result)
-            self._validate_result_fields(
-                row,
-                {
-                    "registrable_domain",
-                    "disposition",
-                    "delegation_result",
-                },
-                "registrable-domain",
-            )
-            registrable_domain = row["registrable_domain"]
-            disposition = row["disposition"]
-            if registrable_domain not in expected_roots:
-                raise ValueError(
-                    "worker returned an unexpected registrable-domain result: "
-                    f"{registrable_domain}"
-                )
-            if registrable_domain in root_results:
-                raise ValueError(
-                    "duplicate registrable-domain result across workers: "
-                    f"{registrable_domain}"
-                )
-            if disposition not in {"actionable", "review", "unactionable"}:
-                raise ValueError(
-                    f"invalid registrable-domain disposition: {disposition!r}"
-                )
-            root_results[registrable_domain] = disposition
-
-    def _record_input_routes(
-        self,
-        rows: Iterable[Any],
-        expected_inputs: set[tuple[str, str]],
-        input_routes: dict[tuple[str, str], str],
-    ) -> None:
-        for result in rows:
-            row = self._result_row(result)
-            self._validate_result_fields(
-                row,
-                {
-                    "input_domain",
-                    "registrable_domain",
-                    "route",
-                    "route_code",
-                    "route_reason",
-                    "host_resolution_results",
-                    "ip_location_results",
-                    "ip_location_policy",
-                },
-                "input-domain",
-            )
-            key = (row["registrable_domain"], row["input_domain"])
-            if key not in expected_inputs:
-                raise ValueError(
-                    "worker returned an unexpected input-domain result: "
-                    f"{key[1]} under {key[0]}"
-                )
-            if key in input_routes:
-                raise ValueError(
-                    "duplicate input-domain result across workers: "
-                    f"{key[1]} under {key[0]}"
-                )
-            route = row["route"]
-            if route not in {"filtered", "review", "unactionable"}:
-                raise ValueError(f"invalid input-domain route: {route!r}")
-            input_routes[key] = route
-
-    def unactionable_input_domains(self, input_domain_routes: Mapping[str, str]) -> list[str]:
+    def unactionable_input_domains(
+        self, input_domain_routes: Mapping[str, str]
+    ) -> list[str]:
         """Return the input domains routed unactionable in sorted order."""
         return sorted(
-            host for host, route in input_domain_routes.items() if route == "unactionable"
+            host
+            for host, route in input_domain_routes.items()
+            if route == "unactionable"
         )
-
-    def _validate_result_fields(
-        self, row: Mapping[str, Any], expected_fields: set[str], row_kind: str
-    ) -> None:
-        """Reject unknown or missing fields at the aggregate result boundary."""
-        if set(row) != expected_fields:
-            raise ValueError(
-                f"invalid {row_kind} result fields: "
-                f"missing={sorted(expected_fields - set(row))} "
-                f"unknown={sorted(set(row) - expected_fields)}"
-            )
 
     def _result_row(self, result: Any) -> dict[str, Any]:
         """Expose one already-schema-validated result row as JSON-compatible data."""
@@ -346,9 +271,7 @@ class AggregateOutputMerger:
 
     def merge_audit_payloads(
         self,
-        source_payloads: Iterable[
-            tuple[str, Iterable[Mapping[str, Any] | BaseModel]]
-        ],
+        source_payloads: Iterable[tuple[str, Iterable[Mapping[str, Any] | BaseModel]]],
         target_path: Path,
     ) -> None:
         """Merge embedded audit rows and reject duplicate canonical rows."""

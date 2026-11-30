@@ -10,17 +10,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
-)
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
-from workflow_pipeline.worker.profiles import (
-    effective_delegation_profile,
-    effective_host_resolution_profile,
-    effective_ip_location_profile,
 )
 from workflow_pipeline.prepare.models import (
     PreparedInputDomainPlan,
@@ -34,7 +28,13 @@ from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     WorkerRuntimeHostResolutionProfile,
     WorkerRuntimeIpLocationProfile,
     load_prepare_worker_manifest_for_worker,
+    prepare_worker_handoff_path,
     write_prepare_worker_handoff,
+)
+from workflow_pipeline.worker.profiles import (
+    effective_delegation_profile,
+    effective_host_resolution_profile,
+    effective_ip_location_profile,
 )
 
 PROFILE_MODELS = {
@@ -45,7 +45,9 @@ PROFILE_MODELS = {
 
 
 @pytest.fixture(name="profile_values")
-def fixture_profile_values(project_root: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+def fixture_profile_values(
+    project_root: Path,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Provide distinct effective profile values for projection tests."""
     config = PipelineConfigLoader().load(project_root / "config/direct.yaml")
     source = config["sources"][0]
@@ -73,7 +75,9 @@ def test_projection_and_json_round_trip(
         inputs[manual] = PreparedInputDomainPlan(
             manual, PreparedManualRouting(manually_added=True)
         )
-        return PreparedRootPlan(root, delegation_profile=values["delegation"], input_domains=inputs)
+        return PreparedRootPlan(
+            root, delegation_profile=values["delegation"], input_domains=inputs
+        )
 
     host = values["host_resolution"]
     reversed_host = {**host, "resolvers": host["resolvers"][::-1]}
@@ -100,21 +104,33 @@ def test_projection_and_json_round_trip(
 
     workers = build(roots)
     _assert_profile_table_layout(workers, tuple(values))
-    assert build({k: dict(reversed(tuple(v.items()))) for k, v in roots.items()}) == workers
+    assert (
+        build({k: dict(reversed(tuple(v.items()))) for k, v in roots.items()})
+        == workers
+    )
     for worker in workers:
         _assert_manifest_round_trip(tmp_path, worker.manifest, roots[worker.worker_id])
 
 
 def _assert_profile_table_layout(
-    workers: list[PreparedWorkerManifest], stage_names: tuple[str, ...],
+    workers: list[PreparedWorkerManifest],
+    stage_names: tuple[str, ...],
 ) -> None:
-    first, second, empty = [w.manifest.prepared_metadata.model_dump(mode="json") for w in workers]
+    first, second, empty = [
+        w.manifest.prepared_metadata.model_dump(mode="json") for w in workers
+    ]
     assert {k: len(v) for k, v in first["profiles"].items()} == {
-        "delegation": 1, "host_resolution": 2, "ip_location": 1,
+        "delegation": 1,
+        "host_resolution": 2,
+        "ip_location": 1,
     }
-    assert second["profiles"]["host_resolution"] == first["profiles"]["host_resolution"][1:]
-    assert first["profiles"]["host_resolution"][0]["resolvers"] == (
-        first["profiles"]["host_resolution"][1]["resolvers"][::-1]
+    assert (
+        second["profiles"]["host_resolution"]
+        == first["profiles"]["host_resolution"][1:]
+    )
+    assert (
+        first["profiles"]["host_resolution"][0]["resolvers"]
+        == (first["profiles"]["host_resolution"][1]["resolvers"][::-1])
     )
     org = second["delegation_roots"]["example.org"]
     assert org["input_domains"]["example.org"]["host_resolution_profile_id"] == 0
@@ -122,35 +138,52 @@ def _assert_profile_table_layout(
 
 
 def _assert_manifest_round_trip(
-    tmp_path: Path, manifest: PrepareWorkerManifest, expected_roots: dict[str, PreparedRootPlan],
+    tmp_path: Path,
+    manifest: PrepareWorkerManifest,
+    expected_roots: dict[str, PreparedRootPlan],
 ) -> None:
-    path = PathLayout(tmp_path).workflow_state.prepare_worker_config_path(
+    path = prepare_worker_handoff_path(
+        state_root=tmp_path,
         batch_id=manifest.batch_id,
         worker_id=manifest.worker_id,
     )
     assert write_prepare_worker_handoff(manifest, state_root=tmp_path) == path
-    assert path.name == "worker-input-manifest.json"
+    assert path.name == f"prepare-to-{manifest.worker_id}-handoff.json"
     assert set(path.parent.iterdir()) == {path}
     text = path.read_text(encoding="utf-8")
     payload = json.loads(text)
-    assert text == json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ) + "\n"
+    assert (
+        text
+        == json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        + "\n"
+    )
     assert set(payload) == {
-        "batch_id", "worker_id", "config_name", "runtime_spec", "prepared_metadata",
+        "batch_id",
+        "worker_id",
+        "config_name",
+        "runtime_spec",
+        "prepared_metadata",
     }
     assert payload["batch_id"] == manifest.batch_id
     assert payload["worker_id"] == manifest.worker_id
     metadata = payload["prepared_metadata"]
     assert set(metadata["delegation_roots"]) == set(expected_roots)
     _assert_projected_metadata(metadata, expected_roots)
-    assert load_prepare_worker_manifest_for_worker(
-        batch_id=manifest.batch_id, worker_id=manifest.worker_id, state_root=tmp_path
-    ) == manifest
+    assert (
+        load_prepare_worker_manifest_for_worker(
+            batch_id=manifest.batch_id,
+            worker_id=manifest.worker_id,
+            state_root=tmp_path,
+        )
+        == manifest
+    )
 
 
 def _assert_projected_metadata(
-    metadata: dict[str, Any], expected_roots: dict[str, PreparedRootPlan],
+    metadata: dict[str, Any],
+    expected_roots: dict[str, PreparedRootPlan],
 ) -> None:
     for root, data in metadata["delegation_roots"].items():
         assert set(data) == {"delegation_profile_id", "input_domains"}
@@ -176,20 +209,29 @@ def _assert_projected_metadata(
                     continue
                 field = f"{stage}_profile_id"
                 fields.add(field)
-                assert profiles[stage][row[field]] == PROFILE_MODELS[stage].model_validate(
-                    value
-                ).model_dump(mode="json")
+                assert profiles[stage][row[field]] == PROFILE_MODELS[
+                    stage
+                ].model_validate(value).model_dump(mode="json")
             assert set(row) == fields
 
 
-@pytest.mark.parametrize("problem, message", [
-    (True, "host_resolution_profile_id"), ("0", "host_resolution_profile_id"),
-    (0.0, "host_resolution_profile_id"), (-1, "host_resolution_profile_id"),
-    (None, "host_resolution_profile_id"), (1, "host_resolution_profile_id"),
-    ("duplicate", "duplicate.*host_resolution"), ("unused", "unused.*host_resolution"),
-    ("ip_only", "requires host resolution"), ("manual", "manual input domains cannot carry"),
-    ("wrong_root", "input domain does not match"), ("token", "profiles.ip_location.0.token"),
-])
+@pytest.mark.parametrize(
+    "problem, message",
+    [
+        (True, "host_resolution_profile_id"),
+        ("0", "host_resolution_profile_id"),
+        (0.0, "host_resolution_profile_id"),
+        (-1, "host_resolution_profile_id"),
+        (None, "host_resolution_profile_id"),
+        (1, "host_resolution_profile_id"),
+        ("duplicate", "duplicate.*host_resolution"),
+        ("unused", "unused.*host_resolution"),
+        ("ip_only", "requires host resolution"),
+        ("manual", "manual input domains cannot carry"),
+        ("wrong_root", "input domain does not match"),
+        ("token", "profiles.ip_location.0.token"),
+    ],
+)
 def test_rejects_invalid_compact_assignments(
     profile_values: tuple[dict[str, Any], dict[str, dict[str, Any]]],
     problem: object,
@@ -198,10 +240,16 @@ def test_rejects_invalid_compact_assignments(
     """Rejects invalid compact assignments."""
     _, values = profile_values
     manual = {"manually_selected_for_filtered": False, "manually_added": False}
-    item = {"manual_routing": manual, "host_resolution_profile_id": 0, "ip_location_profile_id": 0}
+    item = {
+        "manual_routing": manual,
+        "host_resolution_profile_id": 0,
+        "ip_location_profile_id": 0,
+    }
     root = {"delegation_profile_id": 0, "input_domains": {"example.com": item}}
-    metadata = {"profiles": {k: [dict(v)] for k, v in values.items()},
-                "delegation_roots": {"example.com": root}}
+    metadata = {
+        "profiles": {k: [dict(v)] for k, v in values.items()},
+        "delegation_roots": {"example.com": root},
+    }
     PreparedRuntimeMetadata.model_validate(metadata)
     hosts = metadata["profiles"]["host_resolution"]
     if problem in {"duplicate", "unused"}:
@@ -265,7 +313,9 @@ def test_loader_rejects_missing_effective_settings(
     )
     prepared = WorkerAssignmentPlanner().build_worker_manifests(request)[0].manifest
     path = write_prepare_worker_handoff(prepared, state_root=tmp_path)
-    assert json.loads(path.read_bytes())["runtime_spec"] == {"runtime": config["worker_runtime"]}
+    assert json.loads(path.read_bytes())["runtime_spec"] == {
+        "runtime": config["worker_runtime"]
+    }
     load_args = {"state_root": tmp_path, "batch_id": batch_id, "worker_id": worker_id}
     assert load_prepare_worker_manifest_for_worker(**load_args) == prepared
 

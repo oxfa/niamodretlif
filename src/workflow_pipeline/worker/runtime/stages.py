@@ -5,14 +5,14 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from workflow_pipeline.routing import (
+from workflow_pipeline.pipeline_run.route_codes import TerminalRouteTransition
+from workflow_pipeline.worker.delegation.lookup import DelegationResult
+from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
+from workflow_pipeline.worker.routing import (
     DelegationRoutingPolicy,
     HostResolutionRoutingPolicy,
     ManualRoutingPolicy,
-    TerminalRouteTransition,
 )
-from workflow_pipeline.worker.delegation.lookup import DelegationResult
-from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.runtime.busy_state import BusyReason
 from workflow_pipeline.worker.runtime.contracts import (
     CompletedResultEvidence,
@@ -179,9 +179,10 @@ class HostResolutionStage:
                 if work_item is None:
                     return
                 async with self.runtime.busy_state.track(BusyReason.ITEM_PROCESSING):
-                    host_resolution_result, host_resolution_results = (
-                        await self.runtime.lookup_host_resolution(work_item.parsed)
-                    )
+                    (
+                        host_resolution_result,
+                        host_resolution_results,
+                    ) = await self.runtime.lookup_host_resolution(work_item.parsed)
                     await self.route(
                         queue_bundle,
                         work_item,
@@ -242,11 +243,13 @@ class IpLocationStage:
                 if work_item is None:
                     return
                 async with self.runtime.busy_state.track(BusyReason.ITEM_PROCESSING):
-                    ip_location_transition, ip_location_results, ip_location_policy = (
-                        await self.runtime.lookup_ip_location(
-                            work_item.parsed,
-                            work_item.host_resolution_result,
-                        )
+                    (
+                        ip_location_transition,
+                        ip_location_results,
+                        ip_location_policy,
+                    ) = await self.runtime.lookup_ip_location(
+                        work_item.parsed,
+                        work_item.host_resolution_result,
                     )
                     await self.route(
                         queue_bundle,

@@ -9,19 +9,26 @@ from typing import Any
 import pytest
 
 from tests.support.handoff_test_support import downstream_source, file_source_payloads
-
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.aggregate.readiness import validate_aggregate_readiness
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.pipeline_run.handoff_io import read_strict_json
-from workflow_pipeline.paths import PathLayout
-from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, restore_handoff, stage_handoff
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.pipeline_run.handoff_io import (
+    read_strict_json,
+    write_compact_json,
+)
+from workflow_pipeline.pipeline_run.handoffs import (
+    HandoffRequest,
+    restore_handoff,
+    stage_handoff,
+)
+from workflow_pipeline.pipeline_run.paths import PathLayout
+from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
     load_prepare_aggregate_manifest_for_batch,
+    prepare_aggregate_handoff_path,
 )
 from workflow_pipeline.prepare.source_items import SourceItemHandoff
 from workflow_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
@@ -192,7 +199,7 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
     ]
     state_root = tmp_path / "prepare"
     written = PreparedBatchWriter().write(batch, state_root=state_root)
-    manifest_path = ".workflow_state/batches/batch/aggregate-input-manifest.json"
+    manifest_path = ".workflow_state/batches/batch/prepare-to-aggregate-handoff.json"
     assert manifest_path in written
     payload = read_strict_json(state_root / manifest_path)
     assert payload == {
@@ -201,10 +208,16 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
         "excluded_source_hosts": [],
         "output": config["output"],
         "preparation_terminal_rows": prepared.preparation_terminal_rows,
+        "worker_ids": [],
+        "source_metadata": batch.prepare_aggregate_manifest.source_metadata,
+        "source_records": batch.prepare_aggregate_manifest.source_records,
+        "source_diagnostics": batch.prepare_aggregate_manifest.source_diagnostics,
+        "manually_added_domains": [],
+
     }
     archive, restored = tmp_path / "archive", tmp_path / "aggregate"
     request = HandoffRequest(
-        "prepare-aggregate", "batch", require_runtime=True, config_name="fixture",
+        "prepare-aggregate", "batch", config_name="fixture",
     )
     stage_handoff(state_root=state_root, destination=archive, request=request)
     restore_handoff(state_root=restored, source=archive, request=request)
@@ -239,7 +252,7 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
     assert not merger.eligible_manual_hosts(
         batch.prepare_aggregate_manifest.manually_added_domains, routes
     )
-    eligible = merger.eligible_source_items(batch.source_item_handoff, routes)
+    eligible = merger.eligible_source_items(batch.prepare_aggregate_manifest.replay_sources(), routes)
     for output_format, expected in (
         ("plain", b""), ("hosts", b""), ("adblock", f"{rule}\n".encode())
     ):
@@ -391,7 +404,7 @@ def test_prepare_batch_gate_uses_retained_records(
     batch = writer.from_prepared_inputs(
         prepared_inputs=inputs, worker_ids=[], batch_id="batch"
     )
-    assert batch.source_item_handoff.retained_line_count == retained_count
+    assert batch.prepare_aggregate_manifest.replay_sources().retained_line_count == retained_count
 
 
 @pytest.mark.parametrize("with_manual_review", [False, True])
@@ -420,7 +433,6 @@ def test_prepare_only_batch_publishes_native_records_and_terminal_review(
     request = HandoffRequest(
         "prepare-aggregate",
         "batch",
-        require_runtime=True,
         config_name="fixture",
     )
     archive = tmp_path / "staged"
@@ -470,12 +482,9 @@ def test_aggregate_readiness_checks_standalone_manual_domain(tmp_path: Path) -> 
         batch_id="batch",
     )
     writer.write(batch, state_root=tmp_path)
-    manual_path = PathLayout(tmp_path).workflow_state.batch_manual_domains_path(
-        batch_id="batch"
-    )
-    manual_path.write_text(
-        "host,registrable_domain_present,registrable_domain\nexample.com,0,\n",
-        encoding="utf-8",
-    )
+    path = prepare_aggregate_handoff_path(state_root=tmp_path, batch_id="batch")
+    document = read_strict_json(path)
+    document["manually_added_domains"] = [{"host": "example.com", "registrable_domain": None}]
+    write_compact_json(path, document)
     with pytest.raises(ValueError, match="invalid standalone manual addition"):
         validate_aggregate_readiness("batch", state_root=tmp_path)

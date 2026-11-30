@@ -86,9 +86,7 @@ class RawPipelineConfig(StrictModel):
     aggregate: AggregateConfig
 
 
-def _merge_nested(
-    base: dict[str, Any], override: dict[str, Any]
-) -> dict[str, Any]:
+def _merge_nested(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Recursively merge nested mappings."""
     merged = copy.deepcopy(base)
     for key, value in override.items():
@@ -146,7 +144,9 @@ class PipelineConfigLoader:
                 worker_source = WorkerSourceSettings.model_validate(worker_settings)
             except ValidationError as exc:
                 raise ValueError(
-                    _format_validation_error(exc, prefix=f"sources.{index}.settings.worker")
+                    _format_validation_error(
+                        exc, prefix=f"sources.{index}.settings.worker"
+                    )
                 ) from exc
 
             if source.id in seen_ids:

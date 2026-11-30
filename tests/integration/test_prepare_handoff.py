@@ -1,19 +1,22 @@
 """Verify prepared handoff contents, identity, and restore."""
 
 from __future__ import annotations
+
 import json
 from pathlib import Path
+
 import pytest
+
 from tests.support.handoff_test_support import (
     BATCH,
     WORKER,
-    empty_source_item_index,
     prepare_and_restore,
     write_prepared_batch,
 )
-
-from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, write_json
-from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.handoff_io import (
+    read_strict_json,
+    write_compact_json,
+)
 from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
     restore_handoff,
@@ -22,13 +25,14 @@ from workflow_pipeline.pipeline_run.handoffs import (
 )
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     load_prepare_aggregate_manifest_for_batch,
+    prepare_aggregate_handoff_path,
 )
 from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedRuntimeMetadata,
     PrepareWorkerManifest,
     load_prepare_worker_manifest_for_worker,
+    prepare_worker_handoff_path,
 )
-from workflow_pipeline.prepare.source_items import SourceItemHandoff
 
 
 def test_prepare_worker_stages_and_restores_populated_and_empty_assignments(
@@ -62,13 +66,12 @@ def test_prepare_worker_stages_and_restores_populated_and_empty_assignments(
     )
 
     workers_path = Path(".workflow_state") / "batches" / BATCH / "workers"
-    manifest_name = "worker-input-manifest.json"
     produced = _archive_files(prepare_root / workers_path)
     assert set(produced) == {
-        Path(worker_id) / manifest_name for worker_id in assignments
+        Path(worker_id) / f"prepare-to-{worker_id}-handoff.json" for worker_id in assignments
     }
     for worker_id, roots in assignments.items():
-        member = Path(worker_id) / manifest_name
+        member = Path(worker_id) / f"prepare-to-{worker_id}-handoff.json"
         members = {
             workers_path / member: produced[member],
         }
@@ -134,8 +137,7 @@ def test_prepare_worker_loader_rejects_invalid_manifest(
     """Reject unknown fields and mismatched identity in the sole manifest."""
     prepare_and_restore(tmp_path)
     worker_root = tmp_path / "worker"
-    paths = PathLayout(worker_root).workflow_state
-    path = paths.prepare_worker_config_path(batch_id=BATCH, worker_id=WORKER)
+    path = prepare_worker_handoff_path(state_root=worker_root, batch_id=BATCH, worker_id=WORKER)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload.update(changes)
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -172,8 +174,8 @@ def test_restore_rejects_prepare_worker_config_identity_mismatch(
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("unexpected", True, "invalid prepare aggregate manifest"),
-        ("preparation_terminal_rows", {}, "preparation terminal rows must be a JSON array"),
+        ("unexpected", True, "invalid prepare aggregate handoff"),
+        ("preparation_terminal_rows", {}, "preparation_terminal_rows"),
         ("preparation_terminal_rows", [{"host": "example.org"}], "preparation_terminal_rows"),
     ],
 )
@@ -183,11 +185,10 @@ def test_prepare_aggregate_loader_rejects_invalid_manifest(
     """Reject unknown fields and invalid terminal-row data."""
     prepare_and_restore(tmp_path)
     aggregate_root = tmp_path / "aggregate"
-    batch = PathLayout(aggregate_root).workflow_state.batch_root(batch_id=BATCH)
-    path = batch / "aggregate-input-manifest.json"
+    path = prepare_aggregate_handoff_path(state_root=aggregate_root, batch_id=BATCH)
     payload = read_strict_json(path)
     payload[field] = value
-    write_json(path, payload)
+    write_compact_json(path, payload)
 
     with pytest.raises(ValueError, match=error):
         load_prepare_aggregate_manifest_for_batch(
@@ -195,14 +196,12 @@ def test_prepare_aggregate_loader_rejects_invalid_manifest(
         )
 
 
-def test_source_item_index_rejects_unknown_fields() -> None:
-    """Reject unknown fields in the source-item index."""
-    handoff = SourceItemHandoff(
-        batch_id=BATCH,
-        item_records=(),
-        index_payload={**empty_source_item_index(BATCH), "unexpected": True},
-        diagnostic_records=(),
-    )
-
-    with pytest.raises(ValueError, match="unexpected|fields|schema"):
-        handoff.validate()
+def test_prepare_manifest_rejects_transferred_source_index(tmp_path):
+    prepare_and_restore(tmp_path)
+    root = tmp_path / "aggregate"
+    path = prepare_aggregate_handoff_path(state_root=root, batch_id=BATCH)
+    document = read_strict_json(path)
+    document["source_item_index"] = {}
+    write_compact_json(path, document)
+    with pytest.raises(ValueError, match="source_item_index"):
+        load_prepare_aggregate_manifest_for_batch(batch_id=BATCH, state_root=root)

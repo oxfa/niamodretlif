@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import unittest
 import zipfile
 from pathlib import Path
 
 import pytest
-import yaml
 
-from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.aggregate.cache_merge import AggregateCacheMerger
-from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.artifact_correlation import (
     CorrelationError,
     GitHubActionsAPI,
@@ -22,9 +19,10 @@ from workflow_pipeline.pipeline_run.artifact_correlation import (
     select_job,
     validate_archive,
 )
-from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
+from workflow_pipeline.worker.cache.repository import CacheSnapshot, merge_worker_caches
+from workflow_pipeline.worker.paths import worker_cache_log_path
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
-    load_worker_aggregate_manifest_for_worker,
+    worker_aggregate_handoff_path,
 )
 
 RUN = "123"
@@ -70,38 +68,11 @@ def successful_result_members(
     worker: str = WORKER, *, batch: str = BATCH
 ) -> dict[str, bytes]:
     """Return every required document in a successful worker result."""
-    paths = PathLayout(Path(".")).workflow_state
-    manifest_path = paths.worker_aggregate_manifest_path(batch_id=batch, worker_id=worker)
-    return {
-        manifest_path.as_posix(): yaml.safe_dump(
-            {
-                "batch_id": batch,
-                "worker_id": worker,
-                "handoff_finalized": True,
-                "cache_present": False,
-                "cache_sha256": None,
-            }
-        ).encode(),
-        paths.worker_status_path(batch_id=batch, worker_id=worker).as_posix(): yaml.safe_dump(
-            {
-                "batch_id": batch,
-                "worker_id": worker,
-                "conclusion": "success",
-            }
-        ).encode(),
-        paths.worker_handoff_unactionable_path(
-            batch_id=batch, worker_id=worker
-        ).as_posix(): b"",
-        paths.worker_handoff_review_path(batch_id=batch, worker_id=worker).as_posix(): (
-            ",".join(REVIEW_OUTPUT_COLUMNS) + "\n"
-        ).encode(),
-        paths.worker_handoff_domain_results_path(
-            batch_id=batch, worker_id=worker
-        ).as_posix(): (
-            b'{"registrable_domain_results":[],"input_domain_results":[]}\n'
-        ),
-        f".debug_artifacts/workers/{batch}/{worker}/logs/worker.log": b"worker log",
-    }
+    path = worker_aggregate_handoff_path(batch_id=batch, worker_id=worker, state_root=Path("."))
+    return {path.as_posix(): json.dumps({
+        "batch_id": batch, "worker_id": worker, "conclusion": "success",
+        "registrable_domain_results": [], "input_domain_results": [], "cache": None,
+    }).encode()}
 
 
 def archive_bytes(members: dict[str, bytes]) -> bytes:
@@ -153,7 +124,7 @@ class FakeAPI(GitHubActionsAPI):
         self.requested.append(("metadata", artifact_id))
         return {
             "id": artifact_id,
-            "name": f"worker-to-aggregate_{WORKER}_{BATCH}",
+            "name": f"worker-to-aggregate_{WORKER}_{BATCH}-attempt-1",
             "expired": False,
             "workflow_run": {"id": int(RUN)},
             "digest": archive_digest(self.archive),
@@ -172,7 +143,7 @@ class CorrelationTests(unittest.TestCase):
         """Test copied untouched job receipt uses exact id."""
         api = FakeAPI()
         files = correlate_worker(api, [job(job_id=99)], RUN, BATCH, WORKER)
-        self.assertIn(f".workflow_state/status/{BATCH}/{WORKER}.yaml", files)
+        self.assertEqual(set(files), set(successful_result_members()))
         self.assertEqual(
             api.requested, [("step", 99, 5), ("metadata", 456), ("download", 456)]
         )
@@ -343,7 +314,7 @@ class CorrelationTests(unittest.TestCase):
         with zipfile.ZipFile(stream, "w") as archive:
             archive.writestr(
                 f".workflow_state/status/{BATCH}/{WORKER}.yaml",
-                yaml.safe_dump({"batch_id": BATCH, "worker_id": "worker-02"}),
+                json.dumps({"batch_id": BATCH, "worker_id": "worker-02"}),
             )
         with self.assertRaises(CorrelationError):
             validate_complete_archive(stream.getvalue())
@@ -357,11 +328,7 @@ class CorrelationTests(unittest.TestCase):
 
     def test_diagnostic_only_bundle_is_rejected(self) -> None:
         """Diagnostic artifacts from failed jobs cannot enter aggregate."""
-        path = (
-            PathLayout(Path("."))
-            .output.worker_cache_log_path(batch_id=BATCH, worker_id=WORKER)
-            .as_posix()
-        )
+        path = worker_cache_log_path(Path("."), batch_id=BATCH, worker_id=WORKER).as_posix()
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
             archive.writestr(path, "cache diagnostic")
@@ -370,17 +337,11 @@ class CorrelationTests(unittest.TestCase):
 
     def test_rejects_wrong_identity_inside_allowed_handoff_state(self) -> None:
         """The state member is identity checked even without a status member."""
-        path = (
-            PathLayout(Path("."))
-            .workflow_state.worker_aggregate_manifest_path(
-                batch_id=BATCH, worker_id=WORKER
-            )
-            .as_posix()
-        )
+        path = next(iter(successful_result_members()))
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
             archive.writestr(
-                path, yaml.safe_dump({"batch_id": BATCH, "worker_id": "worker-02"})
+                path, json.dumps({"batch_id": BATCH, "worker_id": "worker-02"})
             )
         with self.assertRaises(CorrelationError):
             validate_complete_archive(stream.getvalue())
@@ -401,226 +362,55 @@ class CorrelationTests(unittest.TestCase):
             api.latest_jobs(RUN)
 
 
-@pytest.mark.parametrize(
-    "missing", ["unactionable", "review", "domain_results", "cache"]
-)
-def test_finalized_archive_missing_declared_data_is_incomplete(missing: str) -> None:
-    """Finalized handoffs must include each direct result and declared cache."""
-    paths = PathLayout(Path(".")).workflow_state
+@pytest.mark.parametrize("missing", ["conclusion", "registrable_domain_results", "input_domain_results", "cache"])
+def test_archive_requires_complete_terminal_document(missing: str) -> None:
     members = successful_result_members()
-    state_path = paths.worker_aggregate_manifest_path(
-        batch_id=BATCH, worker_id=WORKER
-    ).as_posix()
-    state = yaml.safe_load(members[state_path])
-    state.update(
-        cache_present=True,
-        cache_sha256=hashlib.sha256(b"cache").hexdigest(),
-    )
-    members[state_path] = yaml.safe_dump(state).encode()
-    cache_path = paths.worker_handoff_cache_path(
-        batch_id=BATCH, worker_id=WORKER
-    ).as_posix()
-    members[cache_path] = b"cache"
-    missing_path = {
-        "unactionable": paths.worker_handoff_unactionable_path(
-            batch_id=BATCH, worker_id=WORKER
-        ),
-        "review": paths.worker_handoff_review_path(
-            batch_id=BATCH, worker_id=WORKER
-        ),
-        "domain_results": paths.worker_handoff_domain_results_path(
-            batch_id=BATCH, worker_id=WORKER
-        ),
-        "cache": paths.worker_handoff_cache_path(
-            batch_id=BATCH, worker_id=WORKER
-        ),
-    }[missing].as_posix()
-    members.pop(missing_path)
+    path, raw = next(iter(members.items()))
+    document = json.loads(raw)
+    document.pop(missing)
     with pytest.raises(CorrelationError):
-        validate_complete_archive(archive_bytes(members))
+        validate_complete_archive(archive_bytes({path: json.dumps(document).encode()}))
 
 
-@pytest.mark.parametrize("conclusion", [None, "unknown", 1, "failure"])
-def test_status_requires_valid_conclusion(conclusion: object) -> None:
-    """Require current worker identity and successful conclusion in status."""
-    path = PathLayout(Path(".")).workflow_state.worker_status_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    members = successful_result_members()
-    members[path.as_posix()] = yaml.safe_dump(
-        {
-            "batch_id": BATCH,
-            "worker_id": WORKER,
-            "conclusion": conclusion,
-        }
-    ).encode()
+@pytest.mark.parametrize("changes", [
+    {"batch_id": "wrong"},
+    {"worker_id": "wrong"},
+    {"conclusion": "in_progress"},
+    {"conclusion": "failure", "failure_reason": "fixture"},
+    {"unknown": "unexpected"},
+    {"cache": {"sha256": "missing base64 has wrong shape"}},
+    {"input_domain_results": ["not a row"]},
+])
+def test_archive_rejects_invalid_terminal_document(changes: dict) -> None:
+    path, raw = next(iter(successful_result_members().items()))
+    document = json.loads(raw)
+    document.update(changes)
+    if document.get("conclusion") == "failure":
+        document = {key: document[key] for key in ("batch_id", "worker_id", "conclusion", "failure_reason")}
     with pytest.raises(CorrelationError):
-        validate_complete_archive(archive_bytes(members))
+        validate_complete_archive(archive_bytes({path: json.dumps(document).encode()}))
 
 
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"worker_id": "worker-02"},
-        {"batch_id": "batch-123-attempt-2"},
-    ],
-)
-def test_status_requires_current_identity(changes: dict) -> None:
-    """Status documents must match the active batch and worker."""
-    path = PathLayout(Path(".")).workflow_state.worker_status_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    members = successful_result_members()
-    status = yaml.safe_load(members[path.as_posix()])
-    status.update(changes)
-    members[path.as_posix()] = yaml.safe_dump(status).encode()
+def test_archive_rejects_missing_result_and_legacy_sidecar() -> None:
     with pytest.raises(CorrelationError):
-        validate_complete_archive(archive_bytes(members))
-
-
-def test_unfinalized_handoff_is_rejected() -> None:
-    """A worker result must be finalized before aggregate correlation accepts it."""
-    paths = PathLayout(Path(".")).workflow_state
-    path = paths.worker_aggregate_manifest_path(
-        batch_id=BATCH, worker_id=WORKER
-    ).as_posix()
-    members = successful_result_members()
-    state = yaml.safe_load(members[path])
-    state["handoff_finalized"] = False
-    members[path] = yaml.safe_dump(state).encode()
-    with pytest.raises(CorrelationError, match="not finalized"):
-        validate_complete_archive(archive_bytes(members))
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"handoff_finalized": "true"},
-        {"cache_present": 1},
-        {"cache_present": True, "cache_sha256": None},
-        {"unexpected": "field"},
-    ],
-)
-def test_handoff_state_requires_valid_shape(changes: dict) -> None:
-    """Check archive validation for the given handoff case."""
-    paths = PathLayout(Path(".")).workflow_state
-    path = paths.worker_aggregate_manifest_path(
-        batch_id=BATCH, worker_id=WORKER
-    ).as_posix()
-    members = successful_result_members()
-    state = yaml.safe_load(members[path])
-    state.update(changes)
-    members[path] = yaml.safe_dump(state).encode()
+        validate_complete_archive(archive_bytes({}))
     with pytest.raises(CorrelationError):
-        validate_complete_archive(archive_bytes(members))
+        validate_complete_archive(archive_bytes({
+            **successful_result_members(), ".workflow_state/status/retired.yaml": b"",
+        }))
 
 
-@pytest.mark.parametrize("cache_payload", [b"cache", b"corrupted"])
-def test_complete_finalized_archive_with_cache_is_accepted(
-    cache_payload: bytes,
-) -> None:
-    """Check archive validation for the given handoff case."""
-    paths = PathLayout(Path(".")).workflow_state
-    state_path = paths.worker_aggregate_manifest_path(
-        batch_id=BATCH, worker_id=WORKER
-    ).as_posix()
-    members = successful_result_members()
-    state = yaml.safe_load(members[state_path])
-    state.update(
-        cache_present=True,
-        cache_sha256=hashlib.sha256(b"cache").hexdigest(),
+@pytest.mark.parametrize("encoded", ["invalid!", "aW52YWxpZA=="])
+def test_invalid_embedded_cache_does_not_invalidate_worker_result(tmp_path, encoded) -> None:
+    path, raw = next(iter(successful_result_members().items()))
+    document = json.loads(raw)
+    document["cache"] = {"sqlite_base64": encoded, "sha256": "0" * 64}
+    validate_complete_archive(archive_bytes({path: json.dumps(document).encode()}))
+    summary = merge_worker_caches(
+        [CacheSnapshot.model_validate(document["cache"]), None],
+        target_path=tmp_path / "baseline.sqlite3",
     )
-    members[state_path] = yaml.safe_dump(state).encode()
-    cache_path = paths.worker_handoff_cache_path(
-        batch_id=BATCH, worker_id=WORKER
-    ).as_posix()
-    members[cache_path] = cache_payload
-    assert set(validate_complete_archive(archive_bytes(members))) == set(members)
-
-
-@pytest.mark.parametrize(
-    ("member", "invalid"),
-    [
-        ("domain_results", b"not-json\n"),
-        ("domain_results", b'{"registrable_domain_results":[]}\n'),
-        (
-            "domain_results",
-            b'{"registrable_domain_results":[],"input_domain_results":[],"unexpected":1}\n',
-        ),
-        ("review", b"wrong,header\n"),
-        ("review", (",".join(REVIEW_OUTPUT_COLUMNS) + "\nshort\n").encode()),
-        (
-            "review",
-            (
-                ",".join(REVIEW_OUTPUT_COLUMNS)
-                + "\n"
-                + ",".join(["x"] * (len(REVIEW_OUTPUT_COLUMNS) + 1))
-                + "\n"
-            ).encode(),
-        ),
-        ("unactionable", b"\xff"),
-    ],
-)
-def test_finalized_malformed_data_is_incomplete(member: str, invalid: bytes) -> None:
-    """Check archive validation for the given handoff case."""
-    paths = PathLayout(Path(".")).workflow_state
-    members = successful_result_members()
-    member_path = {
-        "domain_results": paths.worker_handoff_domain_results_path(
-            batch_id=BATCH, worker_id=WORKER
-        ),
-        "review": paths.worker_handoff_review_path(
-            batch_id=BATCH, worker_id=WORKER
-        ),
-        "unactionable": paths.worker_handoff_unactionable_path(
-            batch_id=BATCH, worker_id=WORKER
-        ),
-    }[member].as_posix()
-    members[member_path] = invalid
-    with pytest.raises(CorrelationError):
-        validate_complete_archive(archive_bytes(members))
-
-
-def test_finalized_cache_checksum_mismatch_is_counted_invalid(tmp_path: Path) -> None:
-    """A corrupted cache remains an invalid-cache result instead of blocking readiness."""
-    layout = PathLayout(tmp_path)
-    archive = archive_for()
-    for name, data in validate_complete_archive(archive).items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    state = layout.workflow_state
-    handoff_path = state.worker_aggregate_manifest_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    handoff = yaml.safe_load(handoff_path.read_text(encoding="utf-8"))
-    handoff.update(
-        cache_present=True, cache_sha256=hashlib.sha256(b"original").hexdigest()
-    )
-    handoff_path.write_text(yaml.safe_dump(handoff), encoding="utf-8")
-    cache = state.worker_handoff_cache_path(batch_id=BATCH, worker_id=WORKER)
-    cache.write_bytes(b"corrupted")
-    manifest = load_worker_aggregate_manifest_for_worker(
-        batch_id=BATCH, worker_id=WORKER, state_root=tmp_path
-    )
-    assert manifest is not None and manifest.handoff_finalized
-
-    class CacheRunner(AggregateBatchRunner):
-        """Expose the cache materialization stage for this integration check."""
-
-        def materialize(self) -> list[Path]:
-            """Materialize the validated fixture cache."""
-            return self._materialize_worker_cache_payloads(
-                batch_id=BATCH, state_root=tmp_path, worker_manifests=[manifest]
-            )
-
-    sources = CacheRunner().materialize()
-    result = AggregateCacheMerger().merge(
-        source_paths=sources, target_path=tmp_path / "merged.sqlite3"
-    )
-    assert result["invalid_cache_count"] == 1
-    assert result["missing_cache_count"] == 0
-
-
-if __name__ == "__main__":
-    unittest.main()
+    assert summary["candidate_cache_count"] == 2
+    assert summary["invalid_cache_count"] == 1
+    assert summary["missing_cache_count"] == 1
+    assert summary["merged_cache_count"] == 0

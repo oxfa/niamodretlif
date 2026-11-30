@@ -9,23 +9,28 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from workflow_pipeline.worker.profiles import (
-    effective_delegation_profile,
-    effective_host_resolution_profile,
-    effective_ip_location_profile,
+from workflow_pipeline.pipeline_run.route_codes import (
+    PipelineStage,
+    RouteCode,
+    RouteDestination,
+    TerminalRouteTransition,
+    terminal_transition,
 )
 from workflow_pipeline.prepare.delegation_conflicts import (
     conflicting_delegation_behavior_message,
 )
 from workflow_pipeline.prepare.manual_inputs import ManualInputLoader, ManualInputSet
-from workflow_pipeline.prepare.merger import PreparedEntryMerger, prepared_entry_merge_key
+from workflow_pipeline.prepare.merger import (
+    PreparedEntryMerger,
+    prepared_entry_merge_key,
+)
 from workflow_pipeline.prepare.models import (
     MANUALLY_SELECTED_FOR_FILTERED_SOURCE_ID,
     PreparedInputDomainPlan,
     PreparedInputSet,
-    PreparedSources,
     PreparedManualRouting,
     PreparedRootPlan,
+    PreparedSources,
 )
 from workflow_pipeline.prepare.sources.jobs import SourceJob, SourceJobFactory
 from workflow_pipeline.prepare.sources.parser import (
@@ -33,22 +38,14 @@ from workflow_pipeline.prepare.sources.parser import (
     DomainListParser,
     ParsedSourceFile,
 )
-from workflow_pipeline.routing import (
-    ManualRoutingPolicy,
-    TerminalRouteTransition,
+from workflow_pipeline.worker.host_resolution.lookup import (
+    validate_host_resolution_cache_ttls,
 )
-from workflow_pipeline.worker.host_resolution.lookup import validate_host_resolution_cache_ttls
-from workflow_pipeline.worker.output.rows import (
-    BaseRowRequest,
-    BaseRowSourceRequest,
-    TerminalRowBuilder,
+from workflow_pipeline.worker.profiles import (
+    effective_delegation_profile,
+    effective_host_resolution_profile,
+    effective_ip_location_profile,
 )
-
-
-@dataclasses.dataclass(frozen=True)
-class _PreparedSourceContext:
-    source_id: str
-    input_label: str
 
 
 @dataclasses.dataclass
@@ -71,7 +68,9 @@ class PreparationCollections:
     )
     terminal_rows: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     matched_hosts: set[str] = dataclasses.field(default_factory=set)
-    parse_progress: _SourceParseProgress = dataclasses.field(default_factory=_SourceParseProgress)
+    parse_progress: _SourceParseProgress = dataclasses.field(
+        default_factory=_SourceParseProgress
+    )
 
 
 @dataclasses.dataclass
@@ -96,7 +95,6 @@ class PreparationState:
 class ManualRowRequest:
     """Inputs needed to project one prepare-owned manual review row."""
 
-    job: SourceJob
     entry: DomainEntry
     route_transition: TerminalRouteTransition
     source_id: str
@@ -111,25 +109,32 @@ def _source_relative_label(source_root: Path, path: Path) -> str:
         return path.resolve().relative_to(source_root.resolve()).as_posix()
 
 
-def _source_context_from_job(job: SourceJob) -> _PreparedSourceContext:
-    return _PreparedSourceContext(
-        source_id=job.source_id,
-        input_label=job.input_label,
-    )
-
-
 def _manual_review_row(request: ManualRowRequest) -> dict[str, Any]:
-    return TerminalRowBuilder().build(
-        BaseRowRequest(
-            source=BaseRowSourceRequest(
-                source_context=_source_context_from_job(request.job),
-                source_id=request.source_id,
-                source_input_label=request.input_label,
-            ),
-            entry=request.entry,
-            route_transition=request.route_transition,
-        )
-    )
+    transition = request.route_transition
+    return {
+        "host": request.entry.host,
+        "registrable_domain": request.entry.registrable_domain or "",
+        "route": transition.route,
+        "route_code": transition.route_code.value,
+        "route_reason": transition.route_reason,
+        "delegation_status": "skipped",
+        "delegation_reason": "skipped",
+        "delegation_nameservers": [],
+        "host_resolution_status": "skipped",
+        "host_resolution_reason": "skipped",
+        "canonical_name": "",
+        "resolved_ips": [],
+        "ip_location_status": "skipped",
+        "ip_location_reason": "skipped",
+        "ip_location_policy_status": "skipped",
+        "ip_location_policy_reason": "skipped",
+        "ip_location_provider": "",
+        "ip_location_countries": [],
+        "ip_location_region_codes": [],
+        "ip_location_region_names": [],
+        "source_id": request.source_id,
+        "source_input_label": request.input_label,
+    }
 
 
 def _preparation_terminal_row(
@@ -201,9 +206,7 @@ class PreparationPlanner:
             manual_routing_by_host=dict(state.collections.manual_routing_by_host),
             root_plans=root_plans,
             preparation_terminal_rows=state.collections.terminal_rows,
-            manually_added_entries=dict(
-                state.manual_inputs.manually_added_entries
-            ),
+            manually_added_entries=dict(state.manual_inputs.manually_added_entries),
             excluded_source_hosts=set(
                 state.manual_inputs.manually_excluded_from_sources_entries
             ),
@@ -315,12 +318,13 @@ class PreparationPlanner:
         ):
             if host in state.collections.matched_hosts:
                 continue
-            route_transition = (
-                ManualRoutingPolicy().selected_for_filtered_not_in_sources()
+            route_transition = terminal_transition(
+                source_stage=PipelineStage.MANUALLY_SELECTED_FOR_FILTERED,
+                destination=RouteDestination.REVIEW,
+                route_code=RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES,
             )
             row = _manual_review_row(
                 ManualRowRequest(
-                    job=state.primary_job,
                     entry=entry,
                     route_transition=route_transition,
                     source_id=MANUALLY_SELECTED_FOR_FILTERED_SOURCE_ID,
@@ -360,17 +364,25 @@ class PreparationPlanner:
                     source_ids_by_host.get(host, ())
                     or (
                         source_jobs_by_id
-                        if manual_routing_by_host.get(host, PreparedManualRouting()).manually_added
+                        if manual_routing_by_host.get(
+                            host, PreparedManualRouting()
+                        ).manually_added
                         else ()
                     )
                 )
             }
-            delegation = _root_delegation_profile(root, delegation_sources, source_jobs_by_id)
+            delegation = _root_delegation_profile(
+                root, delegation_sources, source_jobs_by_id
+            )
             root_plans[root] = PreparedRootPlan(
                 registrable_domain=root,
                 delegation_profile=delegation,
                 input_domains=_plan_input_domains(
-                    root, entries, source_jobs_by_id, source_ids_by_host, manual_routing_by_host
+                    root,
+                    entries,
+                    source_jobs_by_id,
+                    source_ids_by_host,
+                    manual_routing_by_host,
                 ),
             )
         return root_plans
@@ -420,8 +432,15 @@ def _root_delegation_profile(
         for source_id in sorted(source_ids)
     }
     if not profiles:
-        raise ValueError(f"registrable domain {root!r} has no effective delegation profile")
-    if len({_profile_key(p["delegation"]["cache_ttl_days"]) for p in profiles.values()}) > 1:
+        raise ValueError(
+            f"registrable domain {root!r} has no effective delegation profile"
+        )
+    if (
+        len(
+            {_profile_key(p["delegation"]["cache_ttl_days"]) for p in profiles.values()}
+        )
+        > 1
+    ):
         raise ValueError(
             f"registrable domain {root!r} appears in sources with different "
             f"delegation cache TTLs: {', '.join(profiles)}"
@@ -455,9 +474,12 @@ def _effective_domain_profiles(
             root, host, source_ids, "different host-resolution cache TTLs"
         )
     comparable = (
-        host_profiles if host == root else [
+        host_profiles
+        if host == root
+        else [
             {
-                key: value for key, value in profile.items()
+                key: value
+                for key, value in profile.items()
                 if key != "resolve_www_for_registrable_domain"
             }
             for profile in host_profiles
@@ -474,7 +496,8 @@ def _effective_ip_profile(
     root: str, host: str, source_configs: dict[str, dict[str, Any]]
 ) -> dict[str, Any] | None:
     ip_enabled = {
-        bool(source["ip_location"].get("enabled", False)) for source in source_configs.values()
+        bool(source["ip_location"].get("enabled", False))
+        for source in source_configs.values()
     }
     if len(ip_enabled) > 1:
         raise _domain_profile_conflict(
@@ -482,7 +505,9 @@ def _effective_ip_profile(
         )
     if True not in ip_enabled:
         return None
-    profiles = [effective_ip_location_profile(source) for source in source_configs.values()]
+    profiles = [
+        effective_ip_location_profile(source) for source in source_configs.values()
+    ]
     if len({_profile_key(profile) for profile in profiles}) > 1:
         raise _domain_profile_conflict(
             root, host, tuple(source_configs), "different effective IP-location profile"

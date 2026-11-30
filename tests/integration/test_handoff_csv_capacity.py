@@ -3,27 +3,15 @@
 from __future__ import annotations
 
 import csv
-import hashlib
-import io
-import zipfile
 from pathlib import Path
 
-import yaml
-
-from tests.support.worker_result_support import successful_worker_status
-
-from workflow_pipeline.paths import PathLayout
-from workflow_pipeline.pipeline_run.artifact_correlation import validate_archive
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.prepare.config import InputConfig
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     load_prepare_aggregate_manifest_for_batch,
 )
-from workflow_pipeline.prepare.source_items import SourceItemHandoff
-from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
-from workflow_pipeline.worker.worker_to_aggregate_manifest import _read_review_rows
 
 
 def test_public_suffix_item_preserves_provenance_without_review(
@@ -52,15 +40,7 @@ def test_public_suffix_item_preserves_provenance_without_review(
         )
         assert result.preparation_terminal_rows == []
 
-        paths = PathLayout(tmp_path).workflow_state
-        source_items = SourceItemHandoff.load(
-            batch_id="batch",
-            items_path=paths.batch_source_items_path(batch_id="batch"),
-            index_path=paths.batch_source_item_index_path(batch_id="batch"),
-            diagnostics_path=paths.batch_source_item_diagnostics_path(
-                batch_id="batch"
-            ),
-        )
+        source_items = result.replay_sources()
         assert source_items.index_payload["sources"][0]["source_label"] == label
         assert source_items.item_records[0]["source_label"] == label
         assert source_items.index_payload[
@@ -76,63 +56,19 @@ def test_public_suffix_item_preserves_provenance_without_review(
         csv.field_size_limit(original_limit)
 
 
-def test_worker_review_accepts_long_input_domain_reason(tmp_path: Path) -> None:
-    """Worker review reading accepts a long source-blind reason field."""
-    original_limit = csv.field_size_limit()
-    try:
-        csv.field_size_limit(131072)
-        reason = "x" * 131073
-        review = tmp_path / "review.csv"
-        with review.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=REVIEW_OUTPUT_COLUMNS)
-            writer.writeheader()
-            writer.writerow({"host": "example.com", "review_reason": reason})
-        assert _read_review_rows(review)[0]["review_reason"] == reason
-    finally:
-        csv.field_size_limit(original_limit)
+def test_final_review_preserves_long_reason(tmp_path: Path) -> None:
+    from workflow_pipeline.aggregate.review import (
+        ReviewRowProjector,
+        write_projected_review_rows,
+    )
 
-
-def test_worker_archive_accepts_long_source_blind_review_field() -> None:
-    """Archive validation accepts producer-sized source-blind review fields."""
-    original_limit = csv.field_size_limit()
-    try:
-        csv.field_size_limit(131072)
-        reason = "x" * 131073
-        review = io.StringIO(newline="")
-        writer = csv.DictWriter(review, fieldnames=REVIEW_OUTPUT_COLUMNS)
-        writer.writeheader()
-        writer.writerow({"host": "example.com", "review_reason": reason})
-        paths = PathLayout(Path(".")).workflow_state
-        state = {
-            "batch_id": "batch",
-            "worker_id": "worker-1",
-            "handoff_finalized": True,
-            "cache_present": False,
-            "cache_sha256": None,
-        }
-        members = {
-            paths.worker_aggregate_manifest_path(
-                batch_id="batch", worker_id="worker-1"
-            ): yaml.safe_dump(state),
-            paths.worker_handoff_unactionable_path(
-                batch_id="batch", worker_id="worker-1"
-            ): "",
-            paths.worker_handoff_review_path(
-                batch_id="batch", worker_id="worker-1"
-            ): review.getvalue(),
-            paths.worker_handoff_domain_results_path(
-                batch_id="batch", worker_id="worker-1"
-            ): '{"input_domain_results":[],"registrable_domain_results":[]}\n',
-            paths.worker_status_path(batch_id="batch", worker_id="worker-1"): yaml.safe_dump(
-                successful_worker_status("batch", "worker-1")
-            ),
-        }
-        stream = io.BytesIO()
-        with zipfile.ZipFile(stream, "w") as archive:
-            for path, content in members.items():
-                archive.writestr(path.as_posix(), content)
-        payload = stream.getvalue()
-        digest = f"sha256:{hashlib.sha256(payload).hexdigest()}"
-        assert validate_archive(payload, digest, "batch", "worker-1")
-    finally:
-        csv.field_size_limit(original_limit)
+    value = "x" * 200_000
+    row = ReviewRowProjector().project({
+        "host": "ads.example.com", "registrable_domain": "example.com",
+        "route_code": "host_resolution_to_review_servfail",
+        "host_resolution_status": "servfail", "host_resolution_reason": value,
+    })
+    path = tmp_path / "review.csv"
+    write_projected_review_rows(path, [row])
+    assert row["review_reason"] == value
+    assert ('"' + value + '"').encode() in path.read_bytes()

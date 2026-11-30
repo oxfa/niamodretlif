@@ -172,25 +172,30 @@ jobs:
       - name: Upload worker input artifacts
         uses: ./.tmp/upload-worker-inputs
       - name: Stage prepared batch artifact
-        if: ${{ always() && steps.identity.outcome == 'success' }}
-        env:
-          PREPARE_SUCCESS: ${{ steps.batch.outcome == 'success' }}
         run: |
-          set -eo pipefail
-          args=()
-          if [ "$PREPARE_SUCCESS" = true ]; then args+=(--require-runtime); fi
           ./src/pipeline_run.py handoff-stage \
             --state-root . --handoff prepare-aggregate \
             --batch-id "${{ steps.identity.outputs.batch_id }}" \
-            --destination .tmp/prepared_batch "${args[@]}"
+            --destination .tmp/prepared_batch
       - name: Upload prepared batch artifact
-        if: ${{ always() && steps.identity.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
           name: prepare-to-aggregate_${{ steps.identity.outputs.batch_id }}
           path: .tmp/prepared_batch
           include-hidden-files: true
+          if-no-files-found: error
+      - name: Upload Prepare diagnostics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostics-prepare-${{ steps.identity.outputs.batch_id }}-attempt-${{ github.run_attempt }}
           if-no-files-found: ignore
+          path: |
+            settings.json
+            validate-settings.log
+            batch.json
+            prepare-batch.log
 
   run_workers:
     name: Run workers
@@ -246,7 +251,7 @@ jobs:
         id: log_worker_baseline_cache
         run: |
           set -eo pipefail
-          worker_cache_log_path="$(./src/pipeline_run.py handoff-worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind cache-log)"
+          worker_cache_log_path="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind cache-log)"
           mkdir -p "$(dirname "${worker_cache_log_path}")"
           cache_hit="${{ steps.restore_worker_baseline_cache.outputs.cache-hit }}"
           if [ -z "${cache_hit}" ]; then
@@ -285,7 +290,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eo pipefail
-          worker_cache_log_path="$(./src/pipeline_run.py handoff-worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind cache-log)"
+          worker_cache_log_path="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind cache-log)"
           mkdir -p "$(dirname "${worker_cache_log_path}")"
           cache_hit="${{ steps.restore_worker_baseline_cache.outputs.cache-hit }}"
           api_root="${{ github.api_url }}/repos/${GITHUB_REPOSITORY}/actions/caches"
@@ -327,67 +332,8 @@ jobs:
             --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
             --worker-id "${{ matrix.worker_id }}" --config-name "${{ inputs.config_name }}" \
             --archive .tmp/worker-input
-      - name: Initialize worker statuses
-        id: init
-        continue-on-error: true
-        run: |
-          set -eo pipefail
-          # Empty root assignments still have a worker manifest and complete
-          # the same status and aggregate handoff lifecycle.
-          init_status=0
-          ./src/pipeline_run.py initialize-worker-statuses \
-            --source-root . \
-            --state-root . \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-id "${{ matrix.worker_id }}" \
-            > init.json 2> init.stderr || init_status=$?
-          cat init.json
-          cat init.stderr >&2
-          init_result_valid=false
-          if [ -s init.json ] && jq -e 'type == "object" and (.conclusion == "success" or .conclusion == "failure")' init.json >/dev/null 2>> init.stderr; then
-            init_result_valid=true
-            conclusion="$(jq -r '.conclusion' init.json)"
-            error_reason="$(jq -j 'if (.failure_reason | type) == "string" then .failure_reason else "" end' init.json | tr '\r\n' '  ')"
-          else
-            conclusion="failure"
-            error_reason="worker status initialization failed before returning a valid result (exit status ${init_status})"
-            init_detail="$( { tail -n 10 init.stderr; tail -n 10 init.json; } | tr '\r\n' ' ' )"
-            if [ -n "${init_detail}" ]; then error_reason="${error_reason}: ${init_detail}"; fi
-          fi
-          status_recording_error=""
-          if [ "${init_result_valid}" = true ]; then
-            status_recording_error="$(jq -j '.status_recording_error // empty' init.json | tr '\r\n' '  ')"
-          fi
-          if [ -n "${status_recording_error}" ]; then
-            error_reason="${error_reason}; additionally, failure status could not be recorded: ${status_recording_error}"
-          fi
-          echo "overall_conclusion=${conclusion}" >> "$GITHUB_OUTPUT"
-          printf 'error_reason=%s\n' "$error_reason" >> "$GITHUB_OUTPUT"
-          if [ "${init_status}" -ne 0 ]; then exit "${init_status}"; fi
-      - name: Log runner public network addresses
-        id: log_worker_network_addresses
-        if: ${{ steps.init.outcome == 'success' && steps.init.outputs.overall_conclusion == 'success' }}
-        run: |
-          set -eo pipefail
-          mkdir -p .tmp
-          address_log_path=".tmp/runner-public-addresses.log"
-          : > "${address_log_path}"
-
-          capture_public_address() {
-            label="$1"
-            shift
-            if address="$(curl "$@" -fsS --max-time 10)"; then
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ${label}=${address}" | tee -a "${address_log_path}"
-            else
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ${label}=unavailable" | tee -a "${address_log_path}"
-            fi
-          }
-
-          capture_public_address "ipv4" -4 "https://api.ipify.org"
-          capture_public_address "ipv6" -6 "https://api6.ipify.org"
       - name: Process worker assignment
         id: process
-        if: ${{ steps.init.outcome == 'success' && steps.init.outputs.overall_conclusion == 'success' }}
         continue-on-error: true
         run: |
           set -eo pipefail
@@ -411,7 +357,7 @@ jobs:
           cat worker.stderr >&2
           if [ -s worker.json ] && jq -e 'type == "object" and (.overall_conclusion == "success" or .overall_conclusion == "failure")' worker.json >/dev/null; then
             echo "overall_conclusion=$(jq -r '.overall_conclusion' worker.json)" >> "$GITHUB_OUTPUT"
-            error_reason="$(jq -j '[.error_reason, (if (.status_recording_error | type) == "string" and .status_recording_error != "" then "failure status could not be recorded: " + .status_recording_error else empty end)] | map(select(type == "string" and length > 0)) | join("; " )' worker.json | tr '\r\n' '  ')"
+            error_reason="$(jq -j '[.error_reason, (if (.handoff_recording_error | type) == "string" and .handoff_recording_error != "" then "terminal result could not be recorded: " + .handoff_recording_error else empty end)] | map(select(type == "string" and length > 0)) | join("; " )' worker.json | tr '\r\n' '  ')"
             if [ "${worker_status}" -ne 0 ] && [ -z "${error_reason}" ]; then
               worker_detail="$(tail -n 10 worker.stderr | tr '\r\n' '  ')"
               error_reason="worker command failed (exit status ${worker_status})${worker_detail:+: ${worker_detail}}"
@@ -427,107 +373,9 @@ jobs:
           fi
           printf 'error_reason=%s\n' "$error_reason" >> "$GITHUB_OUTPUT"
           if [ "$worker_status" -ne 0 ]; then exit "$worker_status"; fi
-      - name: Append runner public network addresses to worker log
-        id: append_worker_network_addresses
-        if: ${{ always() && steps.init.outcome == 'success' }}
-        run: |
-          set -eo pipefail
-          worker_log_path="$(./src/pipeline_run.py handoff-worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind worker-log)"
-          mkdir -p "$(dirname "${worker_log_path}")"
-          {
-            echo "=== Runner public network addresses ==="
-            if [ -f ".tmp/runner-public-addresses.log" ]; then
-              cat ".tmp/runner-public-addresses.log"
-            else
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ipv4=unavailable"
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ipv6=unavailable"
-            fi
-          } >> "${worker_log_path}"
-      - name: Finalize worker aggregate handoff
-        id: finalize_handoff
-        if: ${{ always() && steps.init.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          set -eo pipefail
-          handoff_status=0
-          ./src/pipeline_run.py finalize-worker-aggregate-handoff \
-            --source-root . \
-            --state-root . \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-id "${{ matrix.worker_id }}" \
-            > worker-handoff.json 2> worker-handoff.stderr || handoff_status=$?
-          cat worker-handoff.json
-          cat worker-handoff.stderr >&2
-          if [ -s worker-handoff.json ] && jq -e 'type == "object" and (.handoff_finalized == true or .handoff_finalized == false)' worker-handoff.json >/dev/null; then
-            echo "handoff_finalized=$(jq -r '.handoff_finalized' worker-handoff.json)" >> "$GITHUB_OUTPUT"
-            error_reason="$(jq -j '[.error_reason, (if (.status_recording_error | type) == "string" and .status_recording_error != "" then "failure status could not be recorded: " + .status_recording_error else empty end)] | map(select(type == "string" and length > 0)) | join("; ")' worker-handoff.json | tr '\r\n' '  ')"
-            if [ "${handoff_status}" -ne 0 ] && [ -z "${error_reason}" ]; then
-              handoff_detail="$(tail -n 10 worker-handoff.stderr | tr '\r\n' '  ')"
-              error_reason="worker handoff finalization failed (exit status ${handoff_status})${handoff_detail:+: ${handoff_detail}}"
-            fi
-          else
-            handoff_exit_status="$handoff_status"
-            if [ "${handoff_exit_status}" -eq 0 ]; then handoff_exit_status=1; fi
-            handoff_status=1
-            echo "handoff_finalized=false" >> "$GITHUB_OUTPUT"
-            error_reason="worker handoff finalization failed before returning a valid result (exit status ${handoff_exit_status})"
-            handoff_detail="$( { tail -n 10 worker-handoff.stderr; tail -n 10 worker-handoff.json; } | tr '\r\n' ' ' )"
-            if [ -n "${handoff_detail}" ]; then error_reason="${error_reason}: ${handoff_detail}"; fi
-          fi
-          printf 'error_reason=%s\n' "$error_reason" >> "$GITHUB_OUTPUT"
-          if [ "$handoff_status" -ne 0 ]; then exit "$handoff_status"; fi
-      - name: Finalize successful worker statuses
-        id: finalize_success
-        if: ${{ always() && steps.init.outcome == 'success' && steps.init.outputs.overall_conclusion == 'success' && steps.process.outputs.overall_conclusion == 'success' && steps.process.outcome == 'success' && steps.finalize_handoff.outputs.handoff_finalized == 'true' && steps.finalize_handoff.outcome == 'success' }}
-        continue-on-error: true
-        run: |
-          set -eo pipefail
-          finalize_status=0
-          ./src/pipeline_run.py finalize-worker-statuses \
-            --source-root . \
-            --state-root . \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-id "${{ matrix.worker_id }}" \
-            --output-commit-sha "" \
-            --push-retry-count 0 \
-            --fallback-conclusion success \
-            2>&1 | tee status-finalization.log || finalize_status=$?
-          if [ "${finalize_status}" -ne 0 ]; then
-            detail="$(tail -n 1 status-finalization.log | tr '\r\n' '  ')"
-            error_reason="worker success-status finalization failed (exit status ${finalize_status})"
-            if [ -n "${detail}" ]; then error_reason="${error_reason}: ${detail}"; fi
-            printf 'error_reason=%s\n' "${error_reason}" >> "$GITHUB_OUTPUT"
-            exit "${finalize_status}"
-          fi
-      - name: Finalize failure worker statuses
-        id: finalize_failure
-        if: ${{ always() && steps.finalize_success.outcome != 'success' }}
-        continue-on-error: true
-        env:
-          WORKER_FAILURE_REASON: ${{ steps.init.outputs.error_reason || steps.process.outputs.error_reason || steps.finalize_handoff.outputs.error_reason || steps.finalize_success.outputs.error_reason || (steps.process.outcome != 'success' && 'worker job failed before aggregate handoff was finalized') || 'worker handoff or status finalization failed' }}
-        run: |
-          set -eo pipefail
-          finalize_status=0
-          ./src/pipeline_run.py finalize-worker-statuses \
-            --source-root . \
-            --state-root . \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-id "${{ matrix.worker_id }}" \
-            --output-commit-sha "" \
-            --push-retry-count 0 \
-            --fallback-conclusion failure \
-            --fallback-failure-reason "$WORKER_FAILURE_REASON" \
-            2>&1 | tee failure-status-finalization.log || finalize_status=$?
-          if [ "${finalize_status}" -ne 0 ]; then
-            detail="$(tail -n 1 failure-status-finalization.log | tr '\r\n' '  ')"
-            error_reason="worker failure-status finalization failed (exit status ${finalize_status})"
-            if [ -n "${detail}" ]; then error_reason="${error_reason}: ${detail}"; fi
-            printf 'error_reason=%s\n' "${error_reason}" >> "$GITHUB_OUTPUT"
-            exit "${finalize_status}"
-          fi
       - name: Stage worker artifact
         id: stage_worker_bundle
-        if: ${{ always() && steps.init.outcome == 'success' }}
+        if: ${{ !cancelled() && (steps.process.outcome == 'success' || steps.process.outcome == 'failure') }}
         run: |
           set -eo pipefail
           ./src/pipeline_run.py handoff-stage \
@@ -537,16 +385,16 @@ jobs:
             --destination .tmp/worker_artifact_bundle
       - name: Upload worker bundle
         id: upload_worker_bundle
-        if: ${{ always() && steps.stage_worker_bundle.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.stage_worker_bundle.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: worker-to-aggregate_${{ matrix.worker_id }}_${{ needs.prepare_run.outputs.batch_id }}
+          name: worker-to-aggregate_${{ matrix.worker_id }}_${{ needs.prepare_run.outputs.batch_id }}-attempt-${{ github.run_attempt }}
           path: .tmp/worker_artifact_bundle
           include-hidden-files: true
           if-no-files-found: error
       - name: Record worker artifact receipt
         id: record_worker_artifact_receipt
-        if: ${{ always() && steps.upload_worker_bundle.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.upload_worker_bundle.outcome == 'success' }}
         env:
           BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
           WORKER_ID: ${{ matrix.worker_id }}
@@ -562,21 +410,17 @@ jobs:
         id: fail_worker
         if: ${{ always() }}
         env:
-          WORKER_FAILURE_REASON: ${{ steps.init.outputs.error_reason || steps.process.outputs.error_reason || steps.finalize_handoff.outputs.error_reason || steps.finalize_success.outputs.error_reason || steps.finalize_failure.outputs.error_reason || 'worker stage failed; inspect the failed step logs for details' }}
-          STATUS_FINALIZATION_ERROR: ${{ steps.finalize_failure.outputs.error_reason }}
+          WORKER_FAILURE_REASON: ${{ steps.process.outputs.error_reason || 'worker execution or artifact delivery failed' }}
           WORKER_ID: ${{ matrix.worker_id }}
           STEPS_JSON: ${{ toJSON(steps) }}
         run: |
           set -eo pipefail
           failed_steps="$(jq -r 'to_entries | map(select(.value.outcome == "failure") | .key) | join(", ")' <<< "${STEPS_JSON}")"
-          if [ -n "${failed_steps}" ] || [ "${{ steps.finalize_success.outcome }}" != "success" ]; then
+          if [ -n "${failed_steps}" ] || [ "${{ steps.process.outcome }}" != "success" ] ||
+             [ "${{ steps.upload_worker_bundle.outcome }}" != "success" ] ||
+             [ "${{ steps.record_worker_artifact_receipt.outcome }}" != "success" ]; then
             reason="${WORKER_FAILURE_REASON:-worker processing or handoff finalization failed}"
             if [ -n "${failed_steps}" ]; then reason="${reason}; failed worker step(s): ${failed_steps}"; fi
-            if [ -n "${STATUS_FINALIZATION_ERROR}" ]; then
-              reason="${reason}; additionally, ${STATUS_FINALIZATION_ERROR}"
-            elif [ "${{ steps.finalize_failure.outcome }}" = "failure" ]; then
-              reason="${reason}; worker failure-status finalization failed (see the preceding step log)"
-            fi
             escaped_reason="${reason//%/%25}"
             escaped_reason="${escaped_reason//$'\r'/%0D}"
             escaped_reason="${escaped_reason//$'\n'/%0A}"
@@ -584,6 +428,69 @@ jobs:
             echo "${WORKER_ID} failed: ${reason}"
             exit 1
           fi
+
+      - name: Log runner public network addresses
+        id: log_worker_network_addresses
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          set -eo pipefail
+          mkdir -p .tmp
+          address_log_path=".tmp/runner-public-addresses.log"
+          : > "${address_log_path}"
+
+          capture_public_address() {
+            label="$1"
+            shift
+            if address="$(curl "$@" -fsS --max-time 10)"; then
+              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ${label}=${address}" | tee -a "${address_log_path}"
+            else
+              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ${label}=unavailable" | tee -a "${address_log_path}"
+            fi
+          }
+
+          capture_public_address "ipv4" -4 "https://api.ipify.org"
+          capture_public_address "ipv6" -6 "https://api6.ipify.org"
+      - name: Append runner public network addresses to worker log
+        id: append_worker_network_addresses
+        if: ${{ !cancelled() && (steps.process.outcome == 'success' || steps.process.outcome == 'failure') }}
+        continue-on-error: true
+        run: |
+          set -eo pipefail
+          worker_log_path="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind worker-log)"
+          mkdir -p "$(dirname "${worker_log_path}")"
+          {
+            echo "=== Runner public network addresses ==="
+            if [ -f ".tmp/runner-public-addresses.log" ]; then
+              cat ".tmp/runner-public-addresses.log"
+            else
+              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ipv4=unavailable"
+              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ipv6=unavailable"
+            fi
+          } >> "${worker_log_path}"
+      - name: Locate Worker diagnostics
+        id: worker_diagnostics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
+          WORKER_ID: ${{ matrix.worker_id }}
+        run: |
+          set -euo pipefail
+          worker_log="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "$BATCH_ID" --worker-id "$WORKER_ID" --kind worker-log)"
+          cache_log="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "$BATCH_ID" --worker-id "$WORKER_ID" --kind cache-log)"
+          printf 'worker_log=%s\ncache_log=%s\n' "$worker_log" "$cache_log" >> "$GITHUB_OUTPUT"
+      - name: Upload Worker diagnostics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: diagnostics-${{ matrix.worker_id }}-${{ needs.prepare_run.outputs.batch_id }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ steps.worker_diagnostics.outputs.worker_log }}
+            ${{ steps.worker_diagnostics.outputs.cache_log }}
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   aggregate_and_publish:
     name: Aggregate and publish
@@ -802,34 +709,16 @@ jobs:
             fi
           }
           rm -rf .debug_artifacts/upload_bundle
-          mkdir -p "${artifact_root}/validation-settings/logs"
-          mkdir -p "${artifact_root}/prepared-batch/logs"
           mkdir -p "${artifact_root}/jsonl-log"
           mkdir -p "${artifact_root}/runtime-logs"
-          mkdir -p "${artifact_root}/worker-logs"
-          mkdir -p "${artifact_root}/cache-logs"
           failed_marker_path=".workflow_state/aggregate/${{ needs.prepare_run.outputs.batch_id }}/failed.json"
           if [ "${{ steps.aggregate_state.outputs.state }}" = "failed" ] && [ -f "$failed_marker_path" ]; then
             mkdir -p "${artifact_root}/aggregate"
             cp "${failed_marker_path}" "${artifact_root}/aggregate/failed.json"
           fi
-          for diagnostic in settings validation-log batch batch-log; do
-            case "$diagnostic" in
-              settings) target="${artifact_root}/validation-settings/logs/settings.json" ;;
-              validation-log) target="${artifact_root}/validation-settings/logs/validate-settings.log" ;;
-              batch) target="${artifact_root}/prepared-batch/logs/batch.json" ;;
-              batch-log) target="${artifact_root}/prepared-batch/logs/prepare-batch.log" ;;
-            esac
-            ./src/pipeline_run.py handoff-export-diagnostic \
-              --handoff prepare-aggregate --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-              --archive .tmp/downloads/prepared --kind "$diagnostic" --destination "$target"
-          done
           copy_if_present \
             ".debug_artifacts/runtime/raw/${{ inputs.config_name }}.jsonl" \
             "${artifact_root}/jsonl-log/${{ inputs.config_name }}.jsonl"
-          copy_if_present \
-            ".debug_artifacts/runtime/logs/${{ inputs.config_name }}.log" \
-            "${artifact_root}/runtime-logs/${{ inputs.config_name }}.log"
           copy_if_present \
             ".debug_artifacts/runtime/logs/${{ inputs.config_name }}--aggregate.log" \
             "${artifact_root}/runtime-logs/${{ inputs.config_name }}--aggregate.log"
@@ -837,20 +726,6 @@ jobs:
             "${CACHE_LOG_PATH}" \
             "${artifact_root}/runtime-logs/${{ inputs.config_name }}--cache.log"
           batch_id="${{ needs.prepare_run.outputs.batch_id }}"
-          for worker_dir in .tmp/downloads/worker-to-aggregate_*_"${batch_id}"; do
-            [ -d "${worker_dir}" ] || continue
-            artifact_name="${worker_dir##*/}"
-            worker_id="${artifact_name#worker-to-aggregate_}"
-            worker_id="${worker_id%_"${batch_id}"}"
-            ./src/pipeline_run.py handoff-export-diagnostic \
-              --handoff worker-aggregate --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-              --worker-id "$worker_id" --archive "$worker_dir" --kind worker-log \
-              --destination "${artifact_root}/worker-logs/${worker_id}.log"
-            ./src/pipeline_run.py handoff-export-diagnostic \
-              --handoff worker-aggregate --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-              --worker-id "$worker_id" --archive "$worker_dir" --kind cache-log \
-              --destination "${artifact_root}/cache-logs/${worker_id}.log"
-          done
           cp "${AGGREGATE_LOG_PATH}" "${artifact_root}/runtime-logs/${{ inputs.config_name }}--aggregate.log"
           cp "${CACHE_LOG_PATH}" "${artifact_root}/runtime-logs/${{ inputs.config_name }}--cache.log"
           echo "=== Aggregate artifact staging complete ===" | tee -a "${AGGREGATE_LOG_PATH}"

@@ -5,10 +5,8 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from workflow_pipeline.paths.layout import PathLayout, WorkflowStatePathLayout
 from workflow_pipeline.prepare.models import (
     PreparedInputSet,
     PreparedRootPlan,
@@ -22,7 +20,6 @@ from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedRuntimeProfiles,
     PrepareWorkerManifest,
     PrepareWorkerModel,
-    WorkerOutputSpec,
     WorkerRuntimeHostResolutionProfile,
     WorkerRuntimeIpLocationProfile,
     WorkerRuntimeSpec,
@@ -30,16 +27,6 @@ from workflow_pipeline.prepare.prepare_to_worker_manifest import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _workflow_paths() -> WorkflowStatePathLayout:
-    """Return repo-relative workflow path ownership."""
-    return PathLayout(Path(".")).workflow_state
-
-
-def _path_layout() -> PathLayout:
-    """Return repo-relative role path ownership."""
-    return PathLayout(Path("."))
 
 
 @dataclass
@@ -66,11 +53,6 @@ class WorkerManifestBuildRequest:
     batch_id: str
     worker_ids: list[str]
     worker_root_plans: dict[str, dict[str, PreparedRootPlan]]
-
-
-def relative_path(path: Path) -> str:
-    """Return the repo-relative path representation stored in manifests."""
-    return path.as_posix()
 
 
 _ProfileT = TypeVar("_ProfileT", bound=PrepareWorkerModel)
@@ -166,11 +148,11 @@ class WorkerAssignmentPlanner:
                     manifest=PrepareWorkerManifest(
                         worker_id=worker_id,
                         batch_id=request.batch_id,
-                        runtime_spec=self._build_worker_runtime_spec(
-                            config_name=request.config_name,
-                            runtime=request.runtime,
-                            batch_id=request.batch_id,
-                            worker_id=worker_id,
+                        runtime_spec=WorkerRuntimeSpec.model_validate(
+                            {
+                                "config_name": request.config_name,
+                                "runtime": request.runtime,
+                            }
                         ),
                         prepared_metadata=self._prepared_runtime_metadata_from_assignment(
                             root_plans=request.worker_root_plans[worker_id],
@@ -179,40 +161,6 @@ class WorkerAssignmentPlanner:
                 )
             )
         return manifests
-
-    def _build_worker_runtime_spec(
-        self,
-        *,
-        config_name: str,
-        runtime: dict[str, Any],
-        batch_id: str,
-        worker_id: str,
-    ) -> WorkerRuntimeSpec:
-        worker_paths = _path_layout().worker_paths(
-            batch_id=batch_id,
-            worker_id=worker_id,
-            config_name=config_name,
-        )
-        return WorkerRuntimeSpec.model_validate(
-            {
-                "config_name": config_name,
-                "cache": {
-                    "cache_file": relative_path(worker_paths.cache),
-                    "baseline_cache_file": relative_path(
-                        _workflow_paths().runtime_cache_path()
-                    ),
-                },
-                "runtime": runtime,
-                "output_spec": WorkerOutputSpec(
-                    result_root=relative_path(worker_paths.result_root),
-                    unactionable=relative_path(worker_paths.unactionable),
-                    review=relative_path(worker_paths.review),
-                    domain_results=relative_path(worker_paths.domain_results),
-                    cache=relative_path(worker_paths.cache),
-                ).model_dump(mode="json"),
-                "debug_log_path": relative_path(worker_paths.debug_log),
-            },
-        )
 
     def _prepared_runtime_metadata_from_assignment(
         self,

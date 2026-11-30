@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -9,18 +10,27 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictStr,
     TypeAdapter,
     ValidationError,
     field_validator,
     model_validator,
     with_config,
 )
+from typing_extensions import TypedDict
 
 from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.pipeline_run.handoff_io import read_csv, read_strict_json, write_compact_json, write_csv
-from workflow_pipeline.paths.layout import PathLayout
 from workflow_pipeline.pipeline_run.config_schema import validate_unique_output_paths
-from workflow_pipeline.worker.output.rows import IPLocationOutputFields
+from workflow_pipeline.pipeline_run.handoff_io import (
+    read_strict_json,
+    write_compact_json,
+)
+from workflow_pipeline.pipeline_run.paths import PathLayout, require_path_component
+from workflow_pipeline.prepare.source_items import (
+    SourceItemHandoff,
+    validate_source_records,
+)
+from workflow_pipeline.prepare.sources.parser import DomainListParser
 
 
 def _validate_publish_path(value: str, *, field_name: str) -> str:
@@ -70,9 +80,6 @@ class AggregateOutputSpec(PrepareAggregateModel):
     filtered: list[FilteredOutputSpec] = Field(min_length=1)
     unactionable: str
     review: str
-    audit: str
-    log: str
-    cache: str
 
     @field_validator("unactionable", "review")
     @classmethod
@@ -89,42 +96,15 @@ class AggregateOutputSpec(PrepareAggregateModel):
         )
         return self
 
-    def resolve_paths(self, state_root: Path) -> dict[str, Path]:
-        """Return resolved aggregate paths rooted at one pipeline-run workspace root."""
-        publish_root = PathLayout(state_root).output.publish_worktree_root()
-        return {
-            "unactionable": publish_root / Path(self.unactionable),
-            "review": publish_root / Path(self.review),
-            "audit": state_root / Path(self.audit),
-            "log": state_root / Path(self.log),
-            "cache": state_root / Path(self.cache),
-        }
-
-    def resolve_filtered(self, state_root: Path) -> list[tuple[Path, str]]:
-        """Resolve configured filtered outputs in the publish worktree."""
-        publish_root = PathLayout(state_root).output.publish_worktree_root()
-        return [(publish_root / Path(item.path), item.format) for item in self.filtered]
-
 
 def aggregate_output_spec_from_config(
-    *, config_name: str, output_config: dict[str, Any]
+    *, output_config: dict[str, Any]
 ) -> AggregateOutputSpec:
-    """Project configured outputs and run paths into the aggregate handoff."""
-    paths = PathLayout(Path(".")).aggregate_paths(config_name=config_name)
-    return AggregateOutputSpec.model_validate(
-        {
-            "filtered": output_config["filtered"],
-            "unactionable": output_config["unactionable"],
-            "review": output_config["review"],
-            "audit": paths.raw_audit.as_posix(),
-            "log": paths.runtime_log.as_posix(),
-            "cache": paths.cache.as_posix(),
-        }
-    )
+    return AggregateOutputSpec.model_validate(output_config)
 
 
 @with_config(ConfigDict(extra="forbid"))
-class PreparationTerminalRow(IPLocationOutputFields):
+class PreparationTerminalRow(TypedDict):
     """Raw preparation terminal row, including prepare-owned provenance."""
 
     host: str
@@ -139,6 +119,11 @@ class PreparationTerminalRow(IPLocationOutputFields):
     host_resolution_reason: str
     canonical_name: str
     resolved_ips: list[str]
+    ip_location_status: str
+    ip_location_reason: str
+    ip_location_policy_status: str
+    ip_location_policy_reason: str
+    ip_location_provider: str
     ip_location_countries: list[str]
     ip_location_region_codes: list[str]
     ip_location_region_names: list[str]
@@ -155,10 +140,35 @@ class PrepareAggregateManifest(PrepareAggregateModel):
     batch_id: str
     config_name: str
     aggregate_output_spec: AggregateOutputSpec
-    worker_ids: list[str]
+    worker_ids: list[StrictStr]
     excluded_source_hosts: list[str]
     manually_added_domains: list[ManuallyAddedDomain]
     preparation_terminal_rows: list[dict[str, Any]]
+    source_metadata: list[dict[str, Any]]
+    source_records: list[dict[str, Any]]
+    source_diagnostics: list[dict[str, Any]]
+
+    @field_validator("worker_ids")
+    @classmethod
+    def _validate_worker_ids(cls, values: list[str]) -> list[str]:
+        if any(not value or value != value.strip() for value in values) or len(
+            values
+        ) != len(set(values)):
+            raise ValueError("invalid or duplicate aggregate worker id")
+        return values
+
+    def replay_sources(self) -> SourceItemHandoff:
+        """Reparse the validated records and check standalone additions."""
+        result = SourceItemHandoff.from_records(
+            batch_id=self.batch_id,
+            sources=self.source_metadata,
+            records=self.source_records,
+            diagnostics=self.source_diagnostics,
+        ).replay(set(self.excluded_source_hosts))
+        validate_standalone_manual_additions(
+            result, self.manually_added_domains, self.excluded_source_hosts
+        )
+        return result
 
     @field_validator("excluded_source_hosts")
     @classmethod
@@ -181,136 +191,97 @@ class PrepareAggregateManifest(PrepareAggregateModel):
             for value in values
         ]
 
-    def resolve_paths(self, state_root: Path) -> dict[str, Path]:
-        """Return resolved aggregate-managed paths for this batch."""
-        return self.aggregate_output_spec.resolve_paths(state_root)
+
+def prepare_aggregate_handoff_path(*, batch_id: str, state_root: Path) -> Path:
+    """Return the canonical Prepare result for Aggregate."""
+    require_path_component(batch_id)
+    return (
+        PathLayout(state_root).workflow_state.batch_root(batch_id=batch_id)
+        / "prepare-to-aggregate-handoff.json"
+    )
 
 
 def write_prepare_aggregate_handoff(
     manifest: PrepareAggregateManifest, *, state_root: Path
-) -> list[Path]:
-    """Write the aggregate input manifest and its CSV tables."""
-    paths = PathLayout(state_root).workflow_state
-    batch_id = manifest.batch_id
-    manifest_path = paths.prepare_aggregate_manifest_path(batch_id=batch_id)
-    workers = paths.batch_worker_ids_path(batch_id=batch_id)
-    manual = paths.batch_manual_domains_path(batch_id=batch_id)
-    output = manifest.aggregate_output_spec.model_dump(
-        mode="json", exclude={"audit", "log", "cache"},
+) -> Path:
+    path = prepare_aggregate_handoff_path(
+        batch_id=manifest.batch_id, state_root=state_root
     )
-    write_compact_json(
-        manifest_path,
-        {
-            "batch_id": batch_id,
-            "config_name": manifest.config_name,
-            "excluded_source_hosts": manifest.excluded_source_hosts,
-            "output": output,
-            "preparation_terminal_rows": manifest.preparation_terminal_rows,
-        },
-    )
-    write_csv(
-        workers, ("worker_id",), [{"worker_id": value} for value in manifest.worker_ids]
-    )
-    write_csv(
-        manual,
-        ("host", "registrable_domain_present", "registrable_domain"),
-        [
-            {
-                "host": item.host,
-                "registrable_domain_present": "1"
-                if item.registrable_domain is not None
-                else "0",
-                "registrable_domain": item.registrable_domain or "",
-            }
-            for item in manifest.manually_added_domains
-        ],
-    )
-    return [manifest_path, workers, manual]
+    path.unlink(missing_ok=True)
+    payload = manifest.model_dump(mode="json", exclude={"aggregate_output_spec"})
+    payload["output"] = manifest.aggregate_output_spec.model_dump(mode="json")
+    write_compact_json(path, payload)
+    return path
 
 
 def load_prepare_aggregate_manifest_for_batch(
-    *, batch_id: str, state_root: Path
+    *,
+    batch_id: str,
+    state_root: Path,
+    config_name: str | None = None,
 ) -> PrepareAggregateManifest:
-    """Load and validate the aggregate input manifest and its CSV tables."""
-    paths = PathLayout(state_root).workflow_state
-    manifest_path = paths.prepare_aggregate_manifest_path(batch_id=batch_id)
-    payload = read_strict_json(manifest_path)
-    if not isinstance(payload, dict) or set(payload) != {
-        "batch_id",
-        "config_name",
-        "excluded_source_hosts",
-        "output",
-        "preparation_terminal_rows",
-    }:
-        raise ValueError(f"invalid prepare aggregate manifest {manifest_path}")
-    if payload["batch_id"] != batch_id:
+    """Read the required handoff and validate its identity and structure."""
+    path = prepare_aggregate_handoff_path(batch_id=batch_id, state_root=state_root)
+    payload = read_strict_json(path)
+    if not isinstance(payload, dict) or payload.get("batch_id") != batch_id:
         raise ValueError("prepare aggregate manifest batch_id mismatch")
-    config_name = payload["config_name"]
-    if not isinstance(config_name, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
-        config_name
+    namespace = payload.get("config_name")
+    if not isinstance(namespace, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
+        namespace
     ):
         raise ValueError("prepare aggregate config_name is required")
-    output = payload["output"]
+    if config_name is not None and config_name != namespace:
+        raise ValueError("prepare aggregate config_name mismatch")
+    output = payload.pop("output", None)
     if not isinstance(output, dict) or set(output) != {
         "filtered",
         "unactionable",
         "review",
     }:
         raise ValueError("invalid aggregate output configuration")
-    derived = PathLayout(Path(".")).aggregate_paths(config_name=config_name)
-    output.update(
-        {
-            "audit": derived.raw_audit.as_posix(),
-            "log": derived.runtime_log.as_posix(),
-            "cache": derived.cache.as_posix(),
-        }
-    )
-    workers = [
-        row["worker_id"]
-        for row in read_csv(
-            paths.batch_worker_ids_path(batch_id=batch_id), ("worker_id",)
+    if "aggregate_output_spec" in payload:
+        raise ValueError(
+            "unexpected aggregate_output_spec in prepare aggregate manifest"
         )
-    ]
-    if any(not worker for worker in workers) or len(workers) != len(set(workers)):
-        raise ValueError("invalid or duplicate aggregate worker id")
-    manual = _load_manual_domains(paths.batch_manual_domains_path(batch_id=batch_id))
-    terminal = payload["preparation_terminal_rows"]
-    if not isinstance(terminal, list):
-        raise ValueError("preparation terminal rows must be a JSON array")
     try:
-        return PrepareAggregateManifest.model_validate(
+        result = PrepareAggregateManifest.model_validate(
             {
-                "batch_id": batch_id,
-                "config_name": config_name,
-                "aggregate_output_spec": output,
-                "worker_ids": workers,
-                "excluded_source_hosts": payload["excluded_source_hosts"],
-                "manually_added_domains": manual,
-                "preparation_terminal_rows": terminal,
+                **payload,
+                "aggregate_output_spec": aggregate_output_spec_from_config(
+                    output_config=output,
+                ),
             }
         )
     except ValidationError as exc:
-        raise ValueError(
-            f"invalid prepare aggregate handoff {manifest_path}: {exc}"
-        ) from exc
+        raise ValueError(f"invalid prepare aggregate handoff {path}: {exc}") from exc
+    validate_source_records(
+        batch_id,
+        result.source_metadata,
+        result.source_records,
+        result.source_diagnostics,
+    )
+    return result
 
 
-def _load_manual_domains(path: Path) -> list[dict[str, str | None]]:
-    """Read manual domains while retaining nullable domain values."""
-    manual = []
-    for row in read_csv(
-        path,
-        ("host", "registrable_domain_present", "registrable_domain"),
-    ):
-        present = row["registrable_domain_present"]
-        if present not in {"0", "1"} or (present == "0" and row["registrable_domain"]):
-            raise ValueError("invalid manual domain presence flag")
-        manual.append(
-            {
-                "host": row["host"],
-                "registrable_domain": row["registrable_domain"]
-                if present == "1"
-                else None,
-            }
-        )
-    return manual
+def validate_standalone_manual_additions(
+    source_items: SourceItemHandoff,
+    manually_added_domains: Iterable[ManuallyAddedDomain],
+    excluded_source_hosts: Iterable[str],
+) -> None:
+    """Verify that standalone hosts are valid and disjoint from source targets."""
+    source_hosts = source_items.valid_source_hosts
+    excluded_hosts = set(excluded_source_hosts)
+    seen_manual_hosts: set[str] = set()
+    parser = DomainListParser()
+    for item in manually_added_domains:
+        if item.host in seen_manual_hosts or item.host in excluded_hosts:
+            raise ValueError(
+                f"duplicate or excluded standalone manual addition: {item.host!r}"
+            )
+        if item.host in source_hosts:
+            raise ValueError(
+                f"standalone manual addition already occurs in source: {item.host!r}"
+            )
+        if not parser.matches_plain_target(item.host, item.registrable_domain):
+            raise ValueError(f"invalid standalone manual addition: {item.host!r}")
+        seen_manual_hosts.add(item.host)

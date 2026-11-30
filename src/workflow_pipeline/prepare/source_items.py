@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path
-from tempfile import NamedTemporaryFile
+from functools import cached_property
 from typing import Any
 
-from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, write_json, write_jsonl
 from workflow_pipeline.prepare.models import PreparedInputSet
 from workflow_pipeline.prepare.sources.parser import (
     DomainListParser,
@@ -42,9 +39,21 @@ class SourceItemHandoff:
 
     batch_id: str
     item_records: tuple[dict[str, Any], ...]
-    index_payload: dict[str, Any]
+    source_metadata: list[dict[str, Any]]
     diagnostic_records: tuple[dict[str, Any], ...]
     parsed_items_by_id: Mapping[str, ParsedSourceItem] = field(default_factory=dict)
+
+    @cached_property
+    def index_payload(self) -> dict[str, Any]:
+        """Derive lookups from the ordered source records when consumed."""
+        by_domain, without_domain, metadata = _index_occurrences(self.item_records)
+        return {
+            "batch_id": self.batch_id,
+            "sources": self.source_metadata,
+            _BY_INPUT_DOMAIN: dict(sorted(by_domain.items())),
+            _WITHOUT_REGISTRABLE_DOMAIN: without_domain,
+            _ADBLOCK_METADATA: metadata,
+        }
 
     @property
     def retained_line_count(self) -> int:
@@ -81,7 +90,9 @@ class SourceItemHandoff:
         source_metadata: list[dict[str, Any]] = []
         rows = _SourceRows()
 
-        for source_ordinal, job in enumerate(prepared_inputs.sources.jobs_by_id.values()):
+        for source_ordinal, job in enumerate(
+            prepared_inputs.sources.jobs_by_id.values()
+        ):
             parsed_source_file = prepared_inputs.sources.parsed_files.get(job.source_id)
             if parsed_source_file is None:
                 raise ValueError(
@@ -95,149 +106,45 @@ class SourceItemHandoff:
                 "input_format": parsed_source_file.file_format.value,
             }
             source_metadata.append(metadata)
-            _compile_source_records(batch_id, metadata, parsed_source_file, excluded_hosts, rows)
+            _compile_source_records(
+                batch_id, metadata, parsed_source_file, excluded_hosts, rows
+            )
 
-        by_domain, without_domain, adblock_metadata = _index_occurrences(rows.items)
-        index_payload = {
-            "batch_id": batch_id,
-            "sources": source_metadata,
-            _BY_INPUT_DOMAIN: dict(sorted(by_domain.items())),
-            _WITHOUT_REGISTRABLE_DOMAIN: without_domain,
-            _ADBLOCK_METADATA: adblock_metadata,
-        }
         handoff = cls(
             batch_id=batch_id,
             item_records=tuple(rows.items),
-            index_payload=index_payload,
+            source_metadata=source_metadata,
             diagnostic_records=tuple(rows.diagnostics),
             parsed_items_by_id=rows.parsed_items,
         )
-        handoff.validate()
+        validate_source_records(batch_id, source_metadata, rows.items, rows.diagnostics)
         return handoff
 
     @classmethod
-    def load(
+    def from_records(
         cls,
         *,
         batch_id: str,
-        items_path: Path,
-        index_path: Path,
-        diagnostics_path: Path,
-        excluded_source_hosts: set[str] | None = None,
+        sources: list[dict[str, Any]],
+        records: list[dict[str, Any]],
+        diagnostics: list[dict[str, Any]],
     ) -> SourceItemHandoff:
-        """Load the prepare-owned aggregate source handoff.
-
-        Supplying the prepare exclusions enables semantic reparsing at the
-        cross-job trust boundary. The staging caller validates the stored
-        schema and index without reparsing the source text.
-        """
-        try:
-            item_records = tuple(_read_jsonl(items_path))
-            diagnostic_records = tuple(_read_jsonl(diagnostics_path))
-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
-            raise ValueError(f"unable to read source-item handoff: {exc}") from exc
-        handoff = cls(
-            batch_id=batch_id,
-            item_records=item_records,
-            index_payload=read_strict_json(index_path),
-            diagnostic_records=diagnostic_records,
+        """Derive the lookup from structurally validated occurrences."""
+        ordered = tuple(
+            sorted(
+                records,
+                key=lambda item: (item["source_ordinal"], item["source_line_number"]),
+            )
         )
-        handoff.validate()
-        handoff = replace(
-            handoff,
-            item_records=tuple(
-                sorted(
-                    handoff.item_records,
-                    key=lambda item: (
-                        item["source_ordinal"],
-                        item["source_line_number"],
-                    ),
-                )
+        return cls(batch_id, ordered, sources, tuple(diagnostics))
+
+    def replay(self, excluded_source_hosts: set[str]) -> SourceItemHandoff:
+        return replace(
+            self,
+            parsed_items_by_id=self.validate_source_semantics(
+                excluded_source_hosts=excluded_source_hosts,
             ),
         )
-        if excluded_source_hosts is not None:
-            parsed_items = handoff.validate_source_semantics(
-                excluded_source_hosts=excluded_source_hosts
-            )
-            handoff = replace(handoff, parsed_items_by_id=parsed_items)
-        return handoff
-
-    def write(
-        self,
-        *,
-        items_path: Path,
-        index_path: Path,
-        diagnostics_path: Path,
-    ) -> tuple[Path, Path, Path]:
-        """Write the three declared prepare-to-aggregate source artifacts."""
-        # The final diagnostics path marks completion of all three files.
-        diagnostics_path.unlink(missing_ok=True)
-        self.validate()
-        write_jsonl(items_path, self.item_records)
-        write_json(index_path, self.index_payload)
-        diagnostics_path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(
-            dir=diagnostics_path.parent,
-            prefix=f".{diagnostics_path.name}.",
-            delete=False,
-        ) as temporary_file:
-            temporary_diagnostics = Path(temporary_file.name)
-        try:
-            write_jsonl(temporary_diagnostics, self.diagnostic_records)
-            temporary_diagnostics.replace(diagnostics_path)
-        finally:
-            temporary_diagnostics.unlink(missing_ok=True)
-        return items_path, index_path, diagnostics_path
-
-    def validate(self) -> None:
-        """Validate schema, identities, and exact index-to-record membership."""
-        payload = self.index_payload
-        expected_keys = {
-            "batch_id",
-            "sources",
-            _BY_INPUT_DOMAIN,
-            _WITHOUT_REGISTRABLE_DOMAIN,
-            _ADBLOCK_METADATA,
-        }
-        if not isinstance(payload, dict) or set(payload) != expected_keys:
-            raise ValueError("source-item index has unsupported or missing fields")
-        if payload["batch_id"] != self.batch_id:
-            raise ValueError("source-item index batch identity mismatch")
-        sources = _validate_sources_metadata(payload["sources"])
-
-        item_ids: set[str] = set()
-        for record in self.item_records:
-            _validate_item_record(record, sources)
-            item_id = record["item_id"]
-            if item_id in item_ids:
-                raise ValueError(f"duplicate source item identity: {item_id}")
-            item_ids.add(item_id)
-
-        expected_by_domain, expected_without_domain, expected_metadata = (
-            _index_occurrences(self.item_records)
-        )
-        actual_by_domain = payload[_BY_INPUT_DOMAIN]
-        if not isinstance(actual_by_domain, dict) or (
-            actual_by_domain.keys() != expected_by_domain.keys()
-        ):
-            raise ValueError(
-                "source-item domain index does not match item associations"
-            )
-        for domain, references in actual_by_domain.items():
-            _validate_reference_membership(
-                references, expected_by_domain[domain], collection=f"domain {domain}"
-            )
-        _validate_reference_membership(
-            payload[_WITHOUT_REGISTRABLE_DOMAIN],
-            expected_without_domain,
-            collection="no-domain index",
-        )
-        _validate_reference_membership(
-            payload[_ADBLOCK_METADATA], expected_metadata, collection="metadata index"
-        )
-
-        for diagnostic in self.diagnostic_records:
-            _validate_diagnostic(diagnostic, self.batch_id, sources)
 
     def validate_source_semantics(
         self,
@@ -393,28 +300,23 @@ def _index_occurrences(
     return by_domain, without_domain, metadata
 
 
-def _validate_reference_membership(
-    actual: Any,
-    expected: Sequence[Mapping[str, Any]],
-    *,
-    collection: str,
+def validate_source_records(
+    batch_id: str,
+    metadata: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+    diagnostics: list[dict[str, Any]],
 ) -> None:
-    message = f"source-item {collection} references do not match item records"
-    if not isinstance(actual, list) or len(actual) != len(expected):
-        raise ValueError(message)
-    if not expected:
-        return
-    fields = expected[0].keys()
-    remaining = {tuple(reference[field] for field in fields) for reference in expected}
-    for reference in actual:
-        if not isinstance(reference, dict) or reference.keys() != fields:
-            raise ValueError(message)
-        values = tuple(reference[field] for field in fields)
-        if any(value is not None and not isinstance(value, str) for value in values):
-            raise ValueError(message)
-        if values not in remaining:
-            raise ValueError(message)
-        remaining.remove(values)
+    """Check source records without replaying their original text."""
+    sources = _validate_sources_metadata(metadata)
+    item_ids: set[str] = set()
+    for record in records:
+        _validate_item_record(record, sources)
+        item_id = record["item_id"]
+        if item_id in item_ids:
+            raise ValueError(f"duplicate source item identity: {item_id}")
+        item_ids.add(item_id)
+    for diagnostic in diagnostics:
+        _validate_diagnostic(diagnostic, batch_id, sources)
 
 
 def _compile_source_records(
@@ -435,7 +337,9 @@ def _compile_source_records(
             if not line.is_ignored:
                 rows.diagnostics.append(
                     _diagnostic(
-                        batch_id, location, f"source_file_format_{source.file_format.value}"
+                        batch_id,
+                        location,
+                        f"source_file_format_{source.file_format.value}",
                     )
                 )
             continue
@@ -443,7 +347,9 @@ def _compile_source_records(
         if parsed is None:
             continue
         if parsed.error_reason is not None:
-            rows.diagnostics.append(_diagnostic(batch_id, location, parsed.error_reason))
+            rows.diagnostics.append(
+                _diagnostic(batch_id, location, parsed.error_reason)
+            )
             continue
         item_id = f"{metadata['source_id']}:{line.line_number}"
         associations, errors = _target_rows(
@@ -487,12 +393,17 @@ def _target_rows(
             }
         )
         if target.error_reason is not None:
-            diagnostics.append(_diagnostic(batch_id, location, target.error_reason, ordinal))
+            diagnostics.append(
+                _diagnostic(batch_id, location, target.error_reason, ordinal)
+            )
     return associations, diagnostics
 
 
 def _diagnostic(
-    batch_id: str, location: dict[str, Any], reason: str, target_ordinal: int | None = None
+    batch_id: str,
+    location: dict[str, Any],
+    reason: str,
+    target_ordinal: int | None = None,
 ) -> dict[str, Any]:
     return {
         "batch_id": batch_id,
@@ -668,20 +579,3 @@ def _validate_diagnostic(
     if ordinal is not None and not _is_integer_at_least(ordinal, 1):
         raise ValueError("source-item diagnostic identity or values are invalid")
     _validate_physical_line(diagnostic["original_text"])
-
-
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-
-    def reject_constant(value: str) -> None:
-        raise ValueError(f"invalid JSON constant {value}")
-
-    with path.open(encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            if not line.strip():
-                raise ValueError(f"blank JSONL record at {path}:{line_number}")
-            record = json.loads(line, parse_constant=reject_constant)
-            if not isinstance(record, dict):
-                raise ValueError(f"JSONL record must be an object at {path}:{line_number}")
-            records.append(record)
-    return records

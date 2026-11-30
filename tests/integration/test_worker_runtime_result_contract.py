@@ -14,24 +14,26 @@ from typing import Any, cast
 import pytest
 from pydantic import ValidationError
 
-from tests.support.worker_result_support import actionable_root_row, filtered_input_row
-
-from tests.support.runtime_stage_support import runtime_stage_settings, write_filtered_worker_result
-
-from workflow_pipeline.paths import PathLayout
-from workflow_pipeline.worker.config import (
-    DNSECSConfig,
-    DNSQueryRateLimitConfig,
-    DelegationTTLConfig,
-    HostResolutionTTLConfig,
+from tests.support.runtime_stage_support import (
+    collect_filtered_worker_result,
+    runtime_stage_settings,
+    validated_worker_assignment,
 )
-from workflow_pipeline.worker.cache.repository import parse_cache_timestamp
+from tests.support.worker_result_support import actionable_root_row, filtered_input_row
+from workflow_pipeline.pipeline_run.route_codes import RouteCode
 from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedRuntimeMetadata,
     WorkerRuntimeStageConcurrencyAdaptiveSpec,
     load_prepare_worker_manifest_for_worker,
+    prepare_worker_handoff_path,
 )
-from workflow_pipeline.routing.route_codes import RouteCode
+from workflow_pipeline.worker.cache.repository import parse_cache_timestamp
+from workflow_pipeline.worker.config import (
+    DelegationTTLConfig,
+    DNSECSConfig,
+    DNSQueryRateLimitConfig,
+    HostResolutionTTLConfig,
+)
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
@@ -46,23 +48,26 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationProvider,
     IPLocationResult,
 )
-from workflow_pipeline.worker.output.writer import ResultOutputWriter
+from workflow_pipeline.worker.paths import worker_cache_path
 from workflow_pipeline.worker.runtime import executor, lookup_services
 from workflow_pipeline.worker.runtime.capacity import (
     DNSStageCapacityGroup,
     RuntimeDNSCapacityGroups,
     discover_dns_capacity_groups,
 )
-from workflow_pipeline.worker.runtime.dns_factory import RuntimeDNSChecker
 from workflow_pipeline.worker.runtime.contracts import ParsedInputDomain
+from workflow_pipeline.worker.runtime.dns_factory import RuntimeDNSChecker
 from workflow_pipeline.worker.runtime.loading import RuntimeItemLoader
+from workflow_pipeline.worker.runtime.result_collector import (
+    WorkerResultCollector,
+    validate_assignment_coverage,
+)
 from workflow_pipeline.worker.runtime.runner import run_worker
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerDomainResultsEnvelope,
-    parse_worker_domain_results_jsonl_text,
-    validate_worker_domain_results,
+    load_worker_aggregate_manifest,
+    worker_aggregate_handoff_path,
 )
-
 
 BATCH_ID = "batch-123-attempt-1"
 WORKER_ID = "worker-1"
@@ -167,9 +172,8 @@ def _profiled_worker_metadata() -> dict[str, Any]:
 
 
 def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
-    paths = PathLayout(state_root).workflow_state
     identity = {"batch_id": BATCH_ID, "worker_id": WORKER_ID}
-    config_path = paths.prepare_worker_config_path(**identity)
+    config_path = prepare_worker_handoff_path(state_root=state_root, **identity)
     config_path.parent.mkdir(parents=True)
     config_path.write_text(
         json.dumps(
@@ -188,7 +192,7 @@ def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
         ) + "\n",
         encoding="utf-8",
     )
-    return paths.worker_domain_results_path(config_name=CONFIG_NAME, **identity)
+    return worker_aggregate_handoff_path(state_root=state_root, **identity)
 
 
 def _envelope(input_domain: str = "example.com") -> dict[str, object]:
@@ -252,7 +256,10 @@ def test_runtime_loader_shares_profile_bodies_across_source_blind_work() -> None
     assert [(item.position.sequence, item.position.total) for item in items] == [
         (index, 7) for index in range(7)
     ]
-    assert loader.expected_input_domains_by_root() == {
+    assert {
+        work.registrable_domain: {item.entry.host for item in work.items}
+        for work in work_items
+    } == {
         "example.com": {item.entry.host for item in items[:6]},
         "example.net": {"manual.example.net"},
     }
@@ -444,7 +451,7 @@ def test_run_worker_routes_shared_profile_references(
 
 def _assert_profile_cache_ttls(state_root: Path) -> None:
     """Check profile-specific expiration and the existing zero-TTL behavior."""
-    cache_path = PathLayout(state_root).workflow_state.worker_cache_path(
+    cache_path = worker_cache_path(state_root,
         batch_id=BATCH_ID, worker_id=WORKER_ID
     )
     with closing(sqlite3.connect(f"{cache_path.as_uri()}?mode=ro", uri=True)) as database:
@@ -468,9 +475,7 @@ def _assert_profile_cache_ttls(state_root: Path) -> None:
 
 
 def _assert_profile_routing_results(result_path: Path) -> None:
-    envelope = parse_worker_domain_results_jsonl_text(
-        result_path.read_text(encoding="utf-8")
-    )
+    envelope = load_worker_aggregate_manifest(result_path, batch_id=BATCH_ID, worker_id=WORKER_ID)
     assert {
         row.registrable_domain: row.disposition
         for row in envelope.registrable_domain_results
@@ -511,9 +516,7 @@ def test_run_worker_writes_empty_assignment_results(tmp_path: Path) -> None:
     )
 
     assert outcome["overall_conclusion"] == "success", outcome
-    envelope = parse_worker_domain_results_jsonl_text(
-        result_path.read_text(encoding="utf-8")
-    )
+    envelope = load_worker_aggregate_manifest(result_path, batch_id=BATCH_ID, worker_id=WORKER_ID)
     assert envelope.registrable_domain_results == []
     assert envelope.input_domain_results == []
 
@@ -524,30 +527,36 @@ def test_result_envelope_rejects_source_attribution_fields() -> None:
     payload["input_domain_results"][0]["source_id"] = "source-a"  # type: ignore[index]
 
     with pytest.raises(ValidationError, match="extra_forbidden"):
-        parse_worker_domain_results_jsonl_text(json.dumps(payload))
+        WorkerDomainResultsEnvelope.model_validate(payload)
 
 
-def test_result_validation_requires_exact_coverage_and_psl_root() -> None:
-    """Result validation requires exact coverage and PSL root."""
+def test_result_validation_requires_exact_assignment_coverage() -> None:
     envelope = WorkerDomainResultsEnvelope.model_validate(_envelope("ads.example.com"))
+    assignment = validated_worker_assignment({"example.com": {"ads.example.com"}})
+    validate_assignment_coverage(assignment, envelope)
 
-    validate_worker_domain_results(
-        expected_input_domains_by_root={
-            "example.com": {"ads.example.com"}
-        },
-        envelope=envelope,
-    )
+    different_assignment = validated_worker_assignment({"example.com": {"example.com"}})
+    with pytest.raises(ValueError, match="do not match assigned domains"):
+        validate_assignment_coverage(different_assignment, envelope)
 
-    with pytest.raises(ValueError, match="registrable root does not match"):
-        validate_worker_domain_results(
-            expected_input_domains_by_root={"example.com": {"example.org"}},
-            envelope=WorkerDomainResultsEnvelope.model_validate(
-                {
-                    "registrable_domain_results": [actionable_root_row()],
-                    "input_domain_results": [filtered_input_row("example.org")],
-                }
-            ),
-        )
+
+@pytest.mark.parametrize("kind", ["raw", "unvalidated-model", "mutated-model"])
+def test_result_coverage_rejects_unvalidated_assignments(kind: str) -> None:
+    envelope = WorkerDomainResultsEnvelope.model_validate(_envelope("ads.example.net"))
+    if kind == "raw":
+        assignment = cast(Any, {"example.com": {"ads.example.net"}})
+    else:
+        assignment = validated_worker_assignment({"example.com": {"ads.example.com"}})
+        roots = assignment.delegation_roots
+        if kind == "unvalidated-model":
+            assignment = PreparedRuntimeMetadata.model_construct(
+                profiles=assignment.profiles, delegation_roots=roots
+            )
+        domains = roots["example.com"].input_domains
+        domains["ads.example.net"] = domains.pop("ads.example.com")
+
+    with pytest.raises(TypeError, match="validated Prepare assignment"):
+        validate_assignment_coverage(assignment, envelope)
 
 
 def test_result_envelope_rejects_public_suffix_validation_route() -> None:
@@ -575,21 +584,12 @@ def test_writer_emits_only_the_two_closed_result_collections(
     tmp_path: Path,
 ) -> None:
     """Writer emits only the two closed result collections."""
-    writer = ResultOutputWriter(
-        output_spec={
-            "unactionable": str(tmp_path / "unactionable-input-domains" / "worker.txt"),
-            "review": str(tmp_path / "review-results-by-input-domain" / "worker.csv"),
-            "domain_results": str(tmp_path / "domain-results.jsonl"),
-        },
-        expected_input_domains_by_root={"example.com": {"example.com"}},
+    collector = WorkerResultCollector(
+        assignment=validated_worker_assignment({"example.com": {"example.com"}}),
     )
-    write_filtered_worker_result(writer, "example.com")
-    payload = parse_worker_domain_results_jsonl_text(
-        (tmp_path / "domain-results.jsonl").read_text(encoding="utf-8")
-    )
-
+    collect_filtered_worker_result(collector, "example.com")
+    payload = collector.finish()
     assert set(payload.model_dump(mode="json")) == {
-        "registrable_domain_results",
-        "input_domain_results",
+        "registrable_domain_results", "input_domain_results",
     }
     assert payload.input_domain_results[0].input_domain == "example.com"

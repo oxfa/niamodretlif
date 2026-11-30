@@ -7,15 +7,26 @@ from pathlib import Path
 from typing import Any
 
 from tests.support import PROJECT_ROOT
-
-from workflow_pipeline.paths import PathLayout
+from tests.support.runtime_stage_support import runtime_stage_settings
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.pipeline_run.handoff_io import write_compact_json
 from workflow_pipeline.pipeline_run.handoffs import (
-    HandoffRequest, restore_handoff, stage_handoff, stage_worker_inputs, validate_worker_inputs,
+    HandoffRequest,
+    restore_handoff,
+    stage_handoff,
+    stage_worker_inputs,
+    validate_worker_inputs,
 )
 from workflow_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.prepare.models import PreparedInputSet, PreparedSources
 from workflow_pipeline.prepare.planner import PreparationPlanner
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
+    prepare_aggregate_handoff_path,
+)
+from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+    WorkerRuntimeStageConcurrencyAdaptiveSpec,
+    prepare_worker_handoff_path,
+)
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainListParser, ParsedSourceFile
 
@@ -110,13 +121,9 @@ def prepare_and_restore(tmp_path: Path) -> None:
         worker_ids_json=worker_ids,
         destination=worker_staging,
     )
-    worker_members = PathLayout(prepare_root).prepare_to_worker.members(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    assert_json_artifacts_match_declared_members(
-        worker_staging,
-        {Path(WORKER) / member.archive_path for member in worker_members},
-    )
+    assert_json_artifacts_match_declared_members(worker_staging, {
+        Path(WORKER) / prepare_worker_handoff_path(batch_id=BATCH, worker_id=WORKER, state_root=Path("."))
+    })
     validate_worker_inputs(
         state_root=prepare_root,
         batch_id=BATCH,
@@ -125,18 +132,15 @@ def prepare_and_restore(tmp_path: Path) -> None:
     )
     aggregate_staging = tmp_path / "aggregate-stage"
     aggregate_request = HandoffRequest(
-        "prepare-aggregate", BATCH, require_runtime=True, config_name="block"
+        "prepare-aggregate", BATCH, config_name="block"
     )
     stage_handoff(
         state_root=prepare_root,
         destination=aggregate_staging,
         request=aggregate_request,
     )
-    aggregate_members = PathLayout(prepare_root).prepare_to_aggregator.members(
-        batch_id=BATCH
-    )
     assert_json_artifacts_match_declared_members(
-        aggregate_staging, {member.archive_path for member in aggregate_members}
+        aggregate_staging, {prepare_aggregate_handoff_path(batch_id=BATCH, state_root=Path("."))}
     )
     restore_handoff(
         state_root=worker_root,
@@ -151,15 +155,47 @@ def prepare_and_restore(tmp_path: Path) -> None:
 
 
 
-def empty_source_item_index(batch_id: str) -> dict[str, Any]:
-    """Build the index for a source corpus without records or configured sources."""
-    return {
-        "batch_id": batch_id,
-        "sources": [],
-        "valid_source_items_by_input_domain": {},
-        "valid_source_items_without_extractable_registrable_domain": [],
-        "adblock_metadata": [],
-    }
+def write_prepare_aggregate_fixture(archive: Path, batch_id: str) -> None:
+    """Write a minimal valid prepare-to-aggregate archive."""
+    write_compact_json(
+        prepare_aggregate_handoff_path(batch_id=batch_id, state_root=archive),
+        {
+            "batch_id": batch_id,
+            "config_name": "block",
+            "excluded_source_hosts": [],
+            "preparation_terminal_rows": [],
+            "worker_ids": [], "manually_added_domains": [],
+            "source_metadata": [], "source_records": [], "source_diagnostics": [],
+            "output": {
+                "filtered": [
+                    {"path": "output/filtered/block.txt", "format": "plain"}
+                ],
+                "unactionable": "output/unactionable/block.txt",
+                "review": "output/review/block.csv",
+            },
+        },
+    )
+
+
+def write_prepare_worker_fixture(
+    archive: Path, *, batch_id: str, worker_id: str
+) -> None:
+    """Write a minimal prepare-to-worker archive with a known config name."""
+    write_compact_json(
+        prepare_worker_handoff_path(batch_id=batch_id, worker_id=worker_id, state_root=archive),
+        {
+            "batch_id": batch_id,
+            "worker_id": worker_id,
+            "config_name": "block",
+            "runtime_spec": {"runtime": runtime_stage_settings(
+                WorkerRuntimeStageConcurrencyAdaptiveSpec().model_dump(mode="json")
+            )},
+            "prepared_metadata": {
+                "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
+                "delegation_roots": {},
+            },
+        },
+    )
 
 
 def prepared_source_fixture(

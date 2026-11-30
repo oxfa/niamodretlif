@@ -1,6 +1,7 @@
 """Exercise the Prepare, Worker, and Aggregate handoff end to end."""
 
 from __future__ import annotations
+
 import csv
 import hashlib
 import io
@@ -14,47 +15,48 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
 from tests.support import PROJECT_ROOT
 from tests.support.handoff_test_support import (
     BATCH,
     WORKER,
-    assert_json_artifacts_match_declared_members,
     prepare_and_restore,
 )
-
 from tests.support.worker_result_support import actionable_root_row
-
-from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.pipeline_run.handoff_io import read_strict_json, read_yaml, write_json, write_yaml
-from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.aggregate.review import REVIEW_OUTPUT_COLUMNS
+from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
+from workflow_pipeline.aggregate.runner import AggregateBatchRunner, AggregateRunnerServices
 from workflow_pipeline.pipeline_run import artifact_correlation
 from workflow_pipeline.pipeline_run.artifact_correlation import GitHubActionsAPI
 from workflow_pipeline.pipeline_run.commands import main as pipeline_main
+from workflow_pipeline.pipeline_run.handoff_io import (
+    read_strict_json,
+    write_compact_json,
+)
 from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
     restore_handoff,
     stage_handoff,
 )
+from workflow_pipeline.pipeline_run.paths import PathLayout
+from workflow_pipeline.pipeline_run.route_codes import ROUTE_REASON_TEXT, RouteCode
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
+    prepare_aggregate_handoff_path,
+)
 from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     load_prepare_worker_manifest_for_worker,
+    prepare_worker_handoff_path,
 )
-from workflow_pipeline.routing.policies import ROUTE_REASON_TEXT
-from workflow_pipeline.routing.route_codes import RouteCode
-from workflow_pipeline.worker.cache.repository import CacheRepository
-from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
-from workflow_pipeline.worker.status.lifecycle import (
-    WorkerStatusFailureRequest,
-    WorkerStatusFinalizeRequest,
-    WorkerStatusIdentity,
-    WorkerStatusLifecycle,
-    finalize_worker_statuses,
-    initialize_worker_statuses,
+from workflow_pipeline.worker.cache.repository import (
+    CacheRepository,
+    snapshot_worker_cache,
 )
-from workflow_pipeline.worker.runtime.runner import run_worker
+from workflow_pipeline.worker.paths import worker_cache_path, worker_log_path
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
-    finalize_worker_aggregate_handoff,
+    WorkerAggregateManifest,
     load_worker_aggregate_manifest,
-    parse_worker_domain_results_jsonl_text,
+    worker_aggregate_handoff_path,
+    write_worker_aggregate_manifest,
 )
 
 
@@ -138,44 +140,17 @@ def _finish_worker(
     """Create deterministic worker outputs and finalize the handoff."""
     results = results if results is not None else _domain_results_fixture()
     worker_root = tmp_path / "worker"
-    assert initialize_worker_statuses(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )["conclusion"] == "success"
     manifest = load_prepare_worker_manifest_for_worker(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
+        batch_id=BATCH, worker_id=WORKER, state_root=worker_root,
     )
-    paths = manifest.resolve_paths(worker_root)
-    assigned_roots = set(manifest.prepared_metadata.delegation_roots)
-    assert assigned_roots == {"example.com", "example.net"}
-    paths["unactionable"].parent.mkdir(parents=True, exist_ok=True)
-    paths["unactionable"].write_text("bad.example.net\n", encoding="utf-8")
-    paths["review"].parent.mkdir(parents=True, exist_ok=True)
-    with paths["review"].open("w", encoding="utf-8", newline="") as handle:
-        review = csv.DictWriter(handle, fieldnames=REVIEW_OUTPUT_COLUMNS)
-        review.writeheader()
-        review.writerow(
-            {
-                "host": "ads.example.com",
-                "registrable_domain": "example.com",
-                "route_code": results["input_domain_results"][0]["route_code"],
-                "review_reason": "fixture reason",
-            }
-        )
-    paths["domain_results"].parent.mkdir(parents=True, exist_ok=True)
-    paths["domain_results"].write_text(
-        json.dumps(results, separators=(",", ":")) + "\n",
-        encoding="utf-8",
-    )
-    worker_log = manifest.resolve_log_path(worker_root)
-    worker_log.parent.mkdir(parents=True, exist_ok=True)
-    worker_log.write_text("worker fixture log\n", encoding="utf-8")
-    cache_log = PathLayout(worker_root).output.worker_cache_log_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    cache_log.write_text("cache fixture log\n", encoding="utf-8")
-    cache = CacheRepository.load(paths["cache"])
+    assert set(manifest.prepared_metadata.delegation_roots) == {"example.com", "example.net"}
+    log = worker_log_path(worker_root, batch_id=BATCH, worker_id=WORKER)
+    log.parent.mkdir(parents=True)
+    log.write_text("worker fixture log\n")
+    cache_path = worker_cache_path(worker_root, batch_id=BATCH, worker_id=WORKER)
+    cache = CacheRepository.load(cache_path)
     cache.close()
-    with closing(sqlite3.connect(paths["cache"])) as db:
+    with closing(sqlite3.connect(cache_path)) as db:
         db.execute(
             "INSERT INTO delegation_history VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -196,359 +171,36 @@ def _finish_worker(
             ),
         )
         db.commit()
-    result = finalize_worker_aggregate_handoff(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    assert (
-        result["handoff_finalized"] and result["cache_snapshot_mode"] == "sqlite_backup"
-    )
-    finalize_worker_statuses(
-        WorkerStatusFinalizeRequest(
-            identity=WorkerStatusIdentity(BATCH, WORKER, worker_root),
-            output_commit_sha="",
-            push_retry_count=0,
-            fallback_conclusion="success",
-        )
-    )
-
-
-@pytest.mark.parametrize("json_value", ["null", "[]", '"text"', "17"])
-def test_worker_handoff_rejects_non_object_domain_result_envelope(
-    tmp_path: Path, json_value: str
-) -> None:
-    """Reject valid JSON values that cannot represent a result envelope."""
-    prepare_and_restore(tmp_path)
-    worker_root = tmp_path / "worker"
-    manifest = load_prepare_worker_manifest_for_worker(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    results_path = manifest.resolve_paths(worker_root)["domain_results"]
-    results_path.parent.mkdir(parents=True, exist_ok=True)
-    results_path.write_text(f"{json_value}\n", encoding="utf-8")
-
-    with pytest.raises(ValueError):
-        finalize_worker_aggregate_handoff(
-            batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-        )
-
-    handoff_path = PathLayout(worker_root).workflow_state.worker_aggregate_manifest_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    assert not handoff_path.exists()
-
-
-def test_worker_handoff_serializes_domain_results_as_jsonl(
-    tmp_path: Path,
-) -> None:
-    """The worker artifact's domain-results member uses its declared JSONL form."""
-    prepare_and_restore(tmp_path)
-    _finish_worker(tmp_path)
-    path = PathLayout(tmp_path / "worker").workflow_state.worker_handoff_domain_results_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-
-    envelope = parse_worker_domain_results_jsonl_text(
-        path.read_text(encoding="utf-8")
-    )
-
-    assert [row.registrable_domain for row in envelope.registrable_domain_results] == [
-        "example.com",
-        "example.net",
-    ]
-
-
-@pytest.mark.parametrize(
-    "review_csv",
-    [
-        "host,registrable_domain\nads.example.com,example.com\n",
-        ",".join(REVIEW_OUTPUT_COLUMNS) + "\nads.example.com\n",
-        ",".join(REVIEW_OUTPUT_COLUMNS)
-        + "\n"
-        + ",".join(["value"] * (len(REVIEW_OUTPUT_COLUMNS) + 1))
-        + "\n",
-    ],
-    ids=["wrong-header", "short-row", "extra-cell"],
-)
-def test_worker_handoff_rejects_malformed_review_csv(
-    tmp_path: Path, review_csv: str
-) -> None:
-    """Finalization rejects malformed review data instead of repairing it."""
-    prepare_and_restore(tmp_path)
-    worker_root = tmp_path / "worker"
-    status = initialize_worker_statuses(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    assert status["conclusion"] == "success"
-    manifest = load_prepare_worker_manifest_for_worker(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    review_path = manifest.resolve_paths(worker_root)["review"]
-    review_path.parent.mkdir(parents=True, exist_ok=True)
-    review_path.write_text(review_csv, encoding="utf-8")
-
-    with pytest.raises(ValueError, match="invalid CSV"):
-        finalize_worker_aggregate_handoff(
-            batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-        )
-
-
-@pytest.mark.parametrize(
-    "result_kind", ["unactionable", "review", "domain_results"]
-)
-def test_worker_handoff_rejects_domains_outside_its_assignment(
-    tmp_path: Path, result_kind: str
-) -> None:
-    """Reject every worker result file that reports an unassigned domain."""
-    prepare_and_restore(tmp_path)
-    worker_root = tmp_path / "worker"
-    manifest = load_prepare_worker_manifest_for_worker(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    paths = manifest.resolve_paths(worker_root)
-
-    if result_kind == "unactionable":
-        paths["unactionable"].parent.mkdir(parents=True, exist_ok=True)
-        paths["unactionable"].write_text("outside.example.org\n", encoding="utf-8")
-    elif result_kind == "review":
-        paths["review"].parent.mkdir(parents=True, exist_ok=True)
-        with paths["review"].open("w", encoding="utf-8", newline="") as handle:
-            review = csv.DictWriter(handle, fieldnames=REVIEW_OUTPUT_COLUMNS)
-            review.writeheader()
-            review.writerow(
-                {
-                    "host": "ads.outside.example.org",
-                    "registrable_domain": "outside.example.org",
-                    "review_reason": "fixture reason",
-                }
-            )
-    else:
-        results = _domain_results_fixture()
-        outside = results["input_domain_results"][0]
-        outside["input_domain"] = "outside.example.org"
-        outside["registrable_domain"] = "example.org"
-        outside["host_resolution_results"][0]["host"] = "outside.example.org"
-        paths["domain_results"].parent.mkdir(parents=True, exist_ok=True)
-        paths["domain_results"].write_text(
-            json.dumps(results, separators=(",", ":")) + "\n",
-            encoding="utf-8",
-        )
-
-    with pytest.raises(ValueError):
-        finalize_worker_aggregate_handoff(
-            batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-        )
-
-
-def test_worker_handoff_rejects_duplicate_unactionable_domains(
-    tmp_path: Path,
-) -> None:
-    """Reject duplicate domain values before finalizing the worker result."""
-    prepare_and_restore(tmp_path)
-    worker_root = tmp_path / "worker"
-    manifest = load_prepare_worker_manifest_for_worker(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    paths = manifest.resolve_paths(worker_root)
-    paths["unactionable"].parent.mkdir(parents=True, exist_ok=True)
-    paths["unactionable"].write_text("example.net\nexample.net\n", encoding="utf-8")
-    paths["domain_results"].parent.mkdir(parents=True, exist_ok=True)
-    paths["domain_results"].write_text(
-        json.dumps(_domain_results_fixture(), separators=(",", ":")) + "\n",
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ValueError, match="contain duplicates"):
-        finalize_worker_aggregate_handoff(
-            batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-        )
-
-
-def test_missing_worker_status_fails_success_finalization_cli(tmp_path: Path) -> None:
-    """A participating worker cannot pass success finalization without status."""
-    prepare_and_restore(tmp_path)
-    worker_root = tmp_path / "worker"
-    status_path = PathLayout(worker_root).workflow_state.worker_status_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    status_path.unlink(missing_ok=True)
-    invocation = [
-        sys.executable,
-        str(PROJECT_ROOT / "src/pipeline_run.py"),
-        "finalize-worker-statuses",
-        "--state-root",
-        str(worker_root),
-        "--batch-id",
-        BATCH,
-        "--worker-id",
-        WORKER,
-        "--output-commit-sha",
-        "",
-        "--push-retry-count",
-        "0",
-        "--fallback-conclusion",
-        "success",
-    ]
-
-    result = subprocess.run(
-        invocation, cwd=PROJECT_ROOT, capture_output=True, text=True, check=False
-    )
-
-    assert result.returncode != 0
-    assert "worker status file is missing during finalization" in result.stderr
-
-
-def test_missing_worker_status_is_written_as_failure_on_failure_finalization(
-    tmp_path: Path,
-) -> None:
-    """Failure finalization still records a terminal status when status is absent."""
-    prepare_and_restore(tmp_path)
-    worker_root = tmp_path / "worker"
-    status_path = PathLayout(worker_root).workflow_state.worker_status_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    status_path.unlink(missing_ok=True)
-
-    written_paths = finalize_worker_statuses(
-        WorkerStatusFinalizeRequest(
-            identity=WorkerStatusIdentity(BATCH, WORKER, worker_root),
-            output_commit_sha="",
-            push_retry_count=0,
-            fallback_conclusion="failure",
-            fallback_failure_reason="worker failed before status initialization",
-        )
-    )
-
-    assert written_paths == [
-        PathLayout(worker_root).workflow_state.worker_status_path(
-            batch_id=BATCH, worker_id=WORKER
-        ).relative_to(worker_root).as_posix()
-    ]
-    assert read_yaml(status_path)["conclusion"] == "failure"
-    assert read_yaml(status_path)["failure_reason"] == (
-        "worker failed before status initialization"
+    snapshot = snapshot_worker_cache(cache_path)
+    assert snapshot is not None
+    write_worker_aggregate_manifest(
+        WorkerAggregateManifest(
+            batch_id=BATCH, worker_id=WORKER, conclusion="success", cache=snapshot, **results,
+        ),
+        state_root=worker_root,
     )
 
 
 def test_missing_prepare_worker_manifest_fails_closed(tmp_path: Path) -> None:
-    """A configured worker without its prepared manifest is a handoff failure."""
-    worker_root = tmp_path / "worker"
-    status = initialize_worker_statuses(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
+    result = subprocess.run(
+        [sys.executable, str(PROJECT_ROOT / "src/pipeline_run.py"), "worker",
+         "--state-root", str(tmp_path), "--batch-id", BATCH, "--worker-id", WORKER],
+        cwd=PROJECT_ROOT, capture_output=True, text=True, check=False,
     )
-
-    assert status["conclusion"] == "failure"
-    assert "prepare worker configuration is missing" in status["failure_reason"]
-
-    payload = run_worker(
-        batch_id=BATCH,
-        worker_id=WORKER,
-        source_root=PROJECT_ROOT,
-        state_root=worker_root,
+    assert result.returncode == 1
+    assert json.loads(result.stdout)["overall_conclusion"] == "failure"
+    manifest = load_worker_aggregate_manifest(
+        worker_aggregate_handoff_path(batch_id=BATCH, worker_id=WORKER, state_root=tmp_path),
+        batch_id=BATCH, worker_id=WORKER,
     )
-    assert payload["overall_conclusion"] == "failure"
-    assert "conclusion" not in payload
-    assert "prepare worker configuration is missing" in payload["error_reason"]
-
-    invocation = [
-        sys.executable,
-        str(PROJECT_ROOT / "src/pipeline_run.py"),
-        "worker",
-        "--source-root",
-        str(PROJECT_ROOT),
-        "--state-root",
-        str(worker_root),
-        "--batch-id",
-        BATCH,
-        "--worker-id",
-        WORKER,
-    ]
-    command_result = subprocess.run(
-        invocation, cwd=PROJECT_ROOT, capture_output=True, text=True, check=False
-    )
-    assert command_result.returncode != 0
-    assert json.loads(command_result.stdout)["overall_conclusion"] == "failure"
-
-    handoff = finalize_worker_aggregate_handoff(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    assert handoff["handoff_finalized"] is False
-    assert "prepare worker configuration is missing" in handoff["error_reason"]
-
-    status_path = PathLayout(worker_root).workflow_state.worker_status_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    assert read_yaml(status_path)["conclusion"] == "failure"
+    assert manifest.conclusion == "failure"
+    assert "prepare worker configuration is missing" in manifest.failure_reason
 
 
-@pytest.mark.parametrize(
-    "operation", ["initialize", "finalize", "record_failure", "run"]
-)
-@pytest.mark.parametrize(
-    ("identity_field", "mismatched_value"),
-    [("batch_id", "other-batch"), ("worker_id", "other-worker")],
-)
-def test_worker_status_identity_mismatch_is_never_overwritten(
-    tmp_path: Path,
-    operation: str,
-    identity_field: str,
-    mismatched_value: str,
-) -> None:
-    """Every worker lifecycle path rejects a status for another identity."""
+@pytest.fixture
+def prepared_pipeline(tmp_path: Path) -> Path:
     prepare_and_restore(tmp_path)
-    worker_root = tmp_path / "worker"
-    identity = WorkerStatusIdentity(BATCH, WORKER, worker_root)
-    initialize_worker_statuses(
-        batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-    )
-    status_path = PathLayout(worker_root).workflow_state.worker_status_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    original_payload = read_yaml(status_path)
-    mismatched_payload = dict(original_payload)
-    mismatched_payload[identity_field] = mismatched_value
-    write_yaml(status_path, mismatched_payload)
-
-    if operation == "run":
-        result = run_worker(
-            batch_id=BATCH,
-            worker_id=WORKER,
-            source_root=PROJECT_ROOT,
-            state_root=worker_root,
-        )
-        assert result["overall_conclusion"] == "failure"
-        assert "conclusion" not in result
-        assert result["status_recording_error"]
-    else:
-        with pytest.raises(ValueError, match="worker status identity mismatch"):
-            _exercise_worker_status_operation(operation, worker_root, identity)
-
-    assert read_yaml(status_path) == mismatched_payload
-
-
-def _exercise_worker_status_operation(
-    operation: str, worker_root: Path, identity: WorkerStatusIdentity
-) -> None:
-    if operation == "initialize":
-        initialize_worker_statuses(
-            batch_id=BATCH, worker_id=WORKER, state_root=worker_root
-        )
-    elif operation == "finalize":
-        finalize_worker_statuses(
-            WorkerStatusFinalizeRequest(
-                identity=identity,
-                output_commit_sha="",
-                push_retry_count=0,
-                fallback_conclusion="success",
-            )
-        )
-    elif operation == "record_failure":
-        WorkerStatusLifecycle().record_failure(
-            WorkerStatusFailureRequest(
-                identity=identity, failure_reason="fixture failure"
-            )
-        )
-    else:
-        raise AssertionError(f"unknown status operation: {operation}")
+    return tmp_path
 
 
 def _archive_worker_bundle(worker_bundle: Path) -> bytes:
@@ -603,7 +255,7 @@ class LocalAPI(GitHubActionsAPI):
         assert artifact_id == 456
         return {
             "id": 456,
-            "name": f"worker-to-aggregate_{WORKER}_{BATCH}",
+            "name": f"worker-to-aggregate_{WORKER}_{BATCH}-attempt-1",
             "expired": False,
             "workflow_run": {"id": 123},
             "digest": "sha256:" + hashlib.sha256(self.payload).hexdigest(),
@@ -618,24 +270,13 @@ def _correlate_and_restore(tmp_path: Path) -> None:
     """Stage a worker bundle and restore the correlated archive."""
     worker_root = tmp_path / "worker"
     aggregate_root = tmp_path / "aggregate"
-    cache_log = PathLayout(worker_root).output.worker_cache_log_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
     worker_bundle = tmp_path / "worker-bundle"
     worker_request = HandoffRequest("worker-aggregate", BATCH, worker_id=WORKER)
     stage_handoff(
         state_root=worker_root, destination=worker_bundle, request=worker_request
     )
-    worker_members = PathLayout(worker_root).worker_to_aggregator.members(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    assert_json_artifacts_match_declared_members(
-        worker_bundle, {member.archive_path for member in worker_members}
-    )
-    staged_cache = worker_bundle / PathLayout(
-        Path(".")
-    ).workflow_state.worker_handoff_cache_path(batch_id=BATCH, worker_id=WORKER)
-    _assert_staged_cache(staged_cache)
+    relative = worker_aggregate_handoff_path(batch_id=BATCH, worker_id=WORKER, state_root=Path("."))
+    assert {path.relative_to(worker_bundle) for path in worker_bundle.rglob("*") if path.is_file()} == {relative}
     payload = _archive_worker_bundle(worker_bundle)
 
     downloads = tmp_path / "downloads"
@@ -655,26 +296,10 @@ def _correlate_and_restore(tmp_path: Path) -> None:
             ]
         ) == 0
     restored_bundle = downloads / f"worker-to-aggregate_{WORKER}_{BATCH}"
-    assert (
-        restored_bundle / cache_log.relative_to(worker_root)
-    ).read_text() == "cache fixture log\n"
-    assert (
-        hashlib.sha256(
-            (restored_bundle / staged_cache.relative_to(worker_bundle)).read_bytes()
-        ).digest()
-        == hashlib.sha256(staged_cache.read_bytes()).digest()
-    )
+    assert (restored_bundle / relative).read_bytes() == (worker_bundle / relative).read_bytes()
     restore_handoff(
         state_root=aggregate_root, source=restored_bundle, request=worker_request
     )
-
-
-def _assert_staged_cache(staged_cache: Path) -> None:
-    with closing(sqlite3.connect(staged_cache)) as db:
-        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert db.execute("SELECT domain FROM delegation_history").fetchall() == [
-            ("example.net",)
-        ]
 
 
 def _assert_aggregate(tmp_path: Path) -> None:
@@ -697,7 +322,7 @@ def _assert_aggregate(tmp_path: Path) -> None:
     )
     assert readiness_result.returncode == 0, readiness_result.stderr
     readiness = json.loads(readiness_result.stdout)
-    assert set(readiness) == {"state", "batch_id", "worker_ids", "status_payloads"}
+    assert set(readiness) == {"state", "batch_id", "worker_ids"}
     assert (readiness["state"], readiness["batch_id"], readiness["worker_ids"]) == (
         "ready_success",
         BATCH,
@@ -753,10 +378,7 @@ def _assert_aggregate(tmp_path: Path) -> None:
         json.dumps(row, sort_keys=True, separators=(",", ":"))
         for row in expected_audit_rows
     }
-    assert (
-        "worker fixture log"
-        in (aggregate_root / outcome["final_debug_paths"]["runtime_log"]).read_text()
-    )
+    assert set(outcome["final_debug_paths"]) == {"raw_audit"}
     with closing(
         sqlite3.connect(aggregate_root / outcome["final_state_paths"]["cache"])
     ) as db:
@@ -774,22 +396,43 @@ def test_local_handoffs_reach_aggregate_success(prepared_pipeline: Path) -> None
     _assert_aggregate(prepared_pipeline)
 
 
+def test_duplicate_final_output_still_merges_cache(prepared_pipeline: Path) -> None:
+    """Keep the cache and failed marker when final rendering detects a duplicate."""
+    _finish_worker(prepared_pipeline)
+    _correlate_and_restore(prepared_pipeline)
+
+    class DuplicateAuditMerger(AggregateOutputMerger):
+        def merge_audit_payloads(self, source_payloads, target_path):
+            sections = list(source_payloads)
+            _, rows = sections[0]
+            super().merge_audit_payloads([*sections, ("duplicate", [next(iter(rows))])], target_path)
+
+    root = prepared_pipeline / "aggregate"
+    runner = AggregateBatchRunner(
+        AggregateRunnerServices(output_merger=DuplicateAuditMerger())
+    )
+    outcome = runner.run(batch_id=BATCH, state_root=root)
+
+    assert outcome["state"] == "failed"
+    assert outcome["duplicate_output"]["output_kind"] == "aggregate_audit_row"
+    assert outcome["cache_merge_summary"]["merged_cache_count"] == 1
+    state = PathLayout(root).workflow_state
+    marker = state.aggregate_failed_marker_path(batch_id=BATCH)
+    assert json.loads(marker.read_bytes())["duplicate_output"] == outcome["duplicate_output"]
+    with closing(sqlite3.connect(state.runtime_cache_path())) as db:
+        assert db.execute("SELECT domain FROM delegation_history").fetchall() == [
+            ("example.net",)
+        ]
+
+
 def _assert_worker_results_without_input_manifest(aggregate_root: Path) -> None:
     """Aggregate consumes worker results without restoring worker assignments."""
-    paths = PathLayout(aggregate_root).workflow_state
-    worker_config = paths.prepare_worker_config_path(
-        batch_id=BATCH, worker_id=WORKER
-    )
-    assert not worker_config.exists()
-
+    assert not prepare_worker_handoff_path(batch_id=BATCH, worker_id=WORKER, state_root=aggregate_root).exists()
     manifest = load_worker_aggregate_manifest(
-        paths.worker_aggregate_manifest_path(batch_id=BATCH, worker_id=WORKER),
-        state_root=aggregate_root,
-        batch_id=BATCH,
-        worker_id=WORKER,
+        worker_aggregate_handoff_path(batch_id=BATCH, worker_id=WORKER, state_root=aggregate_root),
+        batch_id=BATCH, worker_id=WORKER,
     )
-
-    assert manifest.handoff_finalized
+    assert manifest.conclusion == "success"
     assert [row.input_domain for row in manifest.input_domain_results] == [
         "ads.example.com",
         "bad.example.net",
@@ -802,10 +445,10 @@ def test_aggregate_rejects_overlapping_publish_destinations(prepared_pipeline: P
     _correlate_and_restore(prepared_pipeline)
     aggregate_root = prepared_pipeline / "aggregate"
     layout = PathLayout(aggregate_root)
-    config_path = layout.workflow_state.batch_root(batch_id=BATCH) / "aggregate-input-manifest.json"
+    config_path = prepare_aggregate_handoff_path(batch_id=BATCH, state_root=aggregate_root)
     payload = read_strict_json(config_path)
     payload["output"]["review"] = payload["output"]["filtered"][0]["path"]
-    write_json(config_path, payload)
+    write_compact_json(config_path, payload)
 
     with pytest.raises(ValueError, match="output paths must be unique"):
         AggregateBatchRunner().run(batch_id=BATCH, state_root=aggregate_root)

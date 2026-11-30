@@ -4,23 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from workflow_pipeline.aggregate.cache_merge import (
-    AggregateCacheMergeCounts,
-    AggregateCacheMerger,
-    AggregateCacheRows,
-)
 from workflow_pipeline.worker.cache.repository import (
-    CacheRepository,
     DELEGATION_COLUMNS,
     DELEGATION_TABLE,
     HOST_RESOLUTION_TABLE,
     IP_LOCATION_TABLE,
+    CacheMergeCounts,
+    CacheMerger,
+    CacheMergeRows,
+    CacheRepository,
+    merge_worker_caches,
     parse_cache_timestamp,
+    snapshot_worker_cache,
 )
 from workflow_pipeline.worker.cache.requests import CacheTimestamps
 from workflow_pipeline.worker.cache.service import AsyncCacheService, CacheFetchRequest
@@ -93,6 +94,39 @@ def _remove_delegation_identity_key(path: Path) -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+def test_embedded_snapshot_preserves_committed_rows_still_in_wal(tmp_path):
+    source = tmp_path / "overlay.sqlite3"
+    CacheRepository.load(source).close()
+    with closing(sqlite3.connect(source)) as keeper:
+        assert keeper.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        keeper.execute("SELECT count(*) FROM delegation_history").fetchone()
+        _write_delegation_cache_row(
+            source, checked_at="2026-11-22T00:00:00Z", expires_at="2026-11-23T00:00:00Z",
+        )
+        assert source.with_name(source.name + "-wal").stat().st_size > 32
+        snapshot = snapshot_worker_cache(source)
+    assert snapshot is not None
+
+    baseline = tmp_path / "baseline.sqlite3"
+    result = merge_worker_caches([snapshot], target_path=baseline)
+    assert result["merged_cache_count"] == 1
+    with closing(sqlite3.connect(baseline)) as connection:
+        assert connection.execute("SELECT domain FROM delegation_history").fetchall() == [
+            ("example.com",),
+        ]
+
+
+def test_failed_sqlite_backup_leaves_snapshot_unavailable(tmp_path, monkeypatch):
+    source = tmp_path / "overlay.sqlite3"
+    CacheRepository.load(source).close()
+
+    def failed_connection(*args, **kwargs):
+        raise sqlite3.OperationalError("fixture backup failure")
+
+    monkeypatch.setattr(sqlite3, "connect", failed_connection)
+    assert snapshot_worker_cache(source) is None
 
 
 def test_cache_timestamp_parser_requires_timezone_offset() -> None:
@@ -315,7 +349,7 @@ def test_aggregate_cache_merge_skips_invalid_timestamp_rows(
         **(invalid_timestamps if invalid_source == "candidate" else valid_timestamps),
     )
 
-    AggregateCacheMerger().merge(source_paths=[candidate], target_path=target)
+    CacheMerger().merge(source_paths=[candidate], target_path=target)
 
     connection = sqlite3.connect(target)
     try:
@@ -347,7 +381,7 @@ def test_aggregate_cache_merge_skips_invalid_schema_before_reading_any_rows(
     )
     _add_unexpected_cache_column(candidate)
 
-    result = AggregateCacheMerger().merge(
+    result = CacheMerger().merge(
         source_paths=[candidate], target_path=target
     )
 
@@ -372,9 +406,9 @@ def test_aggregate_cache_merge_discards_candidate_after_late_read_error(
         checked_at="2025-01-01T00:00:00Z",
         expires_at="2099-01-01T00:00:00Z",
     )
-    rows = AggregateCacheRows()
-    counts = AggregateCacheMergeCounts(candidate_cache_count=1)
-    merger = AggregateCacheMerger()
+    rows = CacheMergeRows()
+    counts = CacheMergeCounts(candidate_cache_count=1)
+    merger = CacheMerger()
     merge_cache_table = merger.merge_cache_table
     table_reads = 0
 

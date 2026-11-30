@@ -6,15 +6,25 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from workflow_pipeline.routing.route_codes import RouteCode, StageRouteTransition
-from workflow_pipeline.routing.types import ResultRoute
-from workflow_pipeline.prepare.sources.parser import DomainEntry
+from workflow_pipeline.pipeline_run.route_codes import (
+    ResultRoute,
+    RouteCode,
+    StageRouteTransition,
+)
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
+
+
+@dataclass(frozen=True)
+class AssignedDomain:
+    """Host and root from a validated worker assignment."""
+
+    host: str
+    registrable_domain: str
 
 
 @dataclass(frozen=True)
@@ -37,7 +47,7 @@ class RuntimeManualRouting:
 class ParsedInputDomain:
     """One normalized source-blind input-domain assignment."""
 
-    entry: DomainEntry
+    entry: AssignedDomain
     position: RuntimeItemPosition
     manual_routing: RuntimeManualRouting = field(default_factory=RuntimeManualRouting)
     host_resolution_profile: Mapping[str, Any] | None = None
@@ -97,9 +107,8 @@ class RegistrableDomainResult:
 class CompletedInputDomainResult:
     """Terminal result emitted for one assigned input domain."""
 
-    entry: DomainEntry
+    entry: AssignedDomain
     route: ResultRoute
     route_code: RouteCode
     route_reason: str
-    row: dict[str, Any]
     evidence: CompletedResultEvidence = field(default_factory=CompletedResultEvidence)

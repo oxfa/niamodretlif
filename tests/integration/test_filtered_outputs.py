@@ -1,65 +1,78 @@
 """Tests for configured outputs and source-preserving filtering."""
 
 from __future__ import annotations
+
 import csv
 import json
 from pathlib import Path
 from types import SimpleNamespace
+
 import pytest
 import yaml
-from tests.support.filtered_output_support import render_filtered_output, source_item_handoff
 
+from tests.support.filtered_output_support import (
+    render_filtered_output,
+    source_item_handoff,
+)
+from tests.support.handoff_test_support import (
+    parsed_source_fixture,
+    prepared_source_fixture,
+)
+from tests.support.runtime_stage_support import (
+    collect_filtered_worker_result,
+    validated_worker_assignment,
+)
 from tests.support.worker_result_support import actionable_root_row
-
-from tests.support.handoff_test_support import parsed_source_fixture, prepared_source_fixture
-
-from tests.support.runtime_stage_support import write_filtered_worker_result
-
+from workflow_pipeline.aggregate.config import OutputConfig
+from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.pipeline_run.route_codes import (
+    ROUTE_REASON_TEXT,
+    RouteCode,
+    TerminalRouteTransition,
+)
 from workflow_pipeline.prepare.assignment import (
     PreparedBatchPlanningInputs,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
 )
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
-from workflow_pipeline.aggregate.config import OutputConfig
 from workflow_pipeline.prepare.models import (
     PreparedInputDomainPlan,
     PreparedInputSet,
-    PreparedSources,
     PreparedManualRouting,
     PreparedRootPlan,
+    PreparedSources,
 )
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
     aggregate_output_spec_from_config,
     load_prepare_aggregate_manifest_for_batch,
 )
-from workflow_pipeline.worker.profiles import (
-    effective_delegation_profile,
-    effective_host_resolution_profile,
-    effective_ip_location_profile,
-)
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
-from workflow_pipeline.routing.policies import (
-    ROUTE_REASON_TEXT,
-    DelegationRoutingPolicy,
-)
-from workflow_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
     DelegationSoaEvidence,
 )
-from workflow_pipeline.worker.output.invariants import DuplicateOutputInvariantError
-from workflow_pipeline.worker.output.writer import ResultOutputWriter
+from workflow_pipeline.worker.profiles import (
+    effective_delegation_profile,
+    effective_host_resolution_profile,
+    effective_ip_location_profile,
+)
+from workflow_pipeline.worker.routing import DelegationRoutingPolicy
 from workflow_pipeline.worker.runtime.contracts import (
+    AssignedDomain,
     CompletedResultEvidence,
     RegistrableDomainResult,
 )
-from workflow_pipeline.worker.runtime.results import CompletedResultRequest, build_completed_result
+from workflow_pipeline.worker.runtime.result_collector import WorkerResultCollector
+from workflow_pipeline.worker.runtime.results import (
+    CompletedResultRequest,
+    build_completed_result,
+)
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     InputDomainResultRow,
     RegistrableDomainResultRow,
@@ -89,14 +102,12 @@ def _input_result(
     }
 
 
-def _worker_results(
-    roots: list[dict[str, object]], inputs: list[dict[str, object]]
-) -> SimpleNamespace:
+def _worker_results(roots, inputs) -> SimpleNamespace:
+    # The coverage unit tests supply typed result rows and isolate the batch-wide checks.
     return SimpleNamespace(
         worker_id="worker-1",
-        handoff_finalized=True,
-        registrable_domain_results=roots,
-        input_domain_results=inputs,
+        registrable_domain_results=[SimpleNamespace(**row) for row in roots],
+        input_domain_results=[SimpleNamespace(**row) for row in inputs],
     )
 
 
@@ -384,25 +395,6 @@ def test_aggregate_rejects_duplicate_results_across_workers(
         merger.validate_worker_results(source_items, [], [first, second])
 
 
-def test_aggregate_requires_terminal_root_route_fanout() -> None:
-    """A review root cannot have a filtered child input-domain route."""
-    merger = AggregateOutputMerger()
-    source_items = source_item_handoff(
-        ["ads.example.com\n", "cdn.example.com\n"],
-        file_format="plain",
-    )
-    results = _worker_results(
-        [_root_result("example.com", "review")],
-        [
-            _input_result("ads.example.com", "example.com", "review"),
-            _input_result("cdn.example.com", "example.com", "filtered"),
-        ],
-    )
-
-    with pytest.raises(ValueError, match="terminal root outcome"):
-        merger.validate_worker_results(source_items, [], [results])
-
-
 def test_unactionable_output_uses_input_domains_under_terminal_root() -> None:
     """Publish each routed child domain instead of replacing them with the root."""
     merger = AggregateOutputMerger()
@@ -486,36 +478,21 @@ def test_duplicate_review_rows_across_worker_and_prepare_are_rejected(
 
 def test_worker_writer_does_not_create_filtered_output(tmp_path: Path) -> None:
     """Keep input-domain results source-blind without a worker filtered file."""
-    output_directory = tmp_path / "worker-output"
-    domain_results_path = tmp_path / "worker-domain-results.jsonl"
-    writer = ResultOutputWriter(
-        output_spec={
-            "domain_results": str(domain_results_path),
-            "review": str(output_directory / "review-results-by-input-domain" / "worker.csv"),
-            "unactionable": str(output_directory / "unactionable-input-domains" / "worker.txt"),
-        },
-        expected_input_domains_by_root={"example.com": {"ads.example.com"}},
+    collector = WorkerResultCollector(
+        assignment=validated_worker_assignment({"example.com": {"ads.example.com"}}),
     )
-    write_filtered_worker_result(writer, "ads.example.com")
-
-    assert not (output_directory / "filtered").exists()
-    envelope = json.loads(domain_results_path.read_text(encoding="utf-8"))
+    collect_filtered_worker_result(collector, "ads.example.com")
+    envelope = collector.finish().model_dump(mode="json")
     assert set(envelope) == {"registrable_domain_results", "input_domain_results"}
     assert envelope["input_domain_results"][0]["input_domain"] == "ads.example.com"
     assert "source_id" not in envelope["input_domain_results"][0]
+    assert not list(tmp_path.iterdir())
 
 
 def test_worker_writer_writes_unactionable_input_domain(tmp_path: Path) -> None:
     """Write the input-domain value for an unactionable route."""
-    output_directory = tmp_path / "worker-output"
-    domain_results_path = tmp_path / "worker-domain-results.jsonl"
-    writer = ResultOutputWriter(
-        output_spec={
-            "domain_results": str(domain_results_path),
-            "review": str(output_directory / "review-results-by-input-domain" / "worker.csv"),
-            "unactionable": str(output_directory / "unactionable-input-domains" / "worker.txt"),
-        },
-        expected_input_domains_by_root={"example.com": {"ads.example.com"}},
+    writer = WorkerResultCollector(
+        assignment=validated_worker_assignment({"example.com": {"ads.example.com"}}),
     )
     delegation = DelegationResult(
         domain="example.com",
@@ -535,7 +512,7 @@ def test_worker_writer_writes_unactionable_input_domain(tmp_path: Path) -> None:
     writer.add(
         build_completed_result(
             CompletedResultRequest(
-                entry=DomainEntry(
+                entry=AssignedDomain(
                     host="ads.example.com",
                     registrable_domain="example.com",
                 ),
@@ -545,10 +522,9 @@ def test_worker_writer_writes_unactionable_input_domain(tmp_path: Path) -> None:
         )
     )
 
-    writer.write()
-
-    unactionable_path = output_directory / "unactionable-input-domains" / "worker.txt"
-    assert unactionable_path.read_text(encoding="utf-8") == "ads.example.com\n"
+    result = writer.finish().input_domain_results[0]
+    assert result.input_domain == "ads.example.com"
+    assert result.route == "unactionable"
 
 
 def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
@@ -603,7 +579,7 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
         state_root=tmp_path,
     )
 
-    assert batch.source_item_handoff.item_records[0]["original_text"] == "||source.example.com^"
+    assert batch.prepare_aggregate_manifest.source_records[0]["original_text"] == "||source.example.com^"
     assert persisted_manifest.manually_added_domains == [
         ManuallyAddedDomain(
             host="co.uk",
@@ -654,9 +630,12 @@ def test_batch_emits_empty_manifests_for_every_configured_worker(
     )
     assert len(batch.prepare_aggregate_manifest.worker_ids) == 3
     names = {Path(path).name for path in committed_paths}
-    assert {
-        "source-items.jsonl", "source-item-index.json", "source-item-diagnostics.jsonl",
-    } <= names
+    assert names == {
+        "prepare-to-aggregate-handoff.json",
+        "prepare-to-worker-1-handoff.json",
+        "prepare-to-worker-2-handoff.json",
+        "prepare-to-worker-3-handoff.json",
+    }
     assert not {"source-line-index.csv", "source-formats.csv", "preparation-review.csv"} & names
     assert all("source_inputs" not in Path(path).parts for path in committed_paths)
 
@@ -712,7 +691,6 @@ def test_worker_assignment_balances_unique_input_domain_counts() -> None:
 def test_aggregate_spec_uses_only_configured_output_paths() -> None:
     """Resolve configured filtered files without a derived default output."""
     spec = aggregate_output_spec_from_config(
-        config_name="block",
         output_config={
             "filtered": [
                 {"path": "output/filtered/block.txt", "format": "plain"},
@@ -792,20 +770,7 @@ def test_additional_filtered_outputs_are_not_sent_to_worker_runtime(
     runtime_spec = manifests[0].manifest.runtime_spec
     runtime_payload = runtime_spec.model_dump(mode="json")
 
-    assert set(runtime_payload) == {
-        "config_name",
-        "cache",
-        "runtime",
-        "output_spec",
-        "debug_log_path",
-    }
-    assert set(runtime_spec.output_spec.model_dump()) == {
-        "result_root",
-        "unactionable",
-        "review",
-        "domain_results",
-        "cache",
-    }
+    assert set(runtime_payload) == {"config_name", "runtime"}
     assert "filtered" not in runtime_payload
     assert "sources" not in runtime_payload
 
