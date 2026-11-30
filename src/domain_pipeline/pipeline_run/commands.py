@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from domain_pipeline.pipeline_run.handoffs import (
 from domain_pipeline.pipeline_run.settings import (
     batch_id_from_run,
     default_worker_ids,
+    parse_planned_worker_ids,
     validate_run_settings,
 )
 from domain_pipeline.prepare.batch_writer import prepare_batch, write_prepared_batch
@@ -104,8 +106,12 @@ def _handle_prepare_batch(
     source_root: Path,
     state_root: Path,
 ) -> int:
-    worker_ids = default_worker_ids(args.worker_count)
-    batch_id = batch_id_from_run(args.run_id, args.run_attempt)
+    worker_ids = getattr(args, "worker_ids_json", None)
+    if worker_ids is None:
+        worker_ids = default_worker_ids(args.worker_count)
+    batch_id = getattr(args, "batch_id", None)
+    if batch_id is None:
+        batch_id = batch_id_from_run(args.run_id, args.run_attempt)
     PathLayout(state_root).workflow_state.batch_source_item_diagnostics_path(
         batch_id=batch_id
     ).unlink(missing_ok=True)
@@ -532,15 +538,14 @@ def _add_workflow_subcommands(subparsers: Any) -> None:
 
     prepare_batch_parser = subparsers.add_parser("prepare-batch")
     _add_root_args(prepare_batch_parser)
-    _add_arguments(
-        prepare_batch_parser,
-        [
-            ("--config", {"required": True}),
-            ("--run-id", {"required": True}),
-            ("--run-attempt", {"required": True}),
-            ("--worker-count", {"type": int, "default": 18}),
-        ],
-    )
+    prepare_batch_parser.add_argument("--config", required=True)
+    identity = prepare_batch_parser.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--batch-id")
+    identity.add_argument("--run-id")
+    prepare_batch_parser.add_argument("--run-attempt")
+    workers = prepare_batch_parser.add_mutually_exclusive_group()
+    workers.add_argument("--worker-count", type=int, default=18)
+    workers.add_argument("--worker-ids-json", type=parse_planned_worker_ids)
 
     initialize_status_parser = subparsers.add_parser("initialize-worker-statuses")
     _add_root_args(initialize_status_parser)
@@ -688,6 +693,14 @@ def main(argv: list[str] | None = None) -> int:
     """Run the pipeline-run command dispatcher."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "prepare-batch":
+        if args.batch_id is not None:
+            if not re.fullmatch(r"batch-[0-9]+-attempt-[0-9]+", args.batch_id):
+                parser.error("--batch-id must have the form batch-<run-id>-attempt-<attempt>")
+            if args.run_attempt is not None:
+                parser.error("--run-attempt requires --run-id")
+        elif args.run_attempt is None:
+            parser.error("--run-id requires --run-attempt")
     source_root = _resolve_source_root(args)
     state_root = _resolve_state_root(args, source_root)
     command_handler = _build_command_handlers(args, source_root, state_root).get(args.command)

@@ -40,7 +40,7 @@ jobs:
       worker_runtime_budget_seconds: ${{ steps.validate.outputs.worker_runtime_budget_seconds }}
       target_branch: ${{ steps.validate.outputs.target_branch }}
       source_sha: ${{ steps.validate.outputs.source_sha }}
-      batch_id: ${{ steps.batch.outputs.batch_id }}
+      batch_id: ${{ steps.identity.outputs.batch_id }}
     env:
       PIPELINE_RUN_MAX_PARALLEL_WORKERS: ${{ vars.PIPELINE_RUN_MAX_PARALLEL_WORKERS }}
       PIPELINE_PUBLISH_TARGET_BRANCH: ${{ vars.PIPELINE_PUBLISH_TARGET_BRANCH }}
@@ -137,6 +137,9 @@ jobs:
           } 2>&1 | tee -a validate-settings.log
       - name: Build committed batch state
         id: batch
+        env:
+          BATCH_ID: ${{ steps.identity.outputs.batch_id }}
+          WORKER_IDS_JSON: ${{ steps.validate.outputs.worker_ids_json }}
         run: |
           set -eo pipefail
           {
@@ -145,26 +148,23 @@ jobs:
               --source-root . \
               --state-root . \
               --config "${{ inputs.config_path }}" \
-              --run-id "${GITHUB_RUN_ID}" \
-              --run-attempt "${GITHUB_RUN_ATTEMPT}" \
-              --worker-count "${{ inputs.worker_count }}" \
+              --batch-id "$BATCH_ID" \
+              --worker-ids-json "$WORKER_IDS_JSON" \
               | tee batch.json
           } 2>&1 | tee prepare-batch.log
-          test "$(jq -r '.batch_id' batch.json)" = "${{ steps.identity.outputs.batch_id }}"
-          echo "batch_id=$(jq -r '.batch_id' batch.json)" >> "$GITHUB_OUTPUT"
       - name: Stage worker input artifacts
         run: |
           set -eo pipefail
           mkdir -p .tmp
           ./src/pipeline_run.py handoff-stage-worker-inputs \
             --state-root . \
-            --batch-id "${{ steps.batch.outputs.batch_id }}" \
+            --batch-id "${{ steps.identity.outputs.batch_id }}" \
             --worker-ids-json '${{ steps.validate.outputs.worker_ids_json }}' \
             --destination .tmp/worker-inputs
       - name: Validate staged worker inputs and generate upload steps
         run: |
           ./src/pipeline_run.py handoff-validate-worker-inputs \
-            --state-root . --batch-id "${{ steps.batch.outputs.batch_id }}" \
+            --state-root . --batch-id "${{ steps.identity.outputs.batch_id }}" \
             --worker-ids-json '${{ steps.validate.outputs.worker_ids_json }}' \
             --destination .tmp/worker-inputs \
             --upload-action .tmp/upload-worker-inputs/action.yml
@@ -501,7 +501,7 @@ jobs:
           fi
       - name: Finalize failure worker statuses
         id: finalize_failure
-        if: ${{ always() && (steps.init.outcome != 'success' || steps.init.outputs.overall_conclusion != 'success' || steps.process.outputs.overall_conclusion != 'success' || steps.process.outcome != 'success' || steps.finalize_handoff.outputs.handoff_finalized != 'true' || steps.finalize_handoff.outcome != 'success' || steps.finalize_success.outcome != 'success') }}
+        if: ${{ always() && steps.finalize_success.outcome != 'success' }}
         continue-on-error: true
         env:
           WORKER_FAILURE_REASON: ${{ steps.init.outputs.error_reason || steps.process.outputs.error_reason || steps.finalize_handoff.outputs.error_reason || steps.finalize_success.outputs.error_reason || (steps.process.outcome != 'success' && 'worker job failed before aggregate handoff was finalized') || 'worker handoff or status finalization failed' }}
@@ -569,7 +569,7 @@ jobs:
         run: |
           set -eo pipefail
           failed_steps="$(jq -r 'to_entries | map(select(.value.outcome == "failure") | .key) | join(", ")' <<< "${STEPS_JSON}")"
-          if [ -n "${failed_steps}" ] || [ "${{ steps.init.outputs.overall_conclusion }}" != "success" ] || [ "${{ steps.process.outputs.overall_conclusion }}" != "success" ] || [ "${{ steps.process.outcome }}" != "success" ] || [ "${{ steps.finalize_handoff.outputs.handoff_finalized }}" != "true" ] || [ "${{ steps.finalize_handoff.outcome }}" != "success" ] || [ "${{ steps.finalize_success.outcome }}" != "success" ] || [ "${{ steps.finalize_failure.outcome }}" = "failure" ] || [ "${{ steps.stage_worker_bundle.outcome }}" = "failure" ] || [ "${{ steps.upload_worker_bundle.outcome }}" = "failure" ] || [ "${{ steps.record_worker_artifact_receipt.outcome }}" = "failure" ]; then
+          if [ -n "${failed_steps}" ] || [ "${{ steps.finalize_success.outcome }}" != "success" ]; then
             reason="${WORKER_FAILURE_REASON:-worker processing or handoff finalization failed}"
             if [ -n "${failed_steps}" ]; then reason="${reason}; failed worker step(s): ${failed_steps}"; fi
             if [ -n "${STATUS_FINALIZATION_ERROR}" ]; then
@@ -761,24 +761,11 @@ jobs:
             echo "batch_id=${{ needs.prepare_run.outputs.batch_id }}"
             echo "target_branch=${{ needs.prepare_run.outputs.target_branch }}"
           } | tee -a "${AGGREGATE_LOG_PATH}"
-      - name: Validate aggregate barrier
-        id: readiness
-        run: |
-          set -eo pipefail
-          {
-            echo "=== Validate aggregate barrier ==="
-            ./src/pipeline_run.py validate-aggregate \
-              --source-root . \
-              --state-root . \
-              --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-              --log-level "${{ inputs.aggregate_log_level }}" \
-              | tee readiness.json
-          } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}"
-          echo "state=$(jq -r '.state' readiness.json)" >> "$GITHUB_OUTPUT"
       - name: Aggregate batch outputs
-        if: ${{ steps.readiness.outputs.state == 'ready_success' || steps.readiness.outputs.state == 'ready_failed' }}
+        id: aggregate_state
         run: |
           set -eo pipefail
+          aggregate_status=0
           {
             echo "=== Aggregate batch outputs ==="
             ./src/pipeline_run.py aggregate \
@@ -787,12 +774,15 @@ jobs:
               --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
               --log-level "${{ inputs.aggregate_log_level }}" \
               | tee aggregate.json
-          } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}"
-      - name: Export aggregate state
-        if: ${{ steps.readiness.outputs.state == 'ready_success' || steps.readiness.outputs.state == 'ready_failed' }}
-        id: aggregate_state
-        run: |
-          echo "state=$(jq -r '.state' aggregate.json)" >> "$GITHUB_OUTPUT"
+          } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}" || aggregate_status=$?
+          if state="$(jq -ers 'select(length == 1) | .[0] | select(type == "object") | .state | select(. == "aggregated" or . == "failed" or . == "not_ready")' aggregate.json)"; then
+            printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$aggregate_status" -ne 0 ]; then exit "$aggregate_status"; fi
+          if [ "$state" != aggregated ]; then
+            echo "::error::aggregate exited successfully without an aggregated result"
+            exit 1
+          fi
       - name: Stage aggregate log artifact
         if: ${{ always() }}
         run: |
@@ -818,8 +808,8 @@ jobs:
           mkdir -p "${artifact_root}/runtime-logs"
           mkdir -p "${artifact_root}/worker-logs"
           mkdir -p "${artifact_root}/cache-logs"
-          if [ "${{ steps.aggregate_state.outputs.state }}" = "failed" ]; then
-            failed_marker_path=".workflow_state/aggregate/${{ needs.prepare_run.outputs.batch_id }}/failed.json"
+          failed_marker_path=".workflow_state/aggregate/${{ needs.prepare_run.outputs.batch_id }}/failed.json"
+          if [ "${{ steps.aggregate_state.outputs.state }}" = "failed" ] && [ -f "$failed_marker_path" ]; then
             mkdir -p "${artifact_root}/aggregate"
             cp "${failed_marker_path}" "${artifact_root}/aggregate/failed.json"
           fi
@@ -866,7 +856,7 @@ jobs:
           echo "=== Aggregate artifact staging complete ===" | tee -a "${AGGREGATE_LOG_PATH}"
       - name: Inspect aggregate cache bundle
         id: inspect_aggregate_cache_bundle
-        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' || steps.aggregate_state.outputs.state == 'failed' }}
+        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
         run: |
           set -eo pipefail
           mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
@@ -893,7 +883,7 @@ jobs:
           echo "should_save=${should_save}" >> "$GITHUB_OUTPUT"
           echo "bundle_summary=${summary}" >> "$GITHUB_OUTPUT"
       - name: Log aggregate baseline cache save intent
-        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' || steps.aggregate_state.outputs.state == 'failed' }}
+        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
         run: |
           set -eo pipefail
           mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
@@ -901,7 +891,7 @@ jobs:
           echo "aggregate baseline cache save should_save=${{ steps.inspect_aggregate_cache_bundle.outputs.should_save }}" | tee -a "${CACHE_LOG_PATH}"
           echo "aggregate baseline cache save bundle_summary=${{ steps.inspect_aggregate_cache_bundle.outputs.bundle_summary }}" | tee -a "${CACHE_LOG_PATH}"
       - name: Save aggregate baseline cache
-        if: ${{ (steps.aggregate_state.outputs.state == 'aggregated' || steps.aggregate_state.outputs.state == 'failed') && steps.inspect_aggregate_cache_bundle.outputs.should_save == 'true' }}
+        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' && steps.inspect_aggregate_cache_bundle.outputs.should_save == 'true' }}
         uses: actions/cache/save@v6
         with:
           path: |
@@ -1002,13 +992,3 @@ jobs:
           path: .debug_artifacts/upload_bundle/debug-pipeline-run-log-${{ inputs.config_name }}-${{ needs.prepare_run.outputs.batch_id }}
           include-hidden-files: true
           if-no-files-found: error
-      - name: Fail failed aggregate runs
-        if: ${{ steps.aggregate_state.outputs.state == 'failed' }}
-        run: |
-          echo "aggregate marked batch ${{ needs.prepare_run.outputs.batch_id }} as failed"
-          exit 1
-      - name: Fail unexpected aggregate readiness
-        if: ${{ steps.readiness.outputs.state != 'ready_success' && steps.readiness.outputs.state != 'ready_failed' }}
-        run: |
-          echo "unexpected aggregate readiness: ${{ steps.readiness.outputs.state }}"
-          exit 1

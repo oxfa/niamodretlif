@@ -184,7 +184,7 @@ def test_workflow_uses_exact_names_for_worker_input_and_aggregate_handoffs(
     generate = generate.replace(
         "./src/pipeline_run.py", str(project_root / "src/pipeline_run.py")
     )
-    generate = generate.replace("${{ steps.batch.outputs.batch_id }}", batch_id)
+    generate = generate.replace("${{ steps.identity.outputs.batch_id }}", batch_id)
     generate = generate.replace("${{ steps.validate.outputs.worker_ids_json }}", worker_ids_json)
     result = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", generate],

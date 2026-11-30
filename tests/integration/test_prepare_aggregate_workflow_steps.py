@@ -124,3 +124,164 @@ def test_actions_credential_gate_precedes_prepare(jobs: dict[str, Any]) -> None:
     assert list(steps).index("Check configured API tokens") < list(steps).index(
         "Build committed batch state"
     )
+
+
+def test_prepare_consumes_planned_identity_and_worker_ids(jobs: dict[str, Any]) -> None:
+    prepare = jobs["prepare_run"]
+    steps = {step.get("id"): step for step in prepare["steps"]}
+    identity = "${{ steps.identity.outputs.batch_id }}"
+    assert prepare["outputs"]["batch_id"] == identity
+    assert steps["batch"]["env"]["BATCH_ID"] == identity
+    assert steps["batch"]["env"]["WORKER_IDS_JSON"] == "${{ steps.validate.outputs.worker_ids_json }}"
+    script = steps["batch"]["run"]
+    assert '--batch-id "$BATCH_ID"' in script
+    assert '--worker-ids-json "$WORKER_IDS_JSON"' in script
+    assert "--run-id" not in script and "--worker-count" not in script
+
+
+@pytest.mark.parametrize(
+    ("state", "status"),
+    [("aggregated", 0), ("failed", 1), ("not_ready", 1), ("", 23)],
+)
+def test_aggregate_runs_one_barrier_and_exports_result_before_exit(
+    tmp_path: Path, jobs: dict[str, Any], state: str, status: int,
+) -> None:
+    steps = jobs["aggregate_and_publish"]["steps"]
+    aggregate = next(step for step in steps if step.get("name") == "Aggregate batch outputs")
+    stub = tmp_path / "src" / "pipeline_run.py"
+    stub.parent.mkdir()
+    stub.write_text(
+        '#!/bin/bash\n'
+        'test "$1" = aggregate || exit 64\n'
+        'if [ -n "$FIXTURE_STATE" ]; then printf \'{"state":"%s"}\\n\' "$FIXTURE_STATE"; fi\n'
+        'exit "$FIXTURE_STATUS"\n'
+    )
+    stub.chmod(0o700)
+    script = aggregate["run"].replace(
+        "${{ needs.prepare_run.outputs.batch_id }}", "batch-1-attempt-1"
+    ).replace("${{ inputs.aggregate_log_level }}", "warning")
+    output_path = tmp_path / "github-output"
+    output_path.touch()
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-c", script],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "AGGREGATE_LOG_PATH": "aggregate.log",
+            "GITHUB_OUTPUT": str(output_path),
+            "FIXTURE_STATE": state,
+            "FIXTURE_STATUS": str(status),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == status, result.stderr
+    assert output_path.read_text().splitlines() == ([f"state={state}"] if state else [])
+    assert aggregate["id"] == "aggregate_state"
+    assert all("pipeline_run.py validate-aggregate" not in step.get("run", "") for step in steps)
+
+
+def test_worker_failure_gate_uses_finalization_and_step_outcomes(jobs: dict[str, Any]) -> None:
+    steps = {step.get("id"): step for step in jobs["run_workers"]["steps"]}
+    assert steps["finalize_failure"]["if"] == (
+        "${{ always() && steps.finalize_success.outcome != 'success' }}"
+    )
+    main_condition = next(
+        line for line in steps["fail_worker"]["run"].splitlines()
+        if line.startswith('if [ -n "${failed_steps}" ]')
+    )
+    assert main_condition == (
+        'if [ -n "${failed_steps}" ] || '
+        '[ "${{ steps.finalize_success.outcome }}" != "success" ]; then'
+    )
+
+
+def test_prepare_batch_uses_supplied_plan(tmp_path: Path, monkeypatch, capsys) -> None:
+    from types import SimpleNamespace
+
+    from domain_pipeline.pipeline_run import commands
+
+    def prepare_batch(**kwargs):
+        assert kwargs["batch_id"] == "batch-123-attempt-2"
+        assert kwargs["worker_ids"] == ["worker-02", "worker-01"]
+        return SimpleNamespace(worker_manifests=[
+            SimpleNamespace(worker_id=worker_id) for worker_id in kwargs["worker_ids"]
+        ])
+
+    def unexpected_worker_id_generation(_count: int):
+        pytest.fail("the authored worker list was regenerated")
+
+    monkeypatch.setattr(commands, "prepare_batch", prepare_batch)
+    monkeypatch.setattr(commands, "write_prepared_batch", lambda *args, **kwargs: [])
+    monkeypatch.setattr(commands, "default_worker_ids", unexpected_worker_id_generation)
+    assert commands.main([
+        "prepare-batch", "--source-root", str(tmp_path), "--config", "direct.yaml",
+        "--batch-id", "batch-123-attempt-2", "--worker-ids-json", '["worker-02","worker-01"]',
+    ]) == 0
+    assert '"batch_id": "batch-123-attempt-2"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--batch-id", "../outside", "--worker-ids-json", '["worker-01"]'],
+        ["--batch-id", "batch-1-attempt-1", "--worker-ids-json", '["worker-01","worker-01"]'],
+        ["--batch-id", "batch-1-attempt-1", "--worker-ids-json", '["../worker-01"]'],
+        ["--batch-id", "batch-1-attempt-1", "--worker-ids-json", "[]"],
+        ["--batch-id", "batch-1-attempt-1", "--run-attempt", "2"],
+        ["--run-id", "1"],
+    ],
+)
+def test_prepare_rejects_invalid_plan_arguments(tmp_path: Path, args: list[str]) -> None:
+    from domain_pipeline.pipeline_run.commands import main
+
+    with pytest.raises(SystemExit) as error:
+        main(["prepare-batch", "--source-root", str(tmp_path), "--config", "direct.yaml", *args])
+    assert error.value.code == 2
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("marker_exists", [False, True])
+def test_failed_aggregate_stages_diagnostics_with_optional_marker(
+    tmp_path: Path, jobs: dict[str, Any], marker_exists: bool,
+) -> None:
+    batch_id = "batch-1-attempt-1"
+    marker = tmp_path / ".workflow_state" / "aggregate" / batch_id / "failed.json"
+    if marker_exists:
+        marker.parent.mkdir(parents=True)
+        marker.write_text('{"failure_reason":"fixture"}\n')
+    stub = tmp_path / "src" / "pipeline_run.py"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/bash\ntest "$1" = handoff-export-diagnostic\n')
+    stub.chmod(0o700)
+
+    steps = jobs["aggregate_and_publish"]["steps"]
+    stage = next(step for step in steps if step.get("name") == "Stage aggregate log artifact")
+    script = stage["run"]
+    for key, value in (
+        ("steps.aggregate_state.outputs.state", "failed"),
+        ("needs.prepare_run.outputs.batch_id", batch_id),
+        ("inputs.config_name", "direct"),
+    ):
+        script = script.replace("${{ " + key + " }}", value)
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-c", script],
+        cwd=tmp_path,
+        env={
+            "PATH": os.environ["PATH"],
+            "AGGREGATE_LOG_PATH": "logs/aggregate.log",
+            "CACHE_LOG_PATH": "logs/cache.log",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    bundle = tmp_path / ".debug_artifacts" / "upload_bundle" / f"debug-pipeline-run-log-direct-{batch_id}"
+    assert (bundle / "runtime-logs" / "direct--aggregate.log").is_file()
+    staged = bundle / "aggregate" / "failed.json"
+    if marker_exists:
+        assert staged.read_bytes() == marker.read_bytes()
+    else:
+        assert not staged.exists()

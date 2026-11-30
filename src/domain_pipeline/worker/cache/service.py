@@ -111,6 +111,8 @@ class AsyncCacheService:
                 continue
             try:
                 with contextlib.closing(_open_read_connection(path)) as connection:
+                    # Keep schema validation and the lookup on one read snapshot.
+                    connection.execute("BEGIN")
                     validate_cache_schema(connection)
                     rows = connection.execute(
                         (

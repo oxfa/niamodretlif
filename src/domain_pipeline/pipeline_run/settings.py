@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 DEFAULT_WORKER_RUNTIME_BUDGET_SECONDS = 19800
+MAX_WORKER_COUNT = 20
 
 
 class WorkflowRunPlanner:
@@ -18,8 +21,8 @@ class WorkflowRunPlanner:
         """Return stable worker identities for one configured worker slot count."""
         # Change this limit only if GitHub updates the Free-plan standard runner
         # concurrency limit: https://docs.github.com/en/actions/reference/limits
-        if worker_count < 1 or worker_count > 20:
-            raise ValueError("worker_count must be between 1 and 20")
+        if worker_count < 1 or worker_count > MAX_WORKER_COUNT:
+            raise ValueError(f"worker_count must be between 1 and {MAX_WORKER_COUNT}")
         return [f"worker-{index:02d}" for index in range(1, worker_count + 1)]
 
     def validate_run_settings(
@@ -110,3 +113,19 @@ def validate_run_settings(
         worker_runtime_seconds_raw=worker_runtime_seconds_raw,
         max_parallel_workers_default_raw=max_parallel_workers_default_raw,
     )
+
+
+def parse_planned_worker_ids(value: str) -> list[str]:
+    """Read worker IDs already allocated by the settings command."""
+    worker_ids = json.loads(value)
+    if (
+        not isinstance(worker_ids, list)
+        or not 1 <= len(worker_ids) <= MAX_WORKER_COUNT
+        or any(
+            not isinstance(worker, str) or not re.fullmatch(r"worker-[0-9]+", worker)
+            for worker in worker_ids
+        )
+        or len(set(worker_ids)) != len(worker_ids)
+    ):
+        raise ValueError("invalid planned worker IDs")
+    return worker_ids

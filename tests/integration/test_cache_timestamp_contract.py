@@ -404,3 +404,61 @@ def test_aggregate_cache_merge_discards_candidate_after_late_read_error(
     assert counts.invalid_cache_count == 1
     assert counts.merged_cache_count == 0
     assert isinstance(rows.delegation, dict) and not rows.delegation
+
+
+def test_canonical_cache_schema_is_checked_in_one_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cache_path = tmp_path / "cache.sqlite"
+    _write_delegation_cache_row(
+        cache_path, checked_at="2025-01-01T00:00:00Z", expires_at="2025-03-01T00:00:00Z",
+    )
+    trace: list[str] = []
+    original_connect = sqlite3.connect
+
+    def traced_connect(*args, **kwargs):
+        connection = original_connect(*args, **kwargs)
+        connection.set_trace_callback(trace.append)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    CacheRepository.load(cache_path).close()
+    open_queries = [
+        sql for sql in trace if "from sqlite_schema" in sql.lower() or "table_xinfo" in sql.lower()
+    ]
+    trace.clear()
+    cache = AsyncCacheService(cache_path)
+    record, source = asyncio.run(cache.get_fresh_delegation_with_source(
+        "example.com", "resolver", datetime(2025, 2, 1, tzinfo=timezone.utc),
+    ))
+    assert record is not None and source == "overlay"
+    read_queries = [
+        sql for sql in trace if "from sqlite_schema" in sql.lower() or "table_xinfo" in sql.lower()
+    ]
+    assert len(open_queries) == 1, open_queries
+    assert len(read_queries) == 1, read_queries
+
+
+def test_noncanonical_create_sql_with_valid_columns_is_accepted(tmp_path: Path) -> None:
+    generated_path = tmp_path / "generated.sqlite"
+    CacheRepository.load(generated_path).close()
+    with sqlite3.connect(generated_path) as generated:
+        definitions = generated.execute(
+            "SELECT name, sql FROM sqlite_schema WHERE type = 'table'"
+        ).fetchall()
+    generated.close()
+
+    legacy_path = tmp_path / "legacy.sqlite"
+    with sqlite3.connect(legacy_path) as legacy:
+        for name, sql in definitions:
+            legacy.execute(sql.replace(f"CREATE TABLE {name}", f'CREATE TABLE "{name}"', 1))
+        stored = legacy.execute("SELECT name, sql FROM sqlite_schema WHERE type = 'table'")
+        assert dict(stored) != dict(definitions)
+    legacy.close()
+    _write_delegation_cache_row(
+        legacy_path, checked_at="2025-01-01T00:00:00Z", expires_at="2025-03-01T00:00:00Z",
+    )
+    record, source = asyncio.run(AsyncCacheService(legacy_path).get_fresh_delegation_with_source(
+        "example.com", "resolver", datetime(2025, 2, 1, tzinfo=timezone.utc),
+    ))
+    assert record is not None and source == "overlay"

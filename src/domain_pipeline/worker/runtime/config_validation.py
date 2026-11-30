@@ -47,18 +47,6 @@ def mapping_payload(value: Any, *, path: str) -> dict[str, Any]:
     return dict(value)
 
 
-def reject_unknown_keys(
-    payload: dict[str, Any],
-    *,
-    allowed_keys: frozenset[str],
-    path: str,
-) -> None:
-    """Reject unknown keys with a stable dotted config path."""
-    unknown_keys = sorted(set(payload) - allowed_keys)
-    if unknown_keys:
-        raise ValueError(f"{path}.{unknown_keys[0]} is unsupported")
-
-
 def require_exact_keys(
     payload: dict[str, Any],
     *,
@@ -72,8 +60,10 @@ def require_exact_keys(
         raise ValueError(f"{path} fields mismatch: missing={missing} unknown={unknown}")
 
 
-def validate_worker_runtime_payload(config: dict[str, Any]) -> None:
-    """Require the exact source-blind runtime payload emitted by prepare."""
+def validate_worker_runtime_payload(
+    config: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate the source-blind payload and return its cache and concurrency sections."""
     if not isinstance(config, dict):
         raise ValueError("worker runtime payload must be a mapping")
     if set(config) != WORKER_RUNTIME_PAYLOAD_KEYS:
@@ -127,55 +117,6 @@ def validate_worker_runtime_payload(config: dict[str, Any]) -> None:
         expected_keys=STAGE_CONCURRENCY_ADAPTIVE_KEYS,
         path="runtime.stage_concurrency.adaptive",
     )
-    runtime_cache_payload(config)
-    runtime_stage_concurrency_payload(config)
-
-
-def runtime_payload(config: dict[str, Any]) -> dict[str, Any]:
-    """Return canonical runtime payload after rejecting stale keys."""
-    payload = mapping_payload(config.get("runtime", {}), path="runtime")
-    reject_unknown_keys(payload, allowed_keys=RUNTIME_KEYS, path="runtime")
-    return payload
-
-
-def runtime_stage_concurrency_payload(config: dict[str, Any]) -> dict[str, Any]:
-    """Return canonical stage concurrency payload after rejecting stale keys."""
-    payload = runtime_payload(config)
-    stage_concurrency = mapping_payload(
-        payload.get("stage_concurrency", {}),
-        path="runtime.stage_concurrency",
-    )
-    reject_unknown_keys(
-        stage_concurrency,
-        allowed_keys=STAGE_CONCURRENCY_KEYS,
-        path="runtime.stage_concurrency",
-    )
-    minimums = mapping_payload(
-        stage_concurrency.get("minimums", {}),
-        path="runtime.stage_concurrency.minimums",
-    )
-    reject_unknown_keys(
-        minimums,
-        allowed_keys=STAGE_CONCURRENCY_MINIMUM_KEYS,
-        path="runtime.stage_concurrency.minimums",
-    )
-    adaptive = mapping_payload(
-        stage_concurrency.get("adaptive", {}),
-        path="runtime.stage_concurrency.adaptive",
-    )
-    reject_unknown_keys(
-        adaptive,
-        allowed_keys=STAGE_CONCURRENCY_ADAPTIVE_KEYS,
-        path="runtime.stage_concurrency.adaptive",
-    )
-    return stage_concurrency
-
-
-def runtime_cache_payload(config: dict[str, Any]) -> dict[str, Any]:
-    """Return canonical runtime cache payload after rejecting stale keys."""
-    cache_payload = mapping_payload(config.get("cache", {}), path="cache")
-    reject_unknown_keys(cache_payload, allowed_keys=CACHE_KEYS, path="cache")
-    cache_file = str(cache_payload.get("cache_file", "")).strip()
-    if not cache_file:
+    if not str(cache["cache_file"]).strip():
         raise ValueError("cache.cache_file is required")
-    return cache_payload
+    return cache, stage_concurrency

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -66,3 +69,32 @@ def test_runtime_payload_rejects_unknown_output_path() -> None:
 
     with pytest.raises(ValueError, match="output_spec fields mismatch"):
         validate_worker_runtime_payload(payload)
+
+
+def test_executor_reads_validated_runtime_sections_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from domain_pipeline.prepare.prepare_to_worker_manifest import PreparedRuntimeMetadata
+    from domain_pipeline.worker.runtime import config_validation
+    from domain_pipeline.worker.runtime.executor import PipelineExecutor
+
+    counts: Counter[str] = Counter()
+    original_mapping_payload = config_validation.mapping_payload
+
+    def observe_mapping(value: Any, *, path: str) -> dict[str, Any]:
+        counts[path] += 1
+        return original_mapping_payload(value, path=path)
+
+    monkeypatch.setattr(config_validation, "mapping_payload", observe_mapping)
+    payload = _runtime_payload()
+    payload["cache"] = {"cache_file": str(tmp_path / "cache.sqlite"), "baseline_cache_file": ""}
+    metadata = PreparedRuntimeMetadata.model_validate({
+        "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
+        "delegation_roots": {},
+    })
+    executor = PipelineExecutor(payload, prepared_metadata=metadata)
+    try:
+        assert counts["cache"] == 1
+        assert counts["runtime.stage_concurrency"] == 1
+    finally:
+        executor.close()

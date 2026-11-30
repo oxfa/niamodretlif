@@ -50,11 +50,7 @@ from domain_pipeline.worker.runtime.capacity import (
     capacity_state_for_groups,
     discover_dns_capacity_groups,
 )
-from domain_pipeline.worker.runtime.config_validation import (
-    runtime_cache_payload,
-    runtime_stage_concurrency_payload,
-    validate_worker_runtime_payload,
-)
+from domain_pipeline.worker.runtime.config_validation import validate_worker_runtime_payload
 from domain_pipeline.worker.runtime.loading import RuntimeItemLoader
 from domain_pipeline.worker.runtime.lookup_services import (
     RuntimeDNSCacheLookupService,
@@ -240,16 +236,10 @@ class RuntimeRunTasks:
         ]
 
 
-def _runtime_stage_concurrency_payload(config: dict[str, Any]) -> dict[str, Any]:
-    """Return canonical stage concurrency payload."""
-    return runtime_stage_concurrency_payload(config)
-
-
 def _runtime_stage_concurrency_counts(
-    config: dict[str, Any],
+    stage_concurrency: dict[str, Any],
 ) -> RuntimeStageConcurrencyCounts:
     """Return runtime stage concurrency counts with defaults."""
-    stage_concurrency = _runtime_stage_concurrency_payload(config)
     minimums = dict(stage_concurrency.get("minimums", {}))
     return RuntimeStageConcurrencyCounts(
         delegation=int(minimums.get("delegation", DELEGATION_STAGE_CONCURRENCY)),
@@ -261,11 +251,10 @@ def _runtime_stage_concurrency_counts(
 
 
 def _runtime_stage_concurrency_settings(
-    config: dict[str, Any],
+    stage_concurrency: dict[str, Any],
+    counts: RuntimeStageConcurrencyCounts,
 ) -> RuntimeStageConcurrencySettings:
     """Return parsed runtime concurrency settings for adaptive and static modes."""
-    counts = _runtime_stage_concurrency_counts(config)
-    stage_concurrency = _runtime_stage_concurrency_payload(config)
     adaptive = dict(stage_concurrency.get("adaptive", {}))
     adaptive_enabled = bool(adaptive.get("enabled", True))
     multiplier = max(int(adaptive.get("max_concurrency_multiplier", 4)), 1)
@@ -323,13 +312,12 @@ class PipelineExecutor:
         *,
         prepared_metadata: PreparedRuntimeMetadata,
     ) -> None:
-        validate_worker_runtime_payload(config)
+        cache_payload, stage_payload = validate_worker_runtime_payload(config)
         self._input_context = RuntimeInputContext(
             config=config,
             prepared_metadata=prepared_metadata,
         )
         self._loader = RuntimeItemLoader(prepared_metadata=prepared_metadata)
-        cache_payload = runtime_cache_payload(config)
         cache_file = str(cache_payload.get("cache_file", "")).strip()
         cache_path = Path(cache_file)
         baseline_cache_file = str(cache_payload.get("baseline_cache_file", "")).strip()
@@ -351,8 +339,10 @@ class PipelineExecutor:
             dns_coordinator_state=DNSQueryCoordinatorState(),
             busy_state=BusyStateRecorder(),
         )
-        stage_concurrency = _runtime_stage_concurrency_counts(config)
-        concurrency_settings = _runtime_stage_concurrency_settings(config)
+        stage_concurrency = _runtime_stage_concurrency_counts(stage_payload)
+        concurrency_settings = _runtime_stage_concurrency_settings(
+            stage_payload, stage_concurrency
+        )
         self._stage_settings = RuntimeStageSettings(
             concurrency=stage_concurrency,
             adaptive=concurrency_settings,

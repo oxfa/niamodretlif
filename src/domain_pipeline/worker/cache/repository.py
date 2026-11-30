@@ -94,11 +94,11 @@ HOST_RESOLUTION_COLUMNS = _column_names(HOST_RESOLUTION_TABLE)
 IP_LOCATION_COLUMNS = _column_names(IP_LOCATION_TABLE)
 
 
-def _user_schema_objects(connection: sqlite3.Connection) -> set[tuple[str, str]]:
+def _cache_schema(connection: sqlite3.Connection) -> dict[tuple[str, str], str | None]:
     return {
-        (str(row[0]), str(row[1]))
+        (str(row[0]), str(row[1])): row[2]
         for row in connection.execute(
-            "SELECT type, name FROM sqlite_schema "
+            "SELECT type, name, sql FROM sqlite_schema "
             "WHERE name NOT GLOB 'sqlite_*' "
             "AND type IN ('table', 'index', 'view', 'trigger')"
         )
@@ -107,13 +107,20 @@ def _user_schema_objects(connection: sqlite3.Connection) -> set[tuple[str, str]]
 
 def validate_cache_schema(connection: sqlite3.Connection) -> None:
     """Require exactly the current cache tables and column definitions."""
-    expected_objects = {
-        ("table", table_name) for table_name in CACHE_TABLE_COLUMN_SPECS
-    }
-    actual_objects = _user_schema_objects(connection)
-    if actual_objects != expected_objects:
-        missing = sorted(expected_objects - actual_objects)
-        unexpected = sorted(actual_objects - expected_objects)
+    _validate_cache_schema(connection, _cache_schema(connection))
+
+
+def _validate_cache_schema(
+    connection: sqlite3.Connection, schema: dict[tuple[str, str], str | None]
+) -> None:
+    # SQLite stores the normalized CREATE statements. An exact match with
+    # our own table definitions already establishes the column layout.
+    if schema == _CURRENT_CACHE_SCHEMA:
+        return
+
+    if schema.keys() != _CURRENT_CACHE_SCHEMA.keys():
+        missing = sorted(_CURRENT_CACHE_SCHEMA.keys() - schema.keys())
+        unexpected = sorted(schema.keys() - _CURRENT_CACHE_SCHEMA.keys())
         raise sqlite3.DatabaseError(
             f"cache database schema does not match current schema: "
             f"missing={missing!r}, unexpected={unexpected!r}"
@@ -141,7 +148,8 @@ def validate_cache_schema(connection: sqlite3.Connection) -> None:
             )
 
 
-def _create_current_schema(connection: sqlite3.Connection) -> None:
+def _cache_table_definitions() -> dict[tuple[str, str], str]:
+    statements = {}
     for table_name, column_specs in CACHE_TABLE_COLUMN_SPECS.items():
         definitions = [
             f"{name} {declared_type} NOT NULL"
@@ -156,9 +164,13 @@ def _create_current_schema(connection: sqlite3.Connection) -> None:
             )
         ]
         definitions.append(f"PRIMARY KEY ({', '.join(primary_key_columns)})")
-        connection.execute(
+        statements["table", table_name] = (
             f"CREATE TABLE {table_name} ({', '.join(definitions)})"
         )
+    return statements
+
+
+_CURRENT_CACHE_SCHEMA = _cache_table_definitions()
 
 
 def utc_now() -> datetime:
@@ -308,11 +320,13 @@ class IpLocationHistoryRecord:
 class CacheRepository:
     """Persistent SQLite-backed cache for DNS and IP-location results."""
 
-    def __init__(self, path: Path, connection: sqlite3.Connection) -> None:
+    def __init__(
+        self, path: Path, connection: sqlite3.Connection, *, allow_create: bool = True
+    ) -> None:
         self.path = path
         self._connection = connection
         self._connection.row_factory = sqlite3.Row
-        self._initialize_schema()
+        self._initialize_schema(allow_create=allow_create)
 
     @classmethod
     def load(cls, path: Path) -> "CacheRepository":
@@ -321,18 +335,18 @@ class CacheRepository:
         path_existed_before_open = path.exists()
         connection = sqlite3.connect(path, check_same_thread=False)
         try:
-            if path_existed_before_open and not _user_schema_objects(connection):
-                validate_cache_schema(connection)
-            return cls(path, connection)
+            return cls(path, connection, allow_create=not path_existed_before_open)
         except Exception:
             connection.close()
             raise
 
-    def _initialize_schema(self) -> None:
-        if _user_schema_objects(self._connection):
-            validate_cache_schema(self._connection)
+    def _initialize_schema(self, *, allow_create: bool) -> None:
+        schema = _cache_schema(self._connection)
+        if not schema and allow_create:
+            for statement in _CURRENT_CACHE_SCHEMA.values():
+                self._connection.execute(statement)
         else:
-            _create_current_schema(self._connection)
+            _validate_cache_schema(self._connection, schema)
         self._connection.execute("PRAGMA journal_mode=WAL")
         self._connection.execute("PRAGMA synchronous=NORMAL")
         self._connection.commit()
