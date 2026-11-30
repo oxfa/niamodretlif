@@ -12,7 +12,7 @@ from tests.support.handoff_test_support import (
     write_prepared_batch,
 )
 
-from workflow_pipeline.handoff_io import read_yaml, write_yaml
+from workflow_pipeline.handoff_io import read_strict_json, write_json
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
@@ -169,20 +169,27 @@ def test_restore_rejects_prepare_worker_config_identity_mismatch(
     assert not restored_root.exists()
 
 
-def test_prepare_aggregate_loader_rejects_unknown_fields(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("unexpected", True, "invalid prepare aggregate manifest"),
+        ("preparation_terminal_rows", {}, "preparation terminal rows must be a JSON array"),
+        ("preparation_terminal_rows", [{"host": "example.org"}], "preparation_terminal_rows"),
+    ],
+)
+def test_prepare_aggregate_loader_rejects_invalid_manifest(
+    tmp_path: Path, field: str, value: object, error: str,
 ) -> None:
-    """Reject unknown fields in the prepare-to-aggregate manifest."""
+    """Reject unknown fields and invalid terminal-row data."""
     prepare_and_restore(tmp_path)
     aggregate_root = tmp_path / "aggregate"
-    path = PathLayout(aggregate_root).workflow_state.prepare_aggregate_config_path(
-        batch_id=BATCH
-    )
-    payload = read_yaml(path)
-    payload["unexpected"] = True
-    write_yaml(path, payload)
+    batch = PathLayout(aggregate_root).workflow_state.batch_root(batch_id=BATCH)
+    path = batch / "aggregate-input-manifest.json"
+    payload = read_strict_json(path)
+    payload[field] = value
+    write_json(path, payload)
 
-    with pytest.raises(ValueError, match="invalid prepare aggregate configuration"):
+    with pytest.raises(ValueError, match=error):
         load_prepare_aggregate_manifest_for_batch(
             batch_id=BATCH, state_root=aggregate_root
         )

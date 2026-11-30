@@ -165,9 +165,9 @@ class PrepareHandoffPaths(WorkflowStateBasePaths):
             / "worker-input-manifest.json"
         )
 
-    def prepare_aggregate_config_path(self, *, batch_id: str) -> Path:
-        """Return the prepare aggregate config path."""
-        return self.batch_root(batch_id=batch_id) / "output-config.yaml"
+    def prepare_aggregate_manifest_path(self, *, batch_id: str) -> Path:
+        """Return the combined aggregate input manifest path."""
+        return self.batch_root(batch_id=batch_id) / "aggregate-input-manifest.json"
 
     def batch_worker_ids_path(self, *, batch_id: str) -> Path:
         """Return the batch worker ids path."""
@@ -176,10 +176,6 @@ class PrepareHandoffPaths(WorkflowStateBasePaths):
     def batch_manual_domains_path(self, *, batch_id: str) -> Path:
         """Return the batch manual domains path."""
         return self.batch_root(batch_id=batch_id) / "manual-domains.csv"
-
-    def batch_preparation_terminal_path(self, *, batch_id: str) -> Path:
-        """Return the batch preparation terminal path."""
-        return self.batch_root(batch_id=batch_id) / "preparation-terminal.yaml"
 
     def worker_result_batch_root(self, *, batch_id: str) -> Path:
         """Return the worker result batch root."""
@@ -341,10 +337,9 @@ class PrepareToAggregatorPathLayout:
         state = WorkflowStatePathLayout(self.workspace_root)
         output = OutputPathLayout(self.workspace_root)
         runtime = (
-            state.prepare_aggregate_config_path(batch_id=batch_id),
+            state.prepare_aggregate_manifest_path(batch_id=batch_id),
             state.batch_worker_ids_path(batch_id=batch_id),
             state.batch_manual_domains_path(batch_id=batch_id),
-            state.batch_preparation_terminal_path(batch_id=batch_id),
             state.batch_source_items_path(batch_id=batch_id),
             state.batch_source_item_index_path(batch_id=batch_id),
             state.batch_source_item_diagnostics_path(batch_id=batch_id),

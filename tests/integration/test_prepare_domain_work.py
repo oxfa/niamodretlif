@@ -13,12 +13,16 @@ from tests.support.handoff_test_support import downstream_source, file_source_pa
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.aggregate.readiness import validate_aggregate_readiness
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner
+from workflow_pipeline.handoff_io import read_strict_json
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, restore_handoff, stage_handoff
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
-from workflow_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
+    ManuallyAddedDomain,
+    load_prepare_aggregate_manifest_for_batch,
+)
 from workflow_pipeline.prepare.source_items import SourceItemHandoff
 from workflow_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
 
@@ -186,6 +190,28 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
     assert [row["host"] for row in prepared.preparation_terminal_rows] == [
         "manual.example.net"
     ]
+    state_root = tmp_path / "prepare"
+    written = PreparedBatchWriter().write(batch, state_root=state_root)
+    manifest_path = ".workflow_state/batches/batch/aggregate-input-manifest.json"
+    assert manifest_path in written
+    payload = read_strict_json(state_root / manifest_path)
+    assert payload == {
+        "batch_id": "batch",
+        "config_name": "fixture",
+        "excluded_source_hosts": [],
+        "output": config["output"],
+        "preparation_terminal_rows": prepared.preparation_terminal_rows,
+    }
+    archive, restored = tmp_path / "archive", tmp_path / "aggregate"
+    request = HandoffRequest(
+        "prepare-aggregate", "batch", require_runtime=True, config_name="fixture",
+    )
+    stage_handoff(state_root=state_root, destination=archive, request=request)
+    restore_handoff(state_root=restored, source=archive, request=request)
+    persisted = load_prepare_aggregate_manifest_for_batch(
+        batch_id="batch", state_root=restored,
+    )
+    assert persisted == batch.prepare_aggregate_manifest
 
 
 def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> None:

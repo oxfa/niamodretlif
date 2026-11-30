@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from workflow_pipeline.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.handoff_io import read_csv, read_yaml, write_csv, write_yaml
+from workflow_pipeline.handoff_io import read_csv, read_strict_json, write_compact_json, write_csv
 from workflow_pipeline.paths.layout import PathLayout
 from workflow_pipeline.pipeline_run.config_schema import validate_unique_output_paths
 from workflow_pipeline.worker.output.rows import IPLocationOutputFields
@@ -189,23 +189,23 @@ class PrepareAggregateManifest(PrepareAggregateModel):
 def write_prepare_aggregate_handoff(
     manifest: PrepareAggregateManifest, *, state_root: Path
 ) -> list[Path]:
-    """Write aggregate configuration and its separate input tables."""
+    """Write the aggregate input manifest and its CSV tables."""
     paths = PathLayout(state_root).workflow_state
     batch_id = manifest.batch_id
-    config = paths.prepare_aggregate_config_path(batch_id=batch_id)
+    manifest_path = paths.prepare_aggregate_manifest_path(batch_id=batch_id)
     workers = paths.batch_worker_ids_path(batch_id=batch_id)
     manual = paths.batch_manual_domains_path(batch_id=batch_id)
-    terminal = paths.batch_preparation_terminal_path(batch_id=batch_id)
-    output = manifest.aggregate_output_spec.model_dump(mode="json")
-    for key in ("audit", "log", "cache"):
-        output.pop(key)
-    write_yaml(
-        config,
+    output = manifest.aggregate_output_spec.model_dump(
+        mode="json", exclude={"audit", "log", "cache"},
+    )
+    write_compact_json(
+        manifest_path,
         {
             "batch_id": batch_id,
             "config_name": manifest.config_name,
             "excluded_source_hosts": manifest.excluded_source_hosts,
             "output": output,
+            "preparation_terminal_rows": manifest.preparation_terminal_rows,
         },
     )
     write_csv(
@@ -225,26 +225,26 @@ def write_prepare_aggregate_handoff(
             for item in manifest.manually_added_domains
         ],
     )
-    write_yaml(terminal, manifest.preparation_terminal_rows)
-    return [config, workers, manual, terminal]
+    return [manifest_path, workers, manual]
 
 
 def load_prepare_aggregate_manifest_for_batch(
     *, batch_id: str, state_root: Path
 ) -> PrepareAggregateManifest:
-    """Load and validate the separate prepare-to-aggregate handoff files."""
+    """Load and validate the aggregate input manifest and its CSV tables."""
     paths = PathLayout(state_root).workflow_state
-    config_path = paths.prepare_aggregate_config_path(batch_id=batch_id)
-    payload = read_yaml(config_path)
+    manifest_path = paths.prepare_aggregate_manifest_path(batch_id=batch_id)
+    payload = read_strict_json(manifest_path)
     if not isinstance(payload, dict) or set(payload) != {
         "batch_id",
         "config_name",
         "excluded_source_hosts",
         "output",
+        "preparation_terminal_rows",
     }:
-        raise ValueError(f"invalid prepare aggregate configuration {config_path}")
+        raise ValueError(f"invalid prepare aggregate manifest {manifest_path}")
     if payload["batch_id"] != batch_id:
-        raise ValueError("prepare aggregate configuration batch_id mismatch")
+        raise ValueError("prepare aggregate manifest batch_id mismatch")
     config_name = payload["config_name"]
     if not isinstance(config_name, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
         config_name
@@ -274,9 +274,9 @@ def load_prepare_aggregate_manifest_for_batch(
     if any(not worker for worker in workers) or len(workers) != len(set(workers)):
         raise ValueError("invalid or duplicate aggregate worker id")
     manual = _load_manual_domains(paths.batch_manual_domains_path(batch_id=batch_id))
-    terminal = read_yaml(paths.batch_preparation_terminal_path(batch_id=batch_id))
+    terminal = payload["preparation_terminal_rows"]
     if not isinstance(terminal, list):
-        raise ValueError("preparation terminal rows must be a YAML sequence")
+        raise ValueError("preparation terminal rows must be a JSON array")
     try:
         return PrepareAggregateManifest.model_validate(
             {
@@ -291,7 +291,7 @@ def load_prepare_aggregate_manifest_for_batch(
         )
     except ValidationError as exc:
         raise ValueError(
-            f"invalid prepare aggregate handoff {config_path}: {exc}"
+            f"invalid prepare aggregate handoff {manifest_path}: {exc}"
         ) from exc
 
 

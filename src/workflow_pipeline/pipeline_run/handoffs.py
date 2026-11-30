@@ -159,7 +159,7 @@ def _validate_identity(
 def _validate_prepare_aggregate_identity(
     path: Path, *, batch_id: str, config_name: str | None
 ) -> None:
-    payload = read_yaml(path)
+    payload = read_strict_json(path)
     _validate_identity(path, payload, batch_id=batch_id, config_name=config_name)
     namespace = payload.get("config_name")
     if not isinstance(namespace, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
@@ -257,7 +257,7 @@ def _validate_restored_identity(
     elif handoff == "prepare-aggregate":
         if request.config_name is None:
             raise ValueError("aggregate config name is required")
-        identity_path = state.prepare_aggregate_config_path(batch_id=batch_id)
+        identity_path = state.prepare_aggregate_manifest_path(batch_id=batch_id)
         archived_identity = source / identity_path.relative_to(state_root)
         _validate_prepare_aggregate_identity(
             archived_identity,
@@ -358,11 +358,11 @@ def _verified_prepare_members(
     members: tuple[HandoffMember, ...],
 ) -> tuple[HandoffMember, ...]:
     if request.require_runtime:
-        config = layout.workflow_state.prepare_aggregate_config_path(
+        manifest_path = layout.workflow_state.prepare_aggregate_manifest_path(
             batch_id=request.batch_id
         )
         _validate_prepare_aggregate_identity(
-            config,
+            manifest_path,
             batch_id=request.batch_id,
             config_name=request.config_name,
         )

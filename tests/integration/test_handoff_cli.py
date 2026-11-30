@@ -9,7 +9,7 @@ import yaml
 
 from tests.support.handoff_test_support import empty_source_item_index
 
-from workflow_pipeline.handoff_io import write_csv, write_json, write_yaml
+from workflow_pipeline.handoff_io import write_csv, write_json
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import stage_worker_inputs
 
@@ -17,12 +17,13 @@ from workflow_pipeline.pipeline_run.handoffs import stage_worker_inputs
 def _write_prepare_aggregate_fixture(archive: Path, batch_id: str) -> None:
     """Write a minimal valid prepare-to-aggregate archive."""
     state = PathLayout(archive).workflow_state
-    write_yaml(
-        state.prepare_aggregate_config_path(batch_id=batch_id),
+    write_json(
+        state.batch_root(batch_id=batch_id) / "aggregate-input-manifest.json",
         {
             "batch_id": batch_id,
             "config_name": "block",
             "excluded_source_hosts": [],
+            "preparation_terminal_rows": [],
             "output": {
                 "filtered": [
                     {"path": "output/filtered/block.txt", "format": "plain"}
@@ -38,7 +39,6 @@ def _write_prepare_aggregate_fixture(archive: Path, batch_id: str) -> None:
         ("host", "registrable_domain_present", "registrable_domain"),
         [],
     )
-    write_yaml(state.batch_preparation_terminal_path(batch_id=batch_id), [])
     source_items = state.batch_source_items_path(batch_id=batch_id)
     source_items.parent.mkdir(parents=True, exist_ok=True)
     source_items.write_text("", encoding="utf-8")
@@ -90,9 +90,8 @@ def test_aggregate_restore_cli_checks_configuration_identity(
     result = subprocess.run(
         invocation, cwd=project_root, capture_output=True, text=True, check=False
     )
-    restored = PathLayout(state_root).workflow_state.prepare_aggregate_config_path(
-        batch_id=batch_id
-    )
+    state = PathLayout(state_root).workflow_state
+    restored = state.batch_root(batch_id=batch_id) / "aggregate-input-manifest.json"
     assert (result.returncode == 0) is succeeds, result.stderr
     assert restored.is_file() is succeeds
     if not succeeds:

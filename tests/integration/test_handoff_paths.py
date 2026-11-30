@@ -31,12 +31,21 @@ def _write(root: Path, relative: str, data: bytes) -> None:
 def _prepare_files(root: Path) -> dict[str, bytes]:
     base = f".workflow_state/batches/{BATCH}"
     files = {
-        f"{base}/output-config.yaml": (
-            f"batch_id: {BATCH}\nconfig_name: block\nexcluded_source_hosts: []\n"
+        f"{base}/aggregate-input-manifest.json": json.dumps(
+            {
+                "batch_id": BATCH,
+                "config_name": "block",
+                "excluded_source_hosts": [],
+                "output": {
+                    "filtered": [{"path": "output/filtered/block.txt", "format": "plain"}],
+                    "review": "output/review/block.csv",
+                    "unactionable": "output/unactionable/block.txt",
+                },
+                "preparation_terminal_rows": [],
+            }
         ).encode(),
         f"{base}/worker-ids.csv": b"worker_id\nworker-01\nworker-02\n",
         f"{base}/manual-domains.csv": b"host,registrable_domain_present,registrable_domain\n",
-        f"{base}/preparation-terminal.yaml": b"---\n[]\n",
         f"{base}/source-items.jsonl": b"",
         f"{base}/source-item-index.json": json.dumps(empty_source_item_index(BATCH)).encode(),
         f"{base}/source-item-diagnostics.jsonl": b"",
@@ -86,10 +95,9 @@ def test_prepare_handoffs_preserve_canonical_members() -> None:
         (root / worker_path, Path(worker_path), True),
     ]
     runtime = [
-        f"{base}/output-config.yaml",
+        f"{base}/aggregate-input-manifest.json",
         f"{base}/worker-ids.csv",
         f"{base}/manual-domains.csv",
-        f"{base}/preparation-terminal.yaml",
         f"{base}/source-items.jsonl",
         f"{base}/source-item-index.json",
         f"{base}/source-item-diagnostics.jsonl",
@@ -105,7 +113,7 @@ def test_prepare_handoffs_preserve_canonical_members() -> None:
     ]
     aggregate = layout.prepare_to_aggregator.members(batch_id=BATCH)
     assert [(m.source, m.archive_path, m.required) for m in aggregate] == [
-        (root / name, Path(name), index != 10) for index, name in enumerate(runtime)
+        (root / name, Path(name), True) for name in runtime
     ] + [(root / source, Path(dest), False) for source, dest in diagnostics]
 
 
@@ -256,6 +264,62 @@ def test_prepare_staging_copies_expected_files_without_worker_inputs(
         request=HandoffRequest("prepare-aggregate", BATCH, config_name="block"),
     )
     assert _files(restored) == expected
+
+
+@pytest.mark.parametrize("with_json", [False, True], ids=["only-yaml", "extra-yaml"])
+def test_restore_rejects_retired_prepare_aggregate_yaml(tmp_path: Path, with_json: bool) -> None:
+    """Require the combined manifest and reject undeclared YAML members."""
+    source, restored = tmp_path / "source", tmp_path / "restored"
+    _prepare_files(source)
+    batch = PathLayout(source).workflow_state.batch_root(batch_id=BATCH)
+    manifest = batch / "aggregate-input-manifest.json"
+    payload = json.loads(manifest.read_bytes())
+    terminal_rows = payload.pop("preparation_terminal_rows")
+    (batch / "output-config.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
+    (batch / "preparation-terminal.yaml").write_text(
+        yaml.safe_dump(terminal_rows), encoding="utf-8",
+    )
+    if with_json:
+        error, message = ValueError, r"unexpected handoff file: .*(?:output-config|preparation-terminal)\.yaml"
+    else:
+        manifest.unlink()
+        error, message = FileNotFoundError, r"required handoff member missing: .*aggregate-input-manifest\.json"
+
+    with pytest.raises(error, match=message):
+        restore_handoff(
+            state_root=restored,
+            source=source,
+            request=HandoffRequest("prepare-aggregate", BATCH, config_name="block"),
+        )
+    assert not restored.exists()
+
+
+@pytest.mark.parametrize("phase", ["stage", "restore"])
+@pytest.mark.parametrize("invalid_json", ["yaml", "duplicate-key", "nonfinite-number"])
+def test_prepare_aggregate_rejects_invalid_manifest_before_copy(
+    tmp_path: Path, phase: str, invalid_json: str,
+) -> None:
+    """Decode the complete manifest strictly at both archive boundaries."""
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    _prepare_files(source)
+    batch = PathLayout(source).workflow_state.batch_root(batch_id=BATCH)
+    manifest = batch / "aggregate-input-manifest.json"
+    valid = manifest.read_text(encoding="utf-8")
+    malformed = {
+        "yaml": yaml.safe_dump(json.loads(valid)),
+        "duplicate-key": valid.replace('"output": {', '"output": {}, "output": {'),
+        "nonfinite-number": valid.replace('"preparation_terminal_rows": []',
+                                          '"preparation_terminal_rows": [1e999]'),
+    }
+    manifest.write_text(malformed[invalid_json], encoding="utf-8")
+    request = HandoffRequest("prepare-aggregate", BATCH, require_runtime=True, config_name="block")
+
+    with pytest.raises(ValueError, match=r"unable to read JSON handoff .*aggregate-input-manifest\.json"):
+        if phase == "stage":
+            stage_handoff(state_root=source, destination=destination, request=request)
+        else:
+            restore_handoff(state_root=destination, source=source, request=request)
+    assert not destination.exists()
 
 
 def test_failed_worker_stages_only_available_members(tmp_path: Path) -> None:
@@ -513,8 +577,10 @@ def test_prepare_stage_rejects_mismatched_config_batch_id(tmp_path: Path) -> Non
     """Prepare stage rejects mismatched config batch ID."""
     source, destination = tmp_path / "source", tmp_path / "staged"
     _prepare_files(source)
-    config = PathLayout(source).workflow_state.prepare_aggregate_config_path(batch_id=BATCH)
-    config.write_text("batch_id: other-batch\nconfig_name: block\n", encoding="utf-8")
+    config = PathLayout(source).workflow_state.batch_root(batch_id=BATCH) / "aggregate-input-manifest.json"
+    payload = json.loads(config.read_bytes())
+    payload["batch_id"] = "other-batch"
+    config.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="identity mismatch"):
         stage_handoff(
             state_root=source,
@@ -524,17 +590,20 @@ def test_prepare_stage_rejects_mismatched_config_batch_id(tmp_path: Path) -> Non
     assert not destination.exists()
 
 
-@pytest.mark.parametrize("config_line", ["", "config_name: ../block\n"])
+@pytest.mark.parametrize("config_name", [None, "../block"])
 def test_prepare_stage_requires_valid_config_identity(
-    tmp_path: Path, config_line: str
+    tmp_path: Path, config_name: str | None,
 ) -> None:
     """Prepare stage requires valid config identity."""
     source, destination = tmp_path / "source", tmp_path / "staged"
     _prepare_files(source)
-    config = PathLayout(source).workflow_state.prepare_aggregate_config_path(
-        batch_id=BATCH
-    )
-    config.write_text(f"batch_id: {BATCH}\n{config_line}", encoding="utf-8")
+    config = PathLayout(source).workflow_state.batch_root(batch_id=BATCH) / "aggregate-input-manifest.json"
+    payload = json.loads(config.read_bytes())
+    if config_name is None:
+        payload.pop("config_name")
+    else:
+        payload["config_name"] = config_name
+    config.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="config name"):
         stage_handoff(
             state_root=source,

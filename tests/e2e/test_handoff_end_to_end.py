@@ -25,7 +25,7 @@ from tests.support.handoff_test_support import (
 from tests.support.worker_result_support import actionable_root_row
 
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.handoff_io import read_yaml, write_yaml
+from workflow_pipeline.handoff_io import read_strict_json, read_yaml, write_json, write_yaml
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run import artifact_correlation
 from workflow_pipeline.pipeline_run.artifact_correlation import GitHubActionsAPI
@@ -802,10 +802,10 @@ def test_aggregate_rejects_overlapping_publish_destinations(prepared_pipeline: P
     _correlate_and_restore(prepared_pipeline)
     aggregate_root = prepared_pipeline / "aggregate"
     layout = PathLayout(aggregate_root)
-    config_path = layout.workflow_state.prepare_aggregate_config_path(batch_id=BATCH)
-    payload = read_yaml(config_path)
+    config_path = layout.workflow_state.batch_root(batch_id=BATCH) / "aggregate-input-manifest.json"
+    payload = read_strict_json(config_path)
     payload["output"]["review"] = payload["output"]["filtered"][0]["path"]
-    write_yaml(config_path, payload)
+    write_json(config_path, payload)
 
     with pytest.raises(ValueError, match="output paths must be unique"):
         AggregateBatchRunner().run(batch_id=BATCH, state_root=aggregate_root)
