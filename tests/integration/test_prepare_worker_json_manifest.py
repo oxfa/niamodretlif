@@ -15,8 +15,8 @@ from workflow_pipeline.prepare.assignment import (
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
 )
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
-from workflow_pipeline.prepare.delegation import (
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.worker.profiles import (
     effective_delegation_profile,
     effective_host_resolution_profile,
     effective_ip_location_profile,
@@ -47,7 +47,7 @@ PROFILE_MODELS = {
 def fixture_profile_values(project_root: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Provide distinct effective profile values for projection tests."""
     config = PipelineConfigLoader().load(project_root / "config/direct.yaml")
-    source = config["domain_processing"]["sources"][0]
+    source = config["sources"][0]
     return config, {
         "delegation": effective_delegation_profile(source),
         "host_resolution": effective_host_resolution_profile(source),
@@ -88,7 +88,13 @@ def test_projection_and_json_round_trip(
     planner = WorkerAssignmentPlanner()
 
     def build(mapping):
-        request = WorkerManifestBuildRequest(config, batch, list(roots), mapping)
+        request = WorkerManifestBuildRequest(
+            config_name=config["config_name"],
+            runtime=config["worker_runtime"],
+            batch_id=batch,
+            worker_ids=list(roots),
+            worker_root_plans=mapping,
+        )
         return planner.build_worker_manifests(request)
 
     workers = build(roots)
@@ -246,7 +252,11 @@ def test_loader_rejects_missing_effective_settings(
     batch_id = "batch-123-attempt-1"
     worker_id = "worker-01"
     request = WorkerManifestBuildRequest(
-        config, batch_id, [worker_id], {worker_id: {root: plan}}
+        config_name=config["config_name"],
+        runtime=config["worker_runtime"],
+        batch_id=batch_id,
+        worker_ids=[worker_id],
+        worker_root_plans={worker_id: {root: plan}},
     )
     prepared = WorkerAssignmentPlanner().build_worker_manifests(request)[0].manifest
     path, _ = write_prepare_worker_handoff(prepared, state_root=tmp_path)

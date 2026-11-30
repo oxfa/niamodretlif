@@ -1,47 +1,22 @@
-"""Configuration loading and normalization for the DNS actionability pipeline."""
+"""Per-source processing and runtime settings owned by Worker."""
 
 from __future__ import annotations
 
 import ipaddress
 import math
-import re
-from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    field_validator,
-    model_validator,
-)
+from pydantic import Field, field_validator, model_validator
 
-from workflow_pipeline.prepare.stage_concurrency import (
-    RuntimeStageConcurrencyAdaptiveConfig,
-)
+from workflow_pipeline.pipeline_run.config_schema import StrictModel
 from workflow_pipeline.worker.dns_query.policy import DNSConfigPolicy
+from workflow_pipeline.worker.ip_location.policy import IPLocationConfigPolicy
 from workflow_pipeline.worker.runtime.constants import (
     DELEGATION_STAGE_CONCURRENCY,
     DNS_HOST_RESOLUTION_STAGE_CONCURRENCY,
     IP_LOCATION_STAGE_CONCURRENCY,
 )
-
-
-def _is_safe_relative_path(value: str, *, validate_characters: bool) -> bool:
-    """Return whether a config path stays relative and inside the repository."""
-    path_value = value.strip()
-    if not path_value or path_value == "." or path_value.endswith("/") or "\\" in path_value:
-        return False
-    if validate_characters and not re.fullmatch(r"[A-Za-z0-9._/-]+", path_value):
-        return False
-    path = Path(path_value)
-    return not path.is_absolute() and ".." not in path.parts
-
-
-class StrictModel(BaseModel):
-    """Base model that rejects unknown fields."""
-
-    model_config = ConfigDict(extra="forbid")
+from workflow_pipeline.worker.runtime.stage_concurrency import RuntimeStageConcurrencyAdaptiveConfig
 
 
 class IpLocationMatchList(StrictModel):
@@ -102,12 +77,6 @@ class IPLocationConfig(StrictModel):
         if value < 0:
             raise ValueError("ip_location.cache_ttl_days must be >= 0")
         return value
-
-
-class FetchConfig(StrictModel):
-    """Fetch timeout settings."""
-
-    request_timeout: float = 30.0
 
 
 class DNSProviderRateLimitConfig(StrictModel):
@@ -402,124 +371,6 @@ class DNSQueryConfig(StrictModel):
         return DNSConfigPolicy().validate_retry_backoff_base_seconds(value)
 
 
-class FilteredOutputConfig(StrictModel):
-    """One filtered output path and its line format."""
-
-    path: str
-    format: Literal["plain", "hosts", "adblock"] = "plain"
-
-    @field_validator("path", mode="after")
-    @classmethod
-    def _validate_path(cls, value: str) -> str:
-        path = value.strip()
-        if not _is_safe_relative_path(path, validate_characters=True):
-            raise ValueError(
-                "output.filtered[].path must be a safe relative path using "
-                "letters, digits, dots, underscores, hyphens, and slashes"
-            )
-        return Path(path).as_posix()
-
-
-def validate_unique_output_paths(paths: list[str]) -> None:
-    """Require a separate destination for each published output."""
-    if len(set(paths)) != len(paths):
-        raise ValueError("output paths must be unique")
-
-
-class OutputConfig(StrictModel):
-    """Config-wide publish output settings."""
-
-    filtered: list[FilteredOutputConfig] = Field(min_length=1)
-    review: str
-    unactionable: str
-
-    @field_validator("review", "unactionable", mode="after")
-    @classmethod
-    def _validate_output_path(cls, value: str, info: Any) -> str:
-        path = value.strip()
-        if not _is_safe_relative_path(path, validate_characters=True):
-            raise ValueError(
-                f"output.{info.field_name} must be a safe relative path using "
-                "letters, digits, dots, underscores, hyphens, and slashes"
-            )
-        return Path(path).as_posix()
-
-    @model_validator(mode="after")
-    def _validate_output_paths(self) -> "OutputConfig":
-        validate_unique_output_paths(
-            [*(item.path for item in self.filtered), self.review, self.unactionable]
-        )
-        return self
-
-
-class ManualInputsConfig(StrictModel):
-    """Config-scoped directories for each operator-managed input category."""
-
-    manually_selected_for_filtered: str = "manual_inputs/manually_selected_for_filtered"
-    manually_excluded_from_sources: str = "manual_inputs/manually_excluded_from_sources"
-    manually_added: str = "manual_inputs/manually_added"
-
-    @field_validator(
-        "manually_selected_for_filtered",
-        "manually_excluded_from_sources",
-        "manually_added",
-        mode="after",
-    )
-    @classmethod
-    def _validate_directory(cls, value: str, info: Any) -> str:
-        directory = value.strip()
-        if not _is_safe_relative_path(directory, validate_characters=False):
-            raise ValueError(
-                f"manual_inputs.{info.field_name} must be a relative directory "
-                "inside the repository"
-            )
-        return Path(directory).as_posix()
-
-    @model_validator(mode="after")
-    def _validate_distinct_directories(self) -> "ManualInputsConfig":
-        directories = (
-            self.manually_selected_for_filtered,
-            self.manually_excluded_from_sources,
-            self.manually_added,
-        )
-        if len(set(directories)) != len(directories):
-            raise ValueError("manual_inputs category directories must be unique")
-        return self
-
-
-class InputConfig(StrictModel):
-    """Input source settings."""
-
-    type: Literal["file", "url"]
-    location: str
-    format: str = "auto"
-    label: str = ""
-
-    @field_validator("location", mode="after")
-    @classmethod
-    def _validate_location(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("input.location must be a non-empty string")
-        return stripped
-
-    @field_validator("format", mode="after")
-    @classmethod
-    def _normalize_format(cls, value: str) -> str:
-        normalized = value.strip().lower()
-        allowed_values = {"auto", "plain", "hosts", "adblock", "dnsmasq"}
-        if normalized not in allowed_values:
-            raise ValueError(
-                "input.format must be one of auto, plain, hosts, adblock, dnsmasq"
-            )
-        return normalized
-
-    @field_validator("label", mode="after")
-    @classmethod
-    def _normalize_label(cls, value: str) -> str:
-        return value.strip()
-
-
 class RuntimeStageConcurrencyMinimumsConfig(StrictModel):
     """Minimum worker-local async stage concurrency counts."""
 
@@ -554,81 +405,31 @@ class WorkerRuntimeConfig(StrictModel):
     )
 
 
-class FallbackSettings(StrictModel):
-    """Processing settings inherited by each source."""
+class WorkerSourceSettings(StrictModel):
+    """Worker processing settings that can vary per source."""
 
-    fetch: FetchConfig = Field(default_factory=FetchConfig)
     dns_query: DNSQueryConfig = Field(default_factory=DNSQueryConfig)
     delegation: DelegationConfig = Field(default_factory=DelegationConfig)
     host_resolution: HostResolutionConfig = Field(default_factory=HostResolutionConfig)
     ip_location: IPLocationConfig = Field(default_factory=IPLocationConfig)
 
-
-class SourceOverrideConfig(StrictModel):
-    """User-specified source entry before default merging."""
-
-    id: str
-    enabled: bool = True
-    input: InputConfig
-    settings: FallbackSettings = Field(default_factory=FallbackSettings)
-
-    @field_validator("id", mode="after")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("source id must be a non-empty string")
-        return stripped
+    def effective_payload(self, *, source_id: str) -> dict[str, Any]:
+        """Apply Worker defaults that depend on the merged source settings."""
+        settings = self.model_dump()
+        ip_location = settings["ip_location"]
+        host_resolution = settings["host_resolution"]
+        if host_resolution["enabled"] is None:
+            host_resolution["enabled"] = ip_location["enabled"]
+        policy = IPLocationConfigPolicy()
+        policy.inject_effective_fields(ip_location)
+        policy.validate_ip_locationjs_region_rules(
+            ip_location, source_label=f"sources[{source_id!r}]"
+        )
+        return settings
 
 
-class EffectiveSourceConfig(StrictModel):
-    """Fully merged source configuration."""
+class WorkerConfig(StrictModel):
+    """Worker-local runtime settings and per-source processing defaults."""
 
-    id: str
-    enabled: bool = True
-    input: InputConfig
-    fetch: FetchConfig = Field(default_factory=FetchConfig)
-    dns_query: DNSQueryConfig = Field(default_factory=DNSQueryConfig)
-    delegation: DelegationConfig = Field(default_factory=DelegationConfig)
-    host_resolution: HostResolutionConfig = Field(default_factory=HostResolutionConfig)
-    ip_location: IPLocationConfig = Field(default_factory=IPLocationConfig)
-
-
-class DomainProcessingConfig(StrictModel):
-    """Fallback processing settings and ordered source declarations."""
-
-    fallback_settings: FallbackSettings = Field(default_factory=FallbackSettings)
-    sources: list[SourceOverrideConfig] = Field(min_length=1)
-
-
-class NormalizedDomainProcessingConfig(StrictModel):
-    """Fallback settings and effective configuration for each ordered source."""
-
-    fallback_settings: FallbackSettings
-    sources: list[EffectiveSourceConfig]
-
-    @model_validator(mode="after")
-    def _validate_enabled_sources(self) -> "NormalizedDomainProcessingConfig":
-        if not any(source.enabled for source in self.sources):
-            raise ValueError("config must include at least one enabled source")
-        return self
-
-
-class RawPipelineConfig(StrictModel):
-    """Top-level configuration as supplied in YAML."""
-
-    domain_processing: DomainProcessingConfig
-    output: OutputConfig
-    manual_inputs: ManualInputsConfig = Field(default_factory=ManualInputsConfig)
-    worker_runtime: WorkerRuntimeConfig = Field(default_factory=WorkerRuntimeConfig)
-
-
-class NormalizedPipelineConfig(StrictModel):
-    """Final normalized configuration structure used by the runtime."""
-
-    config_name: str
-    config_path: str
-    domain_processing: NormalizedDomainProcessingConfig
-    output: OutputConfig
-    manual_inputs: ManualInputsConfig = Field(default_factory=ManualInputsConfig)
-    worker_runtime: WorkerRuntimeConfig
+    defaults: WorkerSourceSettings = Field(default_factory=WorkerSourceSettings)
+    runtime: WorkerRuntimeConfig = Field(default_factory=WorkerRuntimeConfig)

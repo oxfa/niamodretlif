@@ -16,7 +16,7 @@ from workflow_pipeline.aggregate.runner import AggregateBatchRunner
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, restore_handoff, stage_handoff
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
 from workflow_pipeline.prepare.source_items import SourceItemHandoff
@@ -32,15 +32,17 @@ def _config(
     source_payloads = file_source_payloads(tmp_path, sources)
 
     payload: dict[str, Any] = {
-        "output": {
-            "filtered": [{"path": "output/filtered/fixture.txt", "format": "plain"}],
-            "review": "output/review/fixture.csv",
-            "unactionable": "output/unactionable/fixture.txt",
+        "aggregate": {
+            "output": {
+                "filtered": [{"path": "output/filtered/fixture.txt", "format": "plain"}],
+                "review": "output/review/fixture.csv",
+                "unactionable": "output/unactionable/fixture.txt",
+            },
         },
-        "domain_processing": {"sources": source_payloads},
+        "sources": source_payloads,
     }
     if manual_inputs is not None:
-        payload["manual_inputs"] = manual_inputs
+        payload["prepare"] = {"manual_inputs": manual_inputs}
     return PipelineConfigLoader().load_payload(
         payload,
         config_namespace="fixture",
@@ -231,14 +233,18 @@ def test_delegation_profile_conflict_is_checked_before_host_dedup(
                 "id": "one",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "delegation": {"retry_attempts": 2},
+                    "worker": {
+                        "delegation": {"retry_attempts": 2},
+                    },
                 },
             },
             {
                 "id": "two",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "delegation": {"retry_attempts": 3},
+                    "worker": {
+                        "delegation": {"retry_attempts": 3},
+                    },
                 },
             },
         ],
@@ -259,14 +265,18 @@ def test_host_resolution_profile_conflict_is_checked_before_host_dedup(
                 "id": "one",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "host_resolution": {"enabled": True, "timeout": 2.0},
+                    "worker": {
+                        "host_resolution": {"enabled": True, "timeout": 2.0},
+                    },
                 },
             },
             {
                 "id": "two",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "host_resolution": {"enabled": True, "timeout": 4.0},
+                    "worker": {
+                        "host_resolution": {"enabled": True, "timeout": 4.0},
+                    },
                 },
             },
         ],

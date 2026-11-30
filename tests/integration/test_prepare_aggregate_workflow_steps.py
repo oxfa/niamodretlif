@@ -202,7 +202,14 @@ def test_prepare_batch_uses_supplied_plan(tmp_path: Path, monkeypatch, capsys) -
 
     from workflow_pipeline.pipeline_run import commands
 
+    config = {"config_name": "direct"}
+
+    def load_config(_loader, path: Path):
+        assert path == tmp_path / "direct.yaml"
+        return config
+
     def prepare_batch(**kwargs):
+        assert kwargs["config"] is config
         assert kwargs["batch_id"] == "batch-123-attempt-2"
         assert kwargs["worker_ids"] == ["worker-02", "worker-01"]
         return SimpleNamespace(worker_manifests=[
@@ -212,6 +219,7 @@ def test_prepare_batch_uses_supplied_plan(tmp_path: Path, monkeypatch, capsys) -
     def unexpected_worker_id_generation(_count: int):
         pytest.fail("the authored worker list was regenerated")
 
+    monkeypatch.setattr(commands.PipelineConfigLoader, "load", load_config)
     monkeypatch.setattr(commands, "prepare_batch", prepare_batch)
     monkeypatch.setattr(commands, "write_prepared_batch", lambda *args, **kwargs: [])
     monkeypatch.setattr(commands, "default_worker_ids", unexpected_worker_id_generation)

@@ -1,39 +1,50 @@
-# Optional per-config operator files:
-# Each configured category directory contains block.txt.
-# Registrable manually_selected_for_filtered and manually_added entries use the
-# shared root delegation result. Review or unactionable root outcomes take
-# precedence; an actionable root lets these entries bypass host resolution and
-# IP location and route to filtered. An unmatched selected entry remains a
-# prepare-owned review row. A PSL-valid input with no registrable domain has no
-# worker route and remains eligible for format-specific output when it is a
-# valid source target or manual addition. manually_added takes precedence over
-# a matching source entry for the same host. Unmatched manually_added entries
-# require all enabled sources to share dns_query/delegation behavior.
-# manually_excluded_from_sources is target-based source subtraction: source
-# entries whose parsed normalized target matches an operator entry are removed
-# before worker assignments and valid source-item mappings; non-matches are
-# silent no-ops. Excluded hosts cannot re-enter through manual routes.
-# Unmatched manually selected entries remain prepare-owned review rows.
-
-manual_inputs:
-  manually_selected_for_filtered: manual_inputs/manually_selected_for_filtered
-  manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources
-  manually_added: manual_inputs/manually_added
-
-output:
-  filtered:
-    - path: output/filtered/block.txt
-      format: plain
-    - path: output/filtered/block_easylist.txt
+sources:
+  - id: block
+    enabled: true
+    input:
+      type: url
+      # location: https://is.gd/vQFXgT
+      location: https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/refs/heads/master/anti-ad-easylist.txt
+      # Literal anchored request hosts, including exception-rule destinations,
+      # map to Worker inputs when strict PSL lookup yields a registrable domain.
+      # PSL misses are invalid. Valid suffix-only targets have no Worker input.
+      # Bare hostnames are unanchored filters. They join regex, wildcard-host,
+      # and cosmetic filters as targetless records for native AdBlock output.
+      # Plain and hosts project only simple positive ||hostname^ rules.
       format: adblock
-  review: output/review/block.csv
-  unactionable: output/unactionable/block.txt
+    settings:
+      worker:
+        ip_location:
+          enabled: false
 
-domain_processing:
-  fallback_settings:
+prepare:
+  # Optional per-config operator files:
+  # Each configured category directory contains block.txt.
+  # Registrable manually_selected_for_filtered and manually_added entries use the
+  # shared root delegation result. Review or unactionable root outcomes take
+  # precedence; an actionable root lets these entries bypass host resolution and
+  # IP location and route to filtered. An unmatched selected entry remains a
+  # prepare-owned review row. A PSL-valid input with no registrable domain has no
+  # worker route and remains eligible for format-specific output when it is a
+  # valid source target or manual addition. manually_added takes precedence over
+  # a matching source entry for the same host. Unmatched manually_added entries
+  # require all enabled sources to share dns_query/delegation behavior.
+  # manually_excluded_from_sources is target-based source subtraction: source
+  # entries whose parsed normalized target matches an operator entry are removed
+  # before worker assignments and valid source-item mappings; non-matches are
+  # silent no-ops. Excluded hosts cannot re-enter through manual routes.
+  # Unmatched manually selected entries remain prepare-owned review rows.
+
+  manual_inputs:
+    manually_selected_for_filtered: manual_inputs/manually_selected_for_filtered
+    manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources
+    manually_added: manual_inputs/manually_added
+  defaults:
     fetch:
       request_timeout: 30.0
 
+worker:
+  defaults:
     dns_query:
       # Delegation-only block checks use the platform resolver plus Cloudflare
       # Public DNS, Control D unfiltered, and DNS.SB with ECS disabled. Delegation
@@ -99,47 +110,39 @@ domain_processing:
       enabled: false
       resolve_www_for_registrable_domain: true
 
-  sources:
-    - id: block
-      enabled: true
-      input:
-        type: url
-        # location: https://is.gd/vQFXgT
-        location: https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/refs/heads/master/anti-ad-easylist.txt
-        # Literal anchored request hosts, including exception-rule destinations,
-        # map to Worker inputs when strict PSL lookup yields a registrable domain.
-        # PSL misses are invalid. Valid suffix-only targets have no Worker input.
-        # Bare hostnames are unanchored filters. They join regex, wildcard-host,
-        # and cosmetic filters as targetless records for native AdBlock output.
-        # Plain and hosts project only simple positive ||hostname^ rules.
-        format: adblock
-      settings:
-        ip_location:
-          enabled: false
+  runtime:
+    # stage_concurrency controls async consumer counts per stage in each worker job.
+    # Delegation and enabled host-resolution stages can adapt between minimums
+    # and caps. Scale-up requires backlog, sustained DNS/in-flight work, and
+    # usable provider capacity; one pressured provider does not by itself block
+    # the whole stage, but all-provider pressure blocks creation. Disabled
+    # host-resolution starts no host-resolution consumers. IP-location uses
+    # static worker-local consumers.
+    # Workflow matrix concurrency is separate.
+    stage_concurrency:
+      minimums:
+        delegation: 20
+        host_resolution: 20
+        ip_location: 8
+      adaptive:
+        enabled: true
+        delegation_enabled: true
+        host_resolution_enabled: true
+        supervisor_interval_seconds: 1.0
+        busy_scale_up_after_seconds: 5.0
+        idle_scale_down_after_seconds: 5.0
+        pressure_window_seconds: 5.0
+        queue_pressure_ratio: 0.8
+        max_concurrency_multiplier: 4
+        scale_up_step: 1
+        scale_down_step: 1
 
-worker_runtime:
-  # stage_concurrency controls async consumer counts per stage in each worker job.
-  # Delegation and enabled host-resolution stages can adapt between minimums
-  # and caps. Scale-up requires backlog, sustained DNS/in-flight work, and
-  # usable provider capacity; one pressured provider does not by itself block
-  # the whole stage, but all-provider pressure blocks creation. Disabled
-  # host-resolution starts no host-resolution consumers. IP-location uses
-  # static worker-local consumers.
-  # Workflow matrix concurrency is separate.
-  stage_concurrency:
-    minimums:
-      delegation: 20
-      host_resolution: 20
-      ip_location: 8
-    adaptive:
-      enabled: true
-      delegation_enabled: true
-      host_resolution_enabled: true
-      supervisor_interval_seconds: 1.0
-      busy_scale_up_after_seconds: 5.0
-      idle_scale_down_after_seconds: 5.0
-      pressure_window_seconds: 5.0
-      queue_pressure_ratio: 0.8
-      max_concurrency_multiplier: 4
-      scale_up_step: 1
-      scale_down_step: 1
+aggregate:
+  output:
+    filtered:
+      - path: output/filtered/block.txt
+        format: plain
+      - path: output/filtered/block_easylist.txt
+        format: adblock
+    review: output/review/block.csv
+    unactionable: output/unactionable/block.txt

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import Counter
 from dataclasses import dataclass
@@ -13,9 +12,6 @@ from workflow_pipeline.paths.layout import PathLayout, WorkflowStatePathLayout
 from workflow_pipeline.prepare.models import (
     PreparedInputSet,
     PreparedRootPlan,
-)
-from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
-    AggregateOutputSpec,
 )
 from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedDelegationProfile,
@@ -65,7 +61,8 @@ class PreparedBatchPlanningInputs:
 class WorkerManifestBuildRequest:
     """Inputs needed to build prepare-to-worker manifests for one batch."""
 
-    config: dict[str, Any]
+    config_name: str
+    runtime: dict[str, Any]
     batch_id: str
     worker_ids: list[str]
     worker_root_plans: dict[str, dict[str, PreparedRootPlan]]
@@ -74,63 +71,6 @@ class WorkerManifestBuildRequest:
 def relative_path(path: Path) -> str:
     """Return the repo-relative path representation stored in manifests."""
     return path.as_posix()
-
-
-def _validate_publish_output_path(output_path: Path, *, field_name: str) -> str:
-    """Return one safe repo-relative publish path."""
-    if (
-        not output_path.parts
-        or output_path == Path(".")
-        or output_path.is_absolute()
-        or "\\" in output_path.as_posix()
-        or ".." in output_path.parts
-    ):
-        raise ValueError(
-            f"output.{field_name} paths must be relative paths inside the publish "
-            "worktree"
-        )
-    return output_path.as_posix()
-
-
-def aggregate_output_spec_from_config(config: dict[str, Any]) -> AggregateOutputSpec:
-    """Return manifest-persisted aggregate paths derived during preparation."""
-    enabled_sources = [
-        source
-        for source in config["domain_processing"]["sources"]
-        if source.get("enabled", True)
-    ]
-    if not enabled_sources:
-        raise ValueError("config must include at least one enabled source")
-    output_config = config["output"]
-    config_name = str(config["config_name"])
-    aggregate_paths = _path_layout().aggregate_paths(
-        config_name=config_name,
-    )
-    filtered_outputs = []
-    for configured_output in output_config.get("filtered", []):
-        filtered_outputs.append(
-            {
-                "path": _validate_publish_output_path(
-                    Path(str(configured_output["path"])),
-                    field_name="filtered[].path",
-                ),
-                "format": configured_output["format"],
-            }
-        )
-    return AggregateOutputSpec(
-        filtered=filtered_outputs,
-        unactionable=_validate_publish_output_path(
-            Path(str(output_config["unactionable"])),
-            field_name="unactionable",
-        ),
-        review=_validate_publish_output_path(
-            Path(str(output_config["review"])),
-            field_name="review",
-        ),
-        audit=relative_path(aggregate_paths.raw_audit),
-        log=relative_path(aggregate_paths.runtime_log),
-        cache=relative_path(aggregate_paths.cache),
-    )
 
 
 _ProfileT = TypeVar("_ProfileT", bound=PrepareWorkerModel)
@@ -227,7 +167,8 @@ class WorkerAssignmentPlanner:
                         worker_id=worker_id,
                         batch_id=request.batch_id,
                         runtime_spec=self._build_worker_runtime_spec(
-                            config=request.config,
+                            config_name=request.config_name,
+                            runtime=request.runtime,
                             batch_id=request.batch_id,
                             worker_id=worker_id,
                         ),
@@ -242,11 +183,11 @@ class WorkerAssignmentPlanner:
     def _build_worker_runtime_spec(
         self,
         *,
-        config: dict[str, Any],
+        config_name: str,
+        runtime: dict[str, Any],
         batch_id: str,
         worker_id: str,
     ) -> WorkerRuntimeSpec:
-        config_name = str(config["config_name"])
         worker_paths = _path_layout().worker_paths(
             batch_id=batch_id,
             worker_id=worker_id,
@@ -261,8 +202,7 @@ class WorkerAssignmentPlanner:
                         _workflow_paths().runtime_cache_path()
                     ),
                 },
-                # YAML worker_runtime maps to runtime in the worker manifest.
-                "runtime": json.loads(json.dumps(config["worker_runtime"])),
+                "runtime": runtime,
                 "output_spec": WorkerOutputSpec(
                     result_root=relative_path(worker_paths.result_root),
                     unactionable=relative_path(worker_paths.unactionable),

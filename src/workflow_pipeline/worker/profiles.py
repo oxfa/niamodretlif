@@ -1,4 +1,4 @@
-"""Prepare/runtime helpers for delegation-root grouping."""
+"""Resolve the Worker profiles used when Prepare plans assignments."""
 
 from __future__ import annotations
 

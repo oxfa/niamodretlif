@@ -9,8 +9,7 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
-from workflow_pipeline.prepare.delegation import (
+from workflow_pipeline.worker.profiles import (
     effective_delegation_profile,
     effective_host_resolution_profile,
     effective_ip_location_profile,
@@ -50,8 +49,6 @@ from workflow_pipeline.worker.output.rows import (
 class _PreparedSourceContext:
     source_id: str
     input_label: str
-    output_stem: str
-    config: dict[str, Any]
 
 
 @dataclasses.dataclass
@@ -81,7 +78,6 @@ class PreparationCollections:
 class PreparationState:
     """State passed between prepare planning stages."""
 
-    config: dict[str, Any]
     jobs: list[SourceJob]
     source_jobs_by_id: dict[str, SourceJob]
     manual_inputs: ManualInputSet
@@ -107,10 +103,6 @@ class ManualRowRequest:
     input_label: str
 
 
-def _resolve_from_root(source_root: Path, path: Path) -> Path:
-    return path if path.is_absolute() else source_root / path
-
-
 def _source_relative_label(source_root: Path, path: Path) -> str:
     """Return a stable source-root-relative label for emitted source context."""
     try:
@@ -123,8 +115,6 @@ def _source_context_from_job(job: SourceJob) -> _PreparedSourceContext:
     return _PreparedSourceContext(
         source_id=job.source_id,
         input_label=job.input_label,
-        output_stem=job.output_stem,
-        config=job.config,
     )
 
 
@@ -168,12 +158,6 @@ class PreparationPlanner:
         self.entry_merger = entry_merger or PreparedEntryMerger()
         self.manual_loader = manual_loader or ManualInputLoader(source_root=source_root)
 
-    def prepare(self, *, config_path: Path) -> PreparedInputSet:
-        """Load config and prepare worker entries plus terminal rows."""
-        resolved_config_path = _resolve_from_root(self.source_root, config_path)
-        config = PipelineConfigLoader().load(resolved_config_path)
-        return self.prepare_config(config)
-
     def prepare_config(self, config: dict[str, Any]) -> PreparedInputSet:
         """Prepare worker entries plus terminal rows from an already-loaded config."""
         jobs = SourceJobFactory().build_jobs(config, source_root=self.source_root)
@@ -181,7 +165,6 @@ class PreparationPlanner:
             raise ValueError("config produced no enabled source jobs")
 
         state = PreparationState(
-            config=config,
             jobs=jobs,
             source_jobs_by_id={job.source_id: job for job in jobs},
             manual_inputs=self.manual_loader.load(

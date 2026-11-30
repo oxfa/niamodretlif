@@ -13,7 +13,7 @@ from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest, restore_handoff, stage_handoff, stage_worker_inputs, validate_worker_inputs,
 )
 from workflow_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.prepare.models import PreparedInputSet, PreparedSources
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.sources.jobs import SourceJob
@@ -30,7 +30,7 @@ def write_prepared_batch(
     config = PipelineConfigLoader().load(
         PROJECT_ROOT / "config" / f"{config_name}.yaml"
     )
-    source_config = config["domain_processing"]["sources"][0]
+    source_config = config["sources"][0]
     source = SourceJob(
         source_id=source_config["id"],
         input_label="local fixture",
@@ -216,7 +216,9 @@ def downstream_source(source_id: str, host: str, timeout: float) -> dict[str, An
         "id": source_id,
         "content": f"{host}\n",
         "settings": {
-            "host_resolution": {"enabled": True, "timeout": timeout},
-            "ip_location": {"enabled": True, "timeout": timeout},
+            "worker": {
+                "host_resolution": {"enabled": True, "timeout": timeout},
+                "ip_location": {"enabled": True, "timeout": timeout},
+            },
         },
     }

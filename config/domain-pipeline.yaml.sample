@@ -1,43 +1,66 @@
-manual_inputs:
-  # Optional operator input files are named <config-stem>.txt inside each
-  # configurable category directory below.
-  # Registrable manually_selected_for_filtered and manually_added entries use the
-  # shared registrable-domain DNS result. A root review or unactionable outcome
-  # takes precedence; an actionable root lets these manual routes bypass host
-  # resolution and IP location. An unmatched selected entry remains a
-  # prepare-owned review row. A PSL-valid source target or manual addition with no
-  # registrable domain has no worker route and remains eligible for
-  # format-specific filtered output. An unmatched manually_added registrable
-  # domain requires all enabled sources to share its root DNS behavior.
-  # manually_excluded_from_sources is target-based source subtraction: source
-  # entries whose parsed normalized target matches an operator entry are removed
-  # before worker assignments and valid source-item mappings; non-matches are
-  # silent no-ops. Excluded targets cannot re-enter through a manual route.
-  manually_selected_for_filtered: manual_inputs/manually_selected_for_filtered
-  manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources
-  manually_added: manual_inputs/manually_added
+# Each source declares its input once. An omitted settings.prepare or
+# settings.worker section inherits that stage's defaults. Nested mappings
+# merge recursively. Explicit scalar and list values replace defaults.
+# Output paths apply to the combined results of every source.
 
-# Defaults are inherited independently by every source unless that source
-# overrides them. For example, in one config with sources A, B, C, and D, A and
-# B can specify their own settings while C and D omit those settings and use
-# defaults. A source override affects only that source; it does not change the
-# defaults inherited by other sources.
-# Overrides merge recursively for mappings: omitted nested keys keep their
-# inherited values, while explicitly supplied scalar or list values replace
-# the inherited value. Each source must still provide its own input.
-# The root-level output section applies once to the results of all sources in
-# this config; outputs are not source-specific.
-# One workflow owns one config file. A config file may still contain multiple
-# sources, but emitted artifacts are grouped by the config filename instead of
-# by each source id.
+sources:
+  - id: local-default
+    enabled: true
+    input:
+      # Valid values: file, url
+      type: file
+      # For file inputs, provide one concrete file path. The source reader opens
+      # input.location directly and does not expand glob patterns.
+      location: manual_inputs/test.txt
+      # Valid explicit values: auto, plain, hosts, adblock, dnsmasq.
+      # With auto, prepare also detects supported Surge RULE-SET domain
+      # declarations and Surge DOMAIN-SET lists. Surge formats are not valid
+      # explicit input.format values.
+      format: auto
+    settings:
+      worker:
+        # Override only the DNS timeout for this source.
+        dns_query:
+          timeout: 20.0
 
-domain_processing:
-  fallback_settings:
+prepare:
+  manual_inputs:
+    # Optional operator input files are named <config-stem>.txt inside each
+    # configurable category directory below.
+    # Registrable manually_selected_for_filtered and manually_added entries use the
+    # shared registrable-domain DNS result. A root review or unactionable outcome
+    # takes precedence; an actionable root lets these manual routes bypass host
+    # resolution and IP location. An unmatched selected entry remains a
+    # prepare-owned review row. A PSL-valid source target or manual addition with no
+    # registrable domain has no worker route and remains eligible for
+    # format-specific filtered output. An unmatched manually_added registrable
+    # domain requires all enabled sources to share its root DNS behavior.
+    # manually_excluded_from_sources is target-based source subtraction: source
+    # entries whose parsed normalized target matches an operator entry are removed
+    # before worker assignments and valid source-item mappings; non-matches are
+    # silent no-ops. Excluded targets cannot re-enter through a manual route.
+    manually_selected_for_filtered: manual_inputs/manually_selected_for_filtered
+    manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources
+    manually_added: manual_inputs/manually_added
+  defaults:
     fetch:
       # Network timeout, in seconds, for retrieving source content before the
       # pipeline gives up on the fetch step.
       request_timeout: 30.0
 
+# Worker results contain one registrable-domain DNS outcome and one final route
+# per input domain. Root review or unactionable outcomes fan out to the root's
+# input domains. For an actionable root, ordinary domains use their effective
+# host-resolution and IP-location settings; disabled host resolution routes to
+# filtered, while manual additions/selections bypass both stages. Duplicate
+# input domains are assigned once after route-relevant profiles are checked:
+# root DNS settings must agree under a root, while host/IP settings need agree
+# only for repeated ordinary domains that reach those stages. Source identity
+# and source membership stay in aggregate source-item mappings and are not sent
+# to workers or published in the merged review output.
+
+worker:
+  defaults:
     dns_query:
       # Fallback resolver pool used by DNS stages that do not set their own
       # resolvers. Entries use resolver: <IPv4/IPv6/system_resolver>. Omit
@@ -200,106 +223,47 @@ domain_processing:
           # Region examples: California, Ontario.
           regions: []
 
-  sources:
-    # Each source can use settings to override its inherited fetch, DNS,
-    # delegation, host-resolution, and IP-location settings.
-    - id: local-default
-      enabled: true
-      input:
-        # Valid values: file, url
-        type: file
-        # For file inputs, provide one concrete file path. The source reader opens
-        # input.location directly and does not expand glob patterns.
-        location: manual_inputs/test.txt
-        # Valid explicit values: auto, plain, hosts, adblock, dnsmasq.
-        # With auto, prepare also detects supported Surge RULE-SET domain
-        # declarations and Surge DOMAIN-SET lists. Surge formats are not valid
-        # explicit input.format values.
-        format: auto
-      settings:
-        fetch:
-          request_timeout: 30.0
-        dns_query:
-          default_resolvers: []
-          timeout: 25.0
-          retry_backoff_base_seconds: 1.0
-          query_rate_limit:
-            enabled: true
-        delegation:
-          retry_attempts: 4
-        host_resolution:
-          enabled: false
-          resolve_www_for_registrable_domain: true
-          ecs:
-            enabled: false
-            subnet: ""
-            scope_prefix_length: 0
-          retry_attempts: 3
-        ip_location:
-          enabled: false
-          timeout: 5.0
-          cache_ttl_days: 7
-          policy:
-            enabled: false
-            match_scope: all_ips
-            include:
-              countries: []
-              regions: []
-            exclude:
-              countries: []
-              regions: []
+  runtime:
+    # stage_concurrency controls async consumer counts per processing stage in
+    # each worker job. Delegation consumes registrable-domain root work and fans
+    # results out to input-domain rows; host_resolution and IP-location operate
+    # on each original input domain.
+    # Delegation and enabled host_resolution stages can adapt between minimums
+    # and caps. Scale-up requires backlog, sustained DNS/in-flight work, and
+    # usable provider capacity; one pressured provider does not by itself block
+    # the whole stage, but all-provider pressure blocks creation. Disabled
+    # host_resolution starts no host_resolution consumers. IP-location uses
+    # static worker-local consumers.
+    # GitHub matrix concurrency is controlled separately by workflow settings.
+    stage_concurrency:
+      minimums:
+        delegation: 20
+        host_resolution: 20
+        ip_location: 8
+      adaptive:
+        enabled: true
+        delegation_enabled: true
+        host_resolution_enabled: true
+        supervisor_interval_seconds: 1.0
+        busy_scale_up_after_seconds: 5.0
+        idle_scale_down_after_seconds: 5.0
+        pressure_window_seconds: 5.0
+        queue_pressure_ratio: 0.8
+        max_concurrency_multiplier: 4
+        scale_up_step: 1
+        scale_down_step: 1
 
-# Worker results contain one registrable-domain DNS outcome and one final route
-# per input domain. Root review or unactionable outcomes fan out to the root's
-# input domains. For an actionable root, ordinary domains use their effective
-# host-resolution and IP-location settings; disabled host resolution routes to
-# filtered, while manual additions/selections bypass both stages. Duplicate
-# input domains are assigned once after route-relevant profiles are checked:
-# root DNS settings must agree under a root, while host/IP settings need agree
-# only for repeated ordinary domains that reach those stages. Source identity
-# and source membership stay in aggregate source-item mappings and are not sent
-# to workers or published in the merged review output.
-
-worker_runtime:
-  # stage_concurrency controls async consumer counts per processing stage in
-  # each worker job. Delegation consumes registrable-domain root work and fans
-  # results out to input-domain rows; host_resolution and IP-location operate
-  # on each original input domain.
-  # Delegation and enabled host_resolution stages can adapt between minimums
-  # and caps. Scale-up requires backlog, sustained DNS/in-flight work, and
-  # usable provider capacity; one pressured provider does not by itself block
-  # the whole stage, but all-provider pressure blocks creation. Disabled
-  # host_resolution starts no host_resolution consumers. IP-location uses
-  # static worker-local consumers.
-  # GitHub matrix concurrency is controlled separately by workflow settings.
-  stage_concurrency:
-    minimums:
-      delegation: 20
-      host_resolution: 20
-      ip_location: 8
-    adaptive:
-      enabled: true
-      delegation_enabled: true
-      host_resolution_enabled: true
-      supervisor_interval_seconds: 1.0
-      busy_scale_up_after_seconds: 5.0
-      idle_scale_down_after_seconds: 5.0
-      pressure_window_seconds: 5.0
-      queue_pressure_ratio: 0.8
-      max_concurrency_multiplier: 4
-      scale_up_step: 1
-      scale_down_step: 1
-
-output:
-  # All publish output paths are configured explicitly and relative to the
-  # repository root.
-  filtered:
-    - path: output/filtered/domain-pipeline.txt
-      format: plain
-    # Each file renders eligible source targets and manually added domains,
-    # deduplicated according to that file's configured format. AdBlock outputs
-    # also preserve valid no-target rules and recognized metadata.
-    # - path: output/filtered/domain-pipeline-adblock.txt
-    #   format: adblock
-  review: output/review/domain-pipeline.csv
-  unactionable: output/unactionable/domain-pipeline.txt
+aggregate:
+  output:
+    # All publish output paths are configured explicitly and relative to the
+    # repository root.
+    filtered:
+      - path: output/filtered/domain-pipeline.txt
+        format: plain
+      # Each file renders eligible source targets and manually added domains,
+      # deduplicated according to that file's configured format. AdBlock outputs
+      # also preserve valid no-target rules and recognized metadata.
+      # - path: output/filtered/domain-pipeline-adblock.txt
+      #   format: adblock
+    review: output/review/domain-pipeline.csv
+    unactionable: output/unactionable/domain-pipeline.txt

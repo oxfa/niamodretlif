@@ -23,6 +23,7 @@ from workflow_pipeline.pipeline_run.cache_lifecycle import (
     inspect_cache_lifecycle,
     render_lifecycle_log_lines,
 )
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
     stage_handoff,
@@ -115,9 +116,10 @@ def _handle_prepare_batch(
     PathLayout(state_root).workflow_state.batch_source_item_diagnostics_path(
         batch_id=batch_id
     ).unlink(missing_ok=True)
+    config = PipelineConfigLoader().load(source_root / args.config)
     prepared = prepare_batch(
         source_root=source_root,
-        config_path=Path(args.config),
+        config=config,
         worker_ids=worker_ids,
         batch_id=batch_id,
     )

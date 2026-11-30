@@ -19,7 +19,7 @@ from tests.support.worker_result_support import actionable_root_row, filtered_in
 from tests.support.runtime_stage_support import runtime_stage_settings, write_filtered_worker_result
 
 from workflow_pipeline.paths import PathLayout
-from workflow_pipeline.prepare.config.models import (
+from workflow_pipeline.worker.config import (
     DNSECSConfig,
     DNSQueryRateLimitConfig,
     DelegationTTLConfig,

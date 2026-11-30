@@ -15,8 +15,8 @@ from tests.support.worker_result_support import successful_worker_status
 from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.pipeline_run.artifact_correlation import validate_archive
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
-from workflow_pipeline.prepare.config.models import InputConfig
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.prepare.config import InputConfig
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     load_prepare_aggregate_manifest_for_batch,
@@ -37,8 +37,8 @@ def test_public_suffix_item_preserves_provenance_without_review(
         source = tmp_path / "source.txt"
         source.write_text("com\n", encoding="utf-8")
         config = PipelineConfigLoader().load(project_root / "config/block.yaml")
-        config["domain_processing"]["sources"] = config["domain_processing"]["sources"][:1]
-        config["domain_processing"]["sources"][0]["input"] = InputConfig(
+        config["sources"] = config["sources"][:1]
+        config["sources"][0]["input"] = InputConfig(
             type="file", location=str(source), format="plain", label=label
         ).model_dump()
         prepared = PreparationPlanner(source_root=project_root).prepare_config(config)

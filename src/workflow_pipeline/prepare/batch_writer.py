@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from workflow_pipeline.paths.layout import PathLayout
 from workflow_pipeline.prepare.assignment import (
@@ -11,7 +12,6 @@ from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
-    aggregate_output_spec_from_config,
     relative_path,
 )
 from workflow_pipeline.prepare.models import PreparedInputSet
@@ -19,6 +19,7 @@ from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
     PrepareAggregateManifest,
+    aggregate_output_spec_from_config,
     write_prepare_aggregate_handoff,
 )
 from workflow_pipeline.prepare.prepare_to_worker_manifest import (
@@ -59,7 +60,7 @@ class PreparedBatchWriter:
         self,
         *,
         source_root: Path,
-        config_path: Path,
+        config: dict[str, Any],
         worker_ids: list[str],
         batch_id: str,
     ) -> PreparedBatch:
@@ -67,7 +68,7 @@ class PreparedBatchWriter:
         preparation_planner = self.preparation_planner or PreparationPlanner(
             source_root=source_root
         )
-        prepared_inputs = preparation_planner.prepare(config_path=config_path)
+        prepared_inputs = preparation_planner.prepare_config(config)
         return self.from_prepared_inputs(
             prepared_inputs=prepared_inputs,
             worker_ids=worker_ids,
@@ -113,7 +114,8 @@ class PreparedBatchWriter:
                 batch_id=batch_id,
                 config_name=config_name,
                 aggregate_output_spec=aggregate_output_spec_from_config(
-                    prepared_inputs.config
+                    config_name=config_name,
+                    output_config=prepared_inputs.config["output"],
                 ),
                 worker_ids=[
                     manifest.worker_id
@@ -145,8 +147,10 @@ class PreparedBatchWriter:
             and input_record_count < 1
         ):
             raise ValueError("config produced no input lines to process")
-        if total_work_units > 0 and not worker_ids:
-            raise ValueError("at least one worker_id is required to prepare a batch")
+        if not worker_ids:
+            if total_work_units > 0:
+                raise ValueError("at least one worker_id is required to prepare a batch")
+            return _WorkerAssignmentArtifacts(worker_manifests=[])
         worker_root_plans, _ = self.assignment_planner.assign(
             planning_inputs=planning_inputs,
             worker_ids=worker_ids,
@@ -154,7 +158,8 @@ class PreparedBatchWriter:
         return _WorkerAssignmentArtifacts(
             worker_manifests=self.assignment_planner.build_worker_manifests(
                 WorkerManifestBuildRequest(
-                    config=prepared_inputs.config,
+                    config_name=str(prepared_inputs.config["config_name"]),
+                    runtime=prepared_inputs.config["worker_runtime"],
                     batch_id=batch_id,
                     worker_ids=worker_ids,
                     worker_root_plans=worker_root_plans,
@@ -194,14 +199,14 @@ class PreparedBatchWriter:
 def prepare_batch(
     *,
     source_root: Path,
-    config_path: Path,
+    config: dict[str, Any],
     worker_ids: list[str],
     batch_id: str,
 ) -> PreparedBatch:
     """Build one prepared batch from workflow command inputs."""
     return PreparedBatchWriter().prepare_batch(
         source_root=source_root,
-        config_path=config_path,
+        config=config,
         worker_ids=worker_ids,
         batch_id=batch_id,
     )

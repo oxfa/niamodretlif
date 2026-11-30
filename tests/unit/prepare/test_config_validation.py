@@ -4,17 +4,19 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock, call
 
 import pytest
 from pydantic import BaseModel
 
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
-from workflow_pipeline.prepare.config.models import (
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader, SourceOverrideConfig
+from workflow_pipeline.prepare.config import PrepareSourceSettings
+from workflow_pipeline.prepare.sources.jobs import SourceJobFactory
+from workflow_pipeline.worker.config import (
     DelegationTTLConfig,
-    FallbackSettings,
     HostResolutionConfig,
     IPLocationConfig,
-    SourceOverrideConfig,
+    WorkerSourceSettings,
 )
 
 
@@ -22,34 +24,39 @@ from workflow_pipeline.prepare.config.models import (
 def _source_config_payload() -> dict[str, Any]:
     """Two ordered source entries with shared defaults and a partial override."""
     return {
-        "domain_processing": {
-            "fallback_settings": {
+        "worker": {
+            "defaults": {
                 "dns_query": {"default_resolvers": [{"resolver": "1.1.1.1"}]},
                 "host_resolution": {
                     "retry_attempts": 5,
                     "resolve_www_for_registrable_domain": False,
                 },
             },
-            "sources": [
-                {
-                    "id": "z-override",
-                    "input": {"type": "file", "location": "override.txt"},
-                    "settings": {
-                        "fetch": {"request_timeout": 12.0},
+        },
+        "sources": [
+            {
+                "id": "z-override",
+                "input": {"type": "url", "location": "https://example.invalid/override.txt"},
+                "settings": {
+                    "prepare": {"fetch": {"request_timeout": 12.0}},
+                    "worker": {
                         "dns_query": {"default_resolvers": []},
                         "host_resolution": {"retry_attempts": 3},
                     },
                 },
-                {
-                    "id": "a-inherit",
-                    "input": {"type": "file", "location": "inherit.txt"},
-                },
-            ],
-        },
-        "output": {
-            "filtered": [{"path": "output/filtered/sample.txt", "format": "plain"}],
-            "review": "output/review/sample.csv",
-            "unactionable": "output/unactionable/sample.txt",
+            },
+            {
+                "id": "a-inherit",
+                "input": {"type": "file", "location": "inherit.txt"},
+            },
+        ],
+        "prepare": {"defaults": {"fetch": {"request_timeout": 45.0}}},
+        "aggregate": {
+            "output": {
+                "filtered": [{"path": "output/filtered/sample.txt", "format": "plain"}],
+                "review": "output/review/sample.csv",
+                "unactionable": "output/unactionable/sample.txt",
+            },
         },
     }
 
@@ -63,27 +70,55 @@ def test_source_entries_inherit_defaults_independently_in_order(
         config_namespace="sample",
         config_path=tmp_path / "sample.yaml",
     )
-    overridden, inherited = config["domain_processing"]["sources"]
+    overridden, inherited = config["sources"]
     assert [overridden["id"], inherited["id"]] == ["z-override", "a-inherit"]
     assert "settings" not in overridden
     assert overridden["fetch"]["request_timeout"] == 12.0
     assert overridden["host_resolution"]["retry_attempts"] == 3
     assert overridden["host_resolution"]["resolve_www_for_registrable_domain"] is False
     assert overridden["dns_query"]["default_resolvers"] == []
-    fallback_settings = config["domain_processing"]["fallback_settings"]
-    assert inherited["fetch"] == fallback_settings["fetch"]
+    assert inherited["fetch"]["request_timeout"] == 45.0
     assert inherited["host_resolution"]["retry_attempts"] == 5
     assert inherited["host_resolution"]["resolve_www_for_registrable_domain"] is False
-    assert inherited["dns_query"] == fallback_settings["dns_query"]
+    assert inherited["dns_query"]["default_resolvers"] == [
+        {"resolver": "1.1.1.1", "weight": None},
+    ]
+
+
+def test_url_source_reader_receives_effective_fetch_timeout(
+    source_config_payload: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use the per-source override and inherited timeout when fetching URLs."""
+    inherited_url = "https://example.invalid/inherit.txt"
+    source_config_payload["sources"][1]["input"] = {
+        "type": "url",
+        "location": inherited_url,
+    }
+    http_get = Mock(return_value=Mock(text="example.org\n"))
+    monkeypatch.setattr("workflow_pipeline.prepare.sources.jobs.requests.get", http_get)
+    config = PipelineConfigLoader().load_payload(
+        source_config_payload,
+        config_namespace="sample",
+        config_path=tmp_path / "sample.yaml",
+    )
+
+    jobs = SourceJobFactory().build_jobs(config, source_root=tmp_path)
+
+    assert [job.lines for job in jobs] == [["example.org\n"], ["example.org\n"]]
+    assert http_get.call_args_list == [
+        call("https://example.invalid/override.txt", timeout=12.0),
+        call(inherited_url, timeout=45.0),
+    ]
 
 
 def test_sources_inherit_stage_cache_ttls_independently(
     source_config_payload: dict[str, Any], tmp_path: Path
 ) -> None:
     """Keep stage TTL defaults and explicit source overrides independent."""
-    domain_processing = source_config_payload["domain_processing"]
-    fallback = domain_processing["fallback_settings"]
-    override = domain_processing["sources"][0]["settings"]
+    fallback = source_config_payload["worker"]["defaults"]
+    override = source_config_payload["sources"][0]["settings"]["worker"]
     fallback["delegation"] = {"cache_ttl_days": {"actionable": 12}}
     fallback["host_resolution"]["cache_ttl_days"] = {"resolved": 7, "nodata": 0}
     fallback["ip_location"] = {"cache_ttl_days": 3}
@@ -95,7 +130,7 @@ def test_sources_inherit_stage_cache_ttls_independently(
         config_namespace="sample",
         config_path=tmp_path / "sample.yaml",
     )
-    overridden, inherited = config["domain_processing"]["sources"]
+    overridden, inherited = config["sources"]
     assert overridden["delegation"]["cache_ttl_days"] == {"actionable": 12, "unactionable": 0}
     assert inherited["delegation"]["cache_ttl_days"] == {"actionable": 12, "unactionable": 1}
     assert overridden["host_resolution"]["cache_ttl_days"] == {
@@ -111,7 +146,11 @@ def test_sources_inherit_stage_cache_ttls_independently(
     ("obsolete_fields", "error_location"),
     [
         ({"cache": {}}, "cache"),
-        ({"worker_runtime": {"cache": {}}}, r"worker_runtime\.cache"),
+        ({"worker_runtime": {}}, "worker_runtime"),
+        ({"worker": {"runtime": {"cache": {}}}}, r"worker\.runtime\.cache"),
+        ({"domain_processing": {"sources": []}}, "domain_processing"),
+        ({"output": {}}, "output"),
+        ({"manual_inputs": {}}, "manual_inputs"),
         ({"runtime": {"stage_concurrency": {}}}, "runtime"),
         ({"defaults": {}}, "defaults"),
         ({"sources": []}, "sources"),
@@ -135,13 +174,15 @@ def test_config_rejects_obsolete_top_level_fields(
         )
 
 
-@pytest.mark.parametrize(("old_key", "value"), [("defaults", {}), ("entries", [])])
-def test_domain_processing_rejects_legacy_child_keys(
-    source_config_payload: dict[str, Any], tmp_path: Path, old_key: str, value: object,
+@pytest.mark.parametrize(
+    ("stage", "wrong_field"), [("prepare", "dns_query"), ("worker", "fetch")],
+)
+def test_defaults_reject_fields_owned_by_another_stage(
+    source_config_payload: dict[str, Any], tmp_path: Path, stage: str, wrong_field: str,
 ) -> None:
-    """Require the canonical keys within the domain processing section."""
-    source_config_payload["domain_processing"][old_key] = value
-    with pytest.raises(ValueError, match=rf"^domain_processing\.{old_key}:"):
+    """Validate per-source defaults under the stage that owns them."""
+    source_config_payload[stage]["defaults"][wrong_field] = {}
+    with pytest.raises(ValueError, match=rf"^{stage}\.defaults\.{wrong_field}:"):
         PipelineConfigLoader().load_payload(
             source_config_payload,
             config_namespace="sample",
@@ -166,29 +207,43 @@ def test_cache_ttl_days_must_not_be_negative(
 
 
 @pytest.mark.parametrize(
-    "field_name",
-    ["fetch", "dns_query", "delegation", "host_resolution", "ip_location"],
+    ("model", "field_name"),
+    [
+        (PrepareSourceSettings, "fetch"),
+        (WorkerSourceSettings, "dns_query"),
+        (WorkerSourceSettings, "delegation"),
+        (WorkerSourceSettings, "host_resolution"),
+        (WorkerSourceSettings, "ip_location"),
+    ],
 )
-def test_fallback_settings_reject_explicit_null_mapping_sections(field_name: str) -> None:
-    """Fallback sections must be mappings when explicitly supplied."""
+def test_stage_defaults_reject_explicit_null_mapping_sections(
+    model: type[BaseModel], field_name: str,
+) -> None:
+    """Stage default sections must be mappings when explicitly supplied."""
     with pytest.raises(ValueError):
-        FallbackSettings.model_validate({field_name: None})
+        model.model_validate({field_name: None})
 
 
 @pytest.mark.parametrize(
-    "field_name",
-    ["fetch", "dns_query", "delegation", "host_resolution", "ip_location"],
+    ("stage", "field_name"),
+    [
+        ("prepare", "fetch"),
+        ("worker", "dns_query"),
+        ("worker", "delegation"),
+        ("worker", "host_resolution"),
+        ("worker", "ip_location"),
+    ],
 )
 def test_source_overrides_reject_explicit_null_mapping_sections(
-    field_name: str,
+    stage: str, field_name: str,
 ) -> None:
     """Optional source override sections must be omitted or mappings."""
-    with pytest.raises(ValueError, match=rf"settings\.{field_name}"):
+    with pytest.raises(ValueError, match=rf"settings\.{stage}\.{field_name}"):
         SourceOverrideConfig.model_validate(
             {
                 "id": "source",
                 "input": {"type": "file", "location": "source.txt"},
-                "settings": {field_name: None},
+                "settings": {stage: {field_name: None}},
             }
         )
 
@@ -211,7 +266,16 @@ def test_source_rejects_flat_processing_settings(field_name: str) -> None:
 
 @pytest.mark.parametrize(
     ("settings", "error"),
-    [(None, "valid dictionary"), ({"unexpected": {}}, r"settings\.unexpected")],
+    [
+        (None, "valid dictionary"),
+        ({"prepare": None}, r"settings\.prepare"),
+        ({"worker": None}, r"settings\.worker"),
+        ({"fetch": {}}, r"settings\.fetch"),
+        ({"dns_query": {}}, r"settings\.dns_query"),
+        ({"worker": {"runtime": {}}}, r"settings\.worker\.runtime"),
+        ({"prepare": {"manual_inputs": {}}}, r"settings\.prepare\.manual_inputs"),
+        ({"unexpected": {}}, r"settings\.unexpected"),
+    ],
 )
 def test_explicit_source_settings_require_a_strict_mapping(
     settings: object, error: str

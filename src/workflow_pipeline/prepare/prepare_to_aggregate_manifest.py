@@ -19,7 +19,7 @@ from pydantic import (
 from workflow_pipeline.config_namespace import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.handoff_io import read_csv, read_yaml, write_csv, write_yaml
 from workflow_pipeline.paths.layout import PathLayout
-from workflow_pipeline.prepare.config.models import validate_unique_output_paths
+from workflow_pipeline.pipeline_run.config_schema import validate_unique_output_paths
 from workflow_pipeline.worker.output.rows import IPLocationOutputFields
 
 
@@ -104,6 +104,23 @@ class AggregateOutputSpec(PrepareAggregateModel):
         """Resolve configured filtered outputs in the publish worktree."""
         publish_root = PathLayout(state_root).output.publish_worktree_root()
         return [(publish_root / Path(item.path), item.format) for item in self.filtered]
+
+
+def aggregate_output_spec_from_config(
+    *, config_name: str, output_config: dict[str, Any]
+) -> AggregateOutputSpec:
+    """Project configured outputs and run paths into the aggregate handoff."""
+    paths = PathLayout(Path(".")).aggregate_paths(config_name=config_name)
+    return AggregateOutputSpec.model_validate(
+        {
+            "filtered": output_config["filtered"],
+            "unactionable": output_config["unactionable"],
+            "review": output_config["review"],
+            "audit": paths.raw_audit.as_posix(),
+            "log": paths.runtime_log.as_posix(),
+            "cache": paths.cache.as_posix(),
+        }
+    )
 
 
 @with_config(ConfigDict(extra="forbid"))

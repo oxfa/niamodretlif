@@ -9,7 +9,7 @@ import pytest
 
 from tests.support.handoff_test_support import downstream_source, file_source_payloads
 
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
 
 
@@ -22,14 +22,16 @@ def _prepare(
 
     config = PipelineConfigLoader().load_payload(
         {
+            "aggregate": {
                 "output": {
-                "filtered": [
-                    {"path": "output/filtered/fixture.txt", "format": "plain"}
-                ],
-                "review": "output/review/fixture.csv",
-                "unactionable": "output/unactionable/fixture.txt",
+                    "filtered": [
+                        {"path": "output/filtered/fixture.txt", "format": "plain"}
+                    ],
+                    "review": "output/review/fixture.csv",
+                    "unactionable": "output/unactionable/fixture.txt",
+                },
             },
-            "domain_processing": {"sources": source_payloads},
+            "sources": source_payloads,
         },
         config_namespace="fixture",
         config_path=tmp_path / "fixture.yaml",
@@ -49,16 +51,20 @@ def test_repeated_input_conflicts_on_ip_enablement_when_host_resolution_is_enabl
                     "id": "one",
                     "content": "ads.example.com\n",
                     "settings": {
-                        "host_resolution": {"enabled": True},
-                        "ip_location": {"enabled": True},
+                        "worker": {
+                            "host_resolution": {"enabled": True},
+                            "ip_location": {"enabled": True},
+                        },
                     },
                 },
                 {
                     "id": "two",
                     "content": "ads.example.com\n",
                     "settings": {
-                        "host_resolution": {"enabled": True},
-                        "ip_location": {"enabled": False},
+                        "worker": {
+                            "host_resolution": {"enabled": True},
+                            "ip_location": {"enabled": False},
+                        },
                     },
                 },
             ],
@@ -76,7 +82,9 @@ def test_same_delegation_root_rejects_conflicting_cache_ttls(tmp_path: Path) -> 
                     "id": "two",
                     "content": "mail.example.com\n",
                     "settings": {
-                        "delegation": {"cache_ttl_days": {"actionable": 2}},
+                        "worker": {
+                            "delegation": {"cache_ttl_days": {"actionable": 2}},
+                        },
                     },
                 },
             ],
@@ -99,14 +107,18 @@ def test_host_resolution_ttl_agreement_uses_exact_hostname_and_resolver(
             "id": "one",
             "content": f"{first_host}\n",
             "settings": {
-                "host_resolution": {"enabled": True},
+                "worker": {
+                    "host_resolution": {"enabled": True},
+                },
             },
         },
         {
             "id": "two",
             "content": "www.example.com\n",
             "settings": {
-                "host_resolution": settings,
+                "worker": {
+                    "host_resolution": settings,
+                },
             },
         },
     ]
@@ -130,16 +142,20 @@ def test_repeated_input_conflicts_on_enabled_ip_location_settings(
                     "id": "one",
                     "content": "ads.example.com\n",
                     "settings": {
-                        "host_resolution": {"enabled": True},
-                        "ip_location": {"enabled": True, "timeout": 2.0},
+                        "worker": {
+                            "host_resolution": {"enabled": True},
+                            "ip_location": {"enabled": True, "timeout": 2.0},
+                        },
                     },
                 },
                 {
                     "id": "two",
                     "content": "ads.example.com\n",
                     "settings": {
-                        "host_resolution": {"enabled": True},
-                        "ip_location": {"enabled": True, "timeout": 4.0},
+                        "worker": {
+                            "host_resolution": {"enabled": True},
+                            "ip_location": {"enabled": True, "timeout": 4.0},
+                        },
                     },
                 },
             ],
@@ -157,16 +173,20 @@ def test_disabled_ip_location_ignores_unused_profile_differences(
                 "id": "one",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "host_resolution": {"enabled": True},
-                    "ip_location": {"enabled": False, "timeout": 2.0},
+                    "worker": {
+                        "host_resolution": {"enabled": True},
+                        "ip_location": {"enabled": False, "timeout": 2.0},
+                    },
                 },
             },
             {
                 "id": "two",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "host_resolution": {"enabled": True},
-                    "ip_location": {"enabled": False, "timeout": 4.0},
+                    "worker": {
+                        "host_resolution": {"enabled": True},
+                        "ip_location": {"enabled": False, "timeout": 4.0},
+                    },
                 },
             },
         ],
@@ -212,9 +232,11 @@ def test_repeated_subdomain_ignores_registrable_root_www_selector_difference(
                 "id": "one",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "host_resolution": {
-                        "enabled": True,
-                        "resolve_www_for_registrable_domain": True,
+                    "worker": {
+                        "host_resolution": {
+                            "enabled": True,
+                            "resolve_www_for_registrable_domain": True,
+                        },
                     },
                 },
             },
@@ -222,9 +244,11 @@ def test_repeated_subdomain_ignores_registrable_root_www_selector_difference(
                 "id": "two",
                 "content": "ads.example.com\n",
                 "settings": {
-                    "host_resolution": {
-                        "enabled": True,
-                        "resolve_www_for_registrable_domain": False,
+                    "worker": {
+                        "host_resolution": {
+                            "enabled": True,
+                            "resolve_www_for_registrable_domain": False,
+                        },
                     },
                 },
             },
@@ -249,9 +273,11 @@ def test_repeated_registrable_root_conflicts_on_www_selector_difference(
                     "id": "one",
                     "content": "example.com\n",
                     "settings": {
-                        "host_resolution": {
-                            "enabled": True,
-                            "resolve_www_for_registrable_domain": True,
+                        "worker": {
+                            "host_resolution": {
+                                "enabled": True,
+                                "resolve_www_for_registrable_domain": True,
+                            },
                         },
                     },
                 },
@@ -259,9 +285,11 @@ def test_repeated_registrable_root_conflicts_on_www_selector_difference(
                     "id": "two",
                     "content": "example.com\n",
                     "settings": {
-                        "host_resolution": {
-                            "enabled": True,
-                            "resolve_www_for_registrable_domain": False,
+                        "worker": {
+                            "host_resolution": {
+                                "enabled": True,
+                                "resolve_www_for_registrable_domain": False,
+                            },
                         },
                     },
                 },

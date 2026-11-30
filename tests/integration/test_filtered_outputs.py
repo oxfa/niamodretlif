@@ -20,11 +20,10 @@ from workflow_pipeline.prepare.assignment import (
     PreparedBatchPlanningInputs,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
-    aggregate_output_spec_from_config,
 )
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
-from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
-from workflow_pipeline.prepare.config.models import OutputConfig
+from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.aggregate.config import OutputConfig
 from workflow_pipeline.prepare.models import (
     PreparedInputDomainPlan,
     PreparedInputSet,
@@ -34,9 +33,10 @@ from workflow_pipeline.prepare.models import (
 )
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
+    aggregate_output_spec_from_config,
     load_prepare_aggregate_manifest_for_batch,
 )
-from workflow_pipeline.prepare.delegation import (
+from workflow_pipeline.worker.profiles import (
     effective_delegation_profile,
     effective_host_resolution_profile,
     effective_ip_location_profile,
@@ -157,7 +157,7 @@ def test_source_item_handoff_requires_prepare_parse_results() -> None:
 def test_block_config_explicitly_configures_each_filtered_output(project_root: Path) -> None:
     """The block config lists every publish output at config scope."""
     config = PipelineConfigLoader().load(project_root / "config/block.yaml")
-    source = config["domain_processing"]["sources"][0]
+    source = config["sources"][0]
 
     assert source["input"]["location"] == (
         "https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/"
@@ -178,22 +178,19 @@ def test_block_config_explicitly_configures_each_filtered_output(project_root: P
     }
 
 
-def test_sample_config_inherits_defaults_and_keeps_outputs_at_root(project_root: Path) -> None:
-    """Resolve default source settings while keeping output config at root."""
+def test_sample_config_inherits_stage_defaults_and_resolves_source_override(project_root: Path) -> None:
+    """Load the example with its per-source DNS timeout and shared output paths."""
     config = PipelineConfigLoader().load(
         project_root / "config/domain-pipeline.yaml.sample"
     )
-    source = config["domain_processing"]["sources"][0]
+    source = config["sources"][0]
 
     assert config["output"]["review"] == "output/review/domain-pipeline.csv"
     assert "output" not in source
-    assert source["fetch"] == config["domain_processing"]["fallback_settings"]["fetch"]
-    assert source["delegation"] == config["domain_processing"]["fallback_settings"]["delegation"]
+    assert source["fetch"]["request_timeout"] == 30.0
+    assert source["delegation"]["retry_attempts"] == 4
+    assert source["dns_query"]["timeout"] == 20.0
     assert source["host_resolution"]["resolve_www_for_registrable_domain"] is True
-    assert (
-        config["domain_processing"]["fallback_settings"]["host_resolution"]["resolve_www_for_registrable_domain"]
-        is True
-    )
 
 
 @pytest.mark.parametrize(
@@ -574,7 +571,7 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
     prepared_inputs = PreparedInputSet(
         config={
             "config_name": "block",
-            "domain_processing": {"sources": [{"id": "block", "enabled": True}]},
+            "sources": [{"id": "block", "enabled": True}],
             "output": {
                 "filtered": [{"path": "output/filtered/block.txt", "format": "plain"}],
                 "review": "output/review/block.csv",
@@ -621,7 +618,7 @@ def test_batch_emits_empty_manifests_for_every_configured_worker(
 ) -> None:
     """Keep worker artifacts present even when no root is assigned."""
     config = PipelineConfigLoader().load(project_root / "config/block.yaml")
-    source_config = config["domain_processing"]["sources"][0]
+    source_config = config["sources"][0]
     source_job = SourceJob(
         source_id=source_config["id"],
         input_label="fixture",
@@ -715,21 +712,15 @@ def test_worker_assignment_balances_unique_input_domain_counts() -> None:
 def test_aggregate_spec_uses_only_configured_output_paths() -> None:
     """Resolve configured filtered files without a derived default output."""
     spec = aggregate_output_spec_from_config(
-        {
-            "config_name": "block",
-            "output": {
-                "filtered": [
-                    {"path": "output/filtered/block.txt", "format": "plain"},
-                    {
-                        "path": "output/filtered/block_easylist.txt",
-                        "format": "adblock",
-                    },
-                ],
-                "review": "output/review/block.csv",
-                "unactionable": "output/unactionable/block.txt",
-            },
-            "domain_processing": {"sources": [{"enabled": True}, {"enabled": True}]},
-        }
+        config_name="block",
+        output_config={
+            "filtered": [
+                {"path": "output/filtered/block.txt", "format": "plain"},
+                {"path": "output/filtered/block_easylist.txt", "format": "adblock"},
+            ],
+            "review": "output/review/block.csv",
+            "unactionable": "output/unactionable/block.txt",
+        },
     )
 
     assert [(item.path, item.format) for item in spec.filtered] == [
@@ -744,9 +735,9 @@ def test_config_requires_at_least_one_filtered_output(project_root: Path) -> Non
     """Require each config to define at least one filtered output."""
     config_path = project_root / "config/block.yaml"
     payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    payload["output"]["filtered"] = []
+    payload["aggregate"]["output"]["filtered"] = []
 
-    with pytest.raises(ValueError, match="output.filtered"):
+    with pytest.raises(ValueError, match=r"aggregate\.output\.filtered"):
         PipelineConfigLoader().load_payload(
             payload,
             config_namespace="block",
@@ -763,11 +754,12 @@ def test_additional_filtered_outputs_are_not_sent_to_worker_runtime(
 ) -> None:
     """Keep aggregate-only filtered output settings out of worker manifests."""
     config = PipelineConfigLoader().load(project_root / config_path)
-    source_config = config["domain_processing"]["sources"][0]
+    source_config = config["sources"][0]
     entry = DomainEntry(host="ads.example.com", registrable_domain="example.com")
     manifests = WorkerAssignmentPlanner().build_worker_manifests(
         WorkerManifestBuildRequest(
-            config=config,
+            config_name=config["config_name"],
+            runtime=config["worker_runtime"],
             batch_id="batch",
             worker_ids=["worker-1"],
             worker_root_plans={
