@@ -24697,6 +24697,7 @@
 ||a.dxzy163.com^
 ||direct-collect.dy-api.com^
 ||direct-collect.dy-api.eu^
+||dy886.cn^
 ||dyblpgaiomtdv.online^
 ||dybutryvnbsxc.website^
 ||dydab.com^
@@ -67584,6 +67585,7 @@
 ||tracking.searchmarketing.com^
 ||searchmarquis.com^
 ||searchmulty.com^
+||searchpeack.com^
 ||searchresultsworld.com^
 ||searchsecurer.com^
 ||beacon.searchspring.io^
@@ -81067,6 +81069,7 @@
 ||vmm-satellite1.com^
 ||vmmcdn.com^
 ||vmmimgei.com^
+||vmmpxl.com^
 ||vmn05pnuh.com^
 ||vmnerjogspeax.site^
 ||vmngxjiczmmzm.site^
@@ -83017,6 +83020,7 @@
 ||whbfbktmafnff.space^
 ||whblfbsdkgt.com^
 ||whbmy.com^
+||whdafei.com^
 ||wheceelt.net^
 ||b.whee.ly^
 ||wheel-of-fortune-prod.com^
