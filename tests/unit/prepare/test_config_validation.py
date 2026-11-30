@@ -27,7 +27,6 @@ def test_version_error_lists_all_top_level_config_sections(tmp_path: Path) -> No
             {"version": 1},
             config_namespace="sample",
             config_path=tmp_path / "sample.yaml",
-            validate_runtime_credentials=False,
         )
 
 

@@ -34,7 +34,6 @@ def _prepare(
         },
         config_namespace="fixture",
         config_path=tmp_path / "fixture.yaml",
-        validate_runtime_credentials=False,
     )
     return PreparationPlanner(source_root=tmp_path).prepare_config(config)
 

@@ -27,7 +27,6 @@ def test_manual_input_category_directories_are_configurable(
         payload,
         config_namespace="direct",
         config_path=config_path,
-        validate_runtime_credentials=False,
     )
     directories = config["manual_inputs"]
     expected_hosts = {

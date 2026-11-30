@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 
@@ -20,7 +19,7 @@ def is_iso_subdivision_code(value: str) -> bool:
 
 
 class IPLocationConfigPolicy:
-    """Validate IP-location provider selection, credentials, and region rules."""
+    """Validate IP-location provider selection and region rules."""
 
     def requires_region_lookup(self, ip_location_payload: dict[str, Any]) -> bool:
         """Return whether the policy requires region-capable IP-location lookup."""
@@ -42,29 +41,6 @@ class IPLocationConfigPolicy:
         )
         ip_location_payload["effective_provider"] = self.effective_provider_name(
             ip_location_payload
-        )
-
-    def validate_provider_credentials(
-        self, ip_location_payload: dict[str, Any], *, source_label: str
-    ) -> None:
-        """Validate runtime credential requirements for one source."""
-        if "token" in ip_location_payload:
-            raise ValueError(
-                f"{source_label} ip_location.token is unsupported; provide "
-                "IP_LOCATION_IPINFO_TOKEN through the runtime environment"
-            )
-        if not bool(ip_location_payload.get("enabled")):
-            return
-        if (
-            str(ip_location_payload.get("effective_provider", ""))
-            != IP_LOCATION_PROVIDER_IPINFO_LITE
-        ):
-            return
-        if os.environ.get("IP_LOCATION_IPINFO_TOKEN", "").strip():
-            return
-        raise ValueError(
-            f"{source_label} ip location requires IP_LOCATION_IPINFO_TOKEN because "
-            "effective_provider resolved to ipinfo_lite"
         )
 
     def validate_ip_locationjs_region_rules(

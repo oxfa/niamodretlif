@@ -52,9 +52,7 @@ class PipelineConfigLoader:
     def __init__(self, normalizer: ConfigNormalizer | None = None) -> None:
         self.normalizer = normalizer or ConfigNormalizer()
 
-    def load(
-        self, path: Path, *, validate_runtime_credentials: bool = True
-    ) -> dict[str, Any]:
+    def load(self, path: Path) -> dict[str, Any]:
         """Load and validate one version 2 YAML configuration file."""
         config_namespace = config_namespace_from_path(path)
         payload = _load_yaml_payload(path)
@@ -62,7 +60,6 @@ class PipelineConfigLoader:
             payload,
             config_namespace=config_namespace,
             config_path=path,
-            validate_runtime_credentials=validate_runtime_credentials,
         )
 
     def load_payload(
@@ -71,7 +68,6 @@ class PipelineConfigLoader:
         *,
         config_namespace: str,
         config_path: Path,
-        validate_runtime_credentials: bool,
     ) -> dict[str, Any]:
         """Validate and normalize an already-loaded version 2 config payload."""
         if payload.get("version") != 2:
@@ -87,10 +83,4 @@ class PipelineConfigLoader:
             raw_config,
             config_namespace=config_namespace,
             config_path=config_path,
-            validate_runtime_credentials=validate_runtime_credentials,
         )
-
-
-def load_config_without_runtime_credentials(path: Path) -> dict[str, Any]:
-    """Load config while skipping runtime credential checks for preparation/tests."""
-    return PipelineConfigLoader().load(path, validate_runtime_credentials=False)

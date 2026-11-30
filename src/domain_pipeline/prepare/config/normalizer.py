@@ -107,7 +107,6 @@ class ConfigNormalizer:
         *,
         config_namespace: str,
         config_path: Path,
-        validate_runtime_credentials: bool,
     ) -> dict[str, Any]:
         """Return the runtime-ready normalized config payload."""
         defaults_payload = raw_config.defaults.model_dump()
@@ -143,8 +142,4 @@ class ConfigNormalizer:
             self.ip_location_policy.validate_ip_locationjs_region_rules(
                 source["ip_location"], source_label=f"sources[{source['id']!r}]"
             )
-            if source["enabled"] and validate_runtime_credentials:
-                self.ip_location_policy.validate_provider_credentials(
-                    source["ip_location"], source_label=f"sources[{source['id']!r}]"
-                )
         return normalized_payload

@@ -23,10 +23,7 @@ from domain_pipeline.prepare.assignment import (
     aggregate_output_spec_from_config,
 )
 from domain_pipeline.prepare.batch_writer import PreparedBatchWriter
-from domain_pipeline.prepare.config.loader import (
-    PipelineConfigLoader,
-    load_config_without_runtime_credentials,
-)
+from domain_pipeline.prepare.config.loader import PipelineConfigLoader
 from domain_pipeline.prepare.config.models import OutputConfig
 from domain_pipeline.prepare.models import (
     PreparedInputDomainPlan,
@@ -159,7 +156,7 @@ def test_source_item_handoff_requires_prepare_parse_results() -> None:
 
 def test_block_config_explicitly_configures_each_filtered_output(project_root: Path) -> None:
     """The block config lists every publish output at config scope."""
-    config = load_config_without_runtime_credentials(project_root / "config/block.yaml")
+    config = PipelineConfigLoader().load(project_root / "config/block.yaml")
     source = config["sources"][0]
 
     assert source["input"]["location"] == (
@@ -183,7 +180,7 @@ def test_block_config_explicitly_configures_each_filtered_output(project_root: P
 
 def test_sample_config_inherits_defaults_and_keeps_outputs_at_root(project_root: Path) -> None:
     """Resolve default source settings while keeping output config at root."""
-    config = load_config_without_runtime_credentials(
+    config = PipelineConfigLoader().load(
         project_root / "config/domain-pipeline.yaml.sample"
     )
     source = config["sources"][0]
@@ -623,7 +620,7 @@ def test_batch_emits_empty_manifests_for_every_configured_worker(
     tmp_path: Path, project_root: Path,
 ) -> None:
     """Keep worker artifacts present even when no root is assigned."""
-    config = load_config_without_runtime_credentials(project_root / "config/block.yaml")
+    config = PipelineConfigLoader().load(project_root / "config/block.yaml")
     source_config = config["sources"][0]
     source_job = SourceJob(
         source_id=source_config["id"],
@@ -757,7 +754,6 @@ def test_config_requires_at_least_one_filtered_output(project_root: Path) -> Non
             payload,
             config_namespace="block",
             config_path=config_path,
-            validate_runtime_credentials=False,
         )
 
 
@@ -769,7 +765,7 @@ def test_additional_filtered_outputs_are_not_sent_to_worker_runtime(
     config_path: str, project_root: Path,
 ) -> None:
     """Keep aggregate-only filtered output settings out of worker manifests."""
-    config = load_config_without_runtime_credentials(project_root / config_path)
+    config = PipelineConfigLoader().load(project_root / config_path)
     source_config = config["sources"][0]
     entry = DomainEntry(host="ads.example.com", registrable_domain="example.com")
     manifests = WorkerAssignmentPlanner().build_worker_manifests(

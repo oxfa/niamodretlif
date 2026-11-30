@@ -46,7 +46,6 @@ def _config(
         payload,
         config_namespace="fixture",
         config_path=tmp_path / "fixture.yaml",
-        validate_runtime_credentials=False,
     )
 
 

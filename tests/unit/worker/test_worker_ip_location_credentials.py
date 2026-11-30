@@ -1,43 +1,30 @@
-"""Focused env-only credential validation for worker IP-location profiles."""
+"""Verify Worker treats authentication failures during actual lookups as fatal."""
 
-from __future__ import annotations
+from unittest.mock import Mock
 
 import pytest
+import requests
 
-from domain_pipeline.worker.ip_location.constants import IP_LOCATION_PROVIDER_IPINFO_LITE
-from domain_pipeline.worker.ip_location.policy import IPLocationConfigPolicy
-
-
-def test_ip_location_token_field_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """IP location token field is rejected."""
-    monkeypatch.delenv("IP_LOCATION_IPINFO_TOKEN", raising=False)
-
-    with pytest.raises(ValueError, match="ip_location.token is unsupported"):
-        IPLocationConfigPolicy().validate_provider_credentials(
-            {
-                "enabled": True,
-                "effective_provider": IP_LOCATION_PROVIDER_IPINFO_LITE,
-                "token": "config-secret",
-            },
-            source_label="source",
-        )
+from domain_pipeline.worker.ip_location.providers import (
+    FatalIPLocationCredentialError,
+    IPInfoLiteProvider,
+)
 
 
-def test_ipinfo_credentials_are_read_from_environment_only(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("ips", [["192.0.2.1"], ["192.0.2.1", "192.0.2.2"]])
+def test_ipinfo_worker_lookup_rejects_invalid_credentials(
+    status: int, ips: list[str]
 ) -> None:
-    """IPinfo credentials are read from environment only."""
-    payload = {
-        "enabled": True,
-        "effective_provider": IP_LOCATION_PROVIDER_IPINFO_LITE,
-    }
-    monkeypatch.delenv("IP_LOCATION_IPINFO_TOKEN", raising=False)
-    with pytest.raises(ValueError, match="requires IP_LOCATION_IPINFO_TOKEN"):
-        IPLocationConfigPolicy().validate_provider_credentials(
-            payload, source_label="source"
-        )
+    """Authentication failures are fatal for single and bulk requests."""
+    response = requests.Response()
+    response.status_code = status
+    session = Mock()
+    session.get.return_value = response
+    session.post.return_value = response
+    provider = IPInfoLiteProvider(session=session, token="fixture-token")
 
-    monkeypatch.setenv("IP_LOCATION_IPINFO_TOKEN", "runtime-secret")
-    IPLocationConfigPolicy().validate_provider_credentials(
-        payload, source_label="source"
-    )
+    with pytest.raises(FatalIPLocationCredentialError, match=f"HTTP {status}"):
+        provider.lookup_ips(ips)
+    assert len(session.mock_calls) == 1
+    assert "?token=fixture-token" in session.mock_calls[0].args[0]

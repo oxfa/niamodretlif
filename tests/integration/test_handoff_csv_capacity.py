@@ -15,7 +15,7 @@ from tests.support.worker_result_support import successful_worker_status
 from domain_pipeline.paths import PathLayout
 from domain_pipeline.pipeline_run.artifact_correlation import validate_archive
 from domain_pipeline.prepare.batch_writer import PreparedBatchWriter
-from domain_pipeline.prepare.config.loader import load_config_without_runtime_credentials
+from domain_pipeline.prepare.config.loader import PipelineConfigLoader
 from domain_pipeline.prepare.config.models import InputConfig
 from domain_pipeline.prepare.planner import PreparationPlanner
 from domain_pipeline.prepare.prepare_to_aggregate_manifest import (
@@ -36,7 +36,7 @@ def test_public_suffix_item_preserves_provenance_without_review(
         label = "x" * 131073
         source = tmp_path / "source.txt"
         source.write_text("com\n", encoding="utf-8")
-        config = load_config_without_runtime_credentials(project_root / "config/block.yaml")
+        config = PipelineConfigLoader().load(project_root / "config/block.yaml")
         config["sources"] = config["sources"][:1]
         config["sources"][0]["input"] = InputConfig(
             type="file", location=str(source), format="plain", label=label

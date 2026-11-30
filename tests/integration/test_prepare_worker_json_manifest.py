@@ -15,7 +15,7 @@ from domain_pipeline.prepare.assignment import (
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
 )
-from domain_pipeline.prepare.config.loader import load_config_without_runtime_credentials
+from domain_pipeline.prepare.config.loader import PipelineConfigLoader
 from domain_pipeline.prepare.delegation import (
     effective_delegation_profile,
     effective_host_resolution_profile,
@@ -46,7 +46,7 @@ PROFILE_MODELS = {
 @pytest.fixture(name="profile_values")
 def fixture_profile_values(project_root: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Provide distinct effective profile values for projection tests."""
-    config = load_config_without_runtime_credentials(project_root / "config/direct.yaml")
+    config = PipelineConfigLoader().load(project_root / "config/direct.yaml")
     source = config["sources"][0]
     return config, {
         "delegation": effective_delegation_profile(source),

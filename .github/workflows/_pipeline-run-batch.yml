@@ -45,7 +45,6 @@ jobs:
       PIPELINE_RUN_MAX_PARALLEL_WORKERS: ${{ vars.PIPELINE_RUN_MAX_PARALLEL_WORKERS }}
       PIPELINE_PUBLISH_TARGET_BRANCH: ${{ vars.PIPELINE_PUBLISH_TARGET_BRANCH }}
       PIPELINE_MAX_RUNTIME_SECONDS: ${{ vars.PIPELINE_MAX_RUNTIME_SECONDS }}
-      IP_LOCATION_IPINFO_TOKEN: ${{ secrets.IPINFO_API_TOKEN }}
     steps:
       - name: Identify preparation batch
         id: identity
@@ -87,6 +86,55 @@ jobs:
           # Default publishes go to main; the repository variable can override it.
           echo "target_branch=${PIPELINE_PUBLISH_TARGET_BRANCH:-main}" >> "$GITHUB_OUTPUT"
           echo "source_sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Check configured API tokens
+        env:
+          IPINFO_API_TOKEN: ${{ secrets.IPINFO_API_TOKEN }}
+          PIPELINE_PUBLISH_TOKEN: ${{ secrets.PIPELINE_PUBLISH_TOKEN }}
+        run: |
+          set -eo pipefail
+          {
+            check_api_token() {
+              local secret_name="$1" token="$2" endpoint="$3" response_check="$4"
+              local response http_status
+              if [ -z "$token" ]; then return 0; fi
+
+              token="${token#"${token%%[![:space:]]*}"}"
+              token="${token%"${token##*[![:space:]]}"}"
+              if [[ -z "$token" || "$token" == *[[:space:]]* ]]; then
+                printf 'Could not verify %s (expected one nonempty token).\n' "$secret_name" >&2
+                return 1
+              fi
+
+              # Use stdin for the header so curl's arguments contain no token.
+              if response=$(printf 'Authorization: Bearer %s\n' "$token" |
+                curl -q --silent --header @- --max-time 10 \
+                  --write-out '\n%{response_code}' "$endpoint"); then
+                http_status="${response##*$'\n'}"
+              else
+                printf 'Could not verify %s (curl exit %s).\n' "$secret_name" "$?" >&2
+                return 1
+              fi
+              if [ "$http_status" != 200 ]; then
+                printf 'Could not verify %s (HTTP %s).\n' "$secret_name" "$http_status" >&2
+                return 1
+              fi
+              if ! jq -se "length == 1 and (.[0] | $response_check)" \
+                >/dev/null 2>&1 <<< "${response%$'\n'*}"; then
+                printf 'Could not verify %s (unexpected response).\n' "$secret_name" >&2
+                return 1
+              fi
+              printf 'Verified %s.\n' "$secret_name"
+            }
+
+            probe_status=0
+            check_api_token IPINFO_API_TOKEN "$IPINFO_API_TOKEN" \
+              https://api.ipinfo.io/lite/1.1.1.1 \
+              'type == "object" and (.country_code | type == "string" and length > 0)' || probe_status=1
+            check_api_token PIPELINE_PUBLISH_TOKEN "$PIPELINE_PUBLISH_TOKEN" \
+              "${GITHUB_API_URL}/rate_limit" \
+              'type == "object" and (.resources.core.limit | type == "number")' || probe_status=1
+            exit "$probe_status"
+          } 2>&1 | tee -a validate-settings.log
       - name: Build committed batch state
         id: batch
         run: |

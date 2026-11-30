@@ -13,7 +13,7 @@ from domain_pipeline.pipeline_run.handoffs import (
     HandoffRequest, restore_handoff, stage_handoff, stage_worker_inputs, validate_worker_inputs,
 )
 from domain_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
-from domain_pipeline.prepare.config.loader import load_config_without_runtime_credentials
+from domain_pipeline.prepare.config.loader import PipelineConfigLoader
 from domain_pipeline.prepare.models import PreparedInputSet, PreparedSources
 from domain_pipeline.prepare.planner import PreparationPlanner
 from domain_pipeline.prepare.sources.jobs import SourceJob
@@ -27,7 +27,7 @@ def write_prepared_batch(
     prepare_root: Path, *, config_name: str, worker_ids: list[str]
 ) -> PreparedBatch:
     """Write preparation output for a local source and its Worker assignments."""
-    config = load_config_without_runtime_credentials(
+    config = PipelineConfigLoader().load(
         PROJECT_ROOT / "config" / f"{config_name}.yaml"
     )
     source_config = config["sources"][0]
