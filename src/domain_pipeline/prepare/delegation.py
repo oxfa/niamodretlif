@@ -56,6 +56,7 @@ def effective_delegation_profile(source_config: dict[str, Any]) -> dict[str, Any
             "timeout": None,
             "query_rate_limit": None,
             "retry_attempts": behavior["retry_attempts"],
+            "cache_ttl_days": dict(source_config["delegation"]["cache_ttl_days"]),
         },
     }
 
@@ -78,6 +79,7 @@ def effective_host_resolution_profile(
         "retry_backoff_base_seconds": behavior["retry_backoff_base_seconds"],
         "query_rate_limit": behavior["query_rate_limit"],
         "retry_attempts": host_config["retry_attempts"],
+        "cache_ttl_days": dict(host_config["cache_ttl_days"]),
         "ecs": dict(host_config["ecs"]),
         "resolve_www_for_registrable_domain": host_config[
             "resolve_www_for_registrable_domain"

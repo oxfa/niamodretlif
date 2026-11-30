@@ -13,7 +13,7 @@ from domain_pipeline.worker.ip_location.policy import IPLocationConfigPolicy
 
 
 class ConfigNormalizer:
-    """Merge defaults, source overrides, cache defaults, and IP-location effective fields."""
+    """Apply fallback settings and resolve effective stage settings per source."""
 
     def __init__(
         self, *, ip_location_policy: IPLocationConfigPolicy | None = None
@@ -60,12 +60,6 @@ class ConfigNormalizer:
         if host_resolution.get("enabled") is None:
             host_resolution["enabled"] = bool(source_payload["ip_location"]["enabled"])
 
-    def finalize_cache_defaults(self, cache_payload: dict[str, Any]) -> None:
-        """Apply host-resolution cache TTL defaults to normalized settings."""
-        host_ttls = cache_payload["host_resolution_ttl_days"]
-        if host_ttls.get("resolved") is None:
-            host_ttls["resolved"] = 1
-
     def format_validation_error(self, exc: ValidationError) -> str:
         """Return the first pydantic validation error as an actionable path."""
         error = exc.errors()[0]
@@ -76,15 +70,15 @@ class ConfigNormalizer:
     def normalize_sources(
         self,
         *,
-        raw_config: models.RawPipelineConfig,
-        defaults_payload: dict[str, Any],
+        sources: list[models.SourceOverrideConfig],
+        fallback_settings: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        """Return source configs after applying defaults and derived DNS settings."""
+        """Return source configs after applying fallback and derived DNS settings."""
         normalized_sources: list[dict[str, Any]] = []
         seen_source_id_values: set[str] = set()
-        for source in raw_config.sources:
+        for source in sources:
             source_payload = self.explicit_model_dump(source)
-            merged_source = self.merge_nested(defaults_payload, source_payload)
+            merged_source = self.merge_nested(fallback_settings, source_payload)
             merged_source["id"] = source.id
             merged_source["enabled"] = source.enabled
             try:
@@ -109,37 +103,38 @@ class ConfigNormalizer:
         config_path: Path,
     ) -> dict[str, Any]:
         """Return the runtime-ready normalized config payload."""
-        defaults_payload = raw_config.defaults.model_dump()
+        fallback_settings = raw_config.domain_processing.fallback_settings.model_dump()
         normalized_sources = self.normalize_sources(
-            raw_config=raw_config,
-            defaults_payload=defaults_payload,
+            sources=raw_config.domain_processing.sources,
+            fallback_settings=fallback_settings,
         )
-        cache_payload = raw_config.cache.model_dump()
-        self.finalize_cache_defaults(cache_payload)
         try:
             normalized_config = models.NormalizedPipelineConfig.model_validate(
                 {
-                    "version": raw_config.version,
                     "config_name": config_namespace,
                     "config_path": str(config_path),
+                    "domain_processing": {
+                        "fallback_settings": fallback_settings,
+                        "sources": normalized_sources,
+                    },
                     "output": raw_config.output.model_dump(),
                     "manual_inputs": raw_config.manual_inputs.model_dump(),
-                    "defaults": defaults_payload,
-                    "runtime": raw_config.runtime.model_dump(),
-                    "cache": cache_payload,
-                    "sources": normalized_sources,
+                    "worker_runtime": raw_config.worker_runtime.model_dump(),
                 }
             )
         except ValidationError as exc:
             raise ValueError(self.format_validation_error(exc)) from exc
 
         normalized_payload = normalized_config.model_dump()
+        domain_processing = normalized_payload["domain_processing"]
         self.ip_location_policy.inject_effective_fields(
-            normalized_payload["defaults"]["ip_location"]
+            domain_processing["fallback_settings"]["ip_location"]
         )
-        for source in normalized_payload["sources"]:
-            self.ip_location_policy.inject_effective_fields(source["ip_location"])
+        for source in domain_processing["sources"]:
+            ip_location = source["ip_location"]
+            source_label = f"domain_processing.sources[{source['id']!r}]"
+            self.ip_location_policy.inject_effective_fields(ip_location)
             self.ip_location_policy.validate_ip_locationjs_region_rules(
-                source["ip_location"], source_label=f"sources[{source['id']!r}]"
+                ip_location, source_label=source_label
             )
         return normalized_payload

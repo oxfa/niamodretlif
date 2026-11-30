@@ -26,6 +26,7 @@ from domain_pipeline.worker.runtime.constants import (
     IP_LOCATION_STAGE_CONCURRENCY,
 )
 
+
 def _is_safe_relative_path(value: str, *, validate_characters: bool) -> bool:
     """Return whether a config path stays relative and inside the repository."""
     path_value = value.strip()
@@ -293,10 +294,40 @@ class DNSStageResolverConfig(StrictModel):
         )
 
 
+class DelegationTTLConfig(StrictModel):
+    """Delegation cache TTLs."""
+
+    actionable: int = 7
+    unactionable: int = 1
+
+    @field_validator("actionable", "unactionable", mode="after")
+    @classmethod
+    def _validate_ttl_days(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("delegation cache TTL values must be >= 0")
+        return value
+
+
+class HostResolutionTTLConfig(StrictModel):
+    """Cache TTLs for stable exact-host resolution outcomes."""
+
+    resolved: int = 1
+    nodata: int = 1
+    nxdomain: int = 1
+
+    @field_validator("resolved", "nodata", "nxdomain", mode="after")
+    @classmethod
+    def _validate_ttl_days(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("host-resolution cache TTL values must be >= 0")
+        return value
+
+
 class DelegationConfig(DNSStageResolverConfig):
     """Mandatory delegation resolver settings."""
 
     retry_attempts: int = 3
+    cache_ttl_days: DelegationTTLConfig = Field(default_factory=DelegationTTLConfig)
 
     @model_validator(mode="before")
     @classmethod
@@ -323,6 +354,15 @@ class HostResolutionConfig(DNSStageResolverConfig):
     retry_attempts: int = 3
     ecs: DNSECSConfig = Field(default_factory=DNSECSConfig)
     resolve_www_for_registrable_domain: bool = True
+    cache_ttl_days: HostResolutionTTLConfig = Field(default_factory=HostResolutionTTLConfig)
+
+    @field_validator("cache_ttl_days", mode="before")
+    @classmethod
+    def _normalize_resolved_ttl(cls, value: Any) -> Any:
+        """Apply the standard resolved TTL when it is explicitly null."""
+        if isinstance(value, dict) and "resolved" in value and value["resolved"] is None:
+            return {**value, "resolved": HostResolutionTTLConfig().resolved}
+        return value
 
     @field_validator("retry_attempts", mode="after")
     @classmethod
@@ -480,46 +520,6 @@ class InputConfig(StrictModel):
         return value.strip()
 
 
-class DelegationTTLConfig(StrictModel):
-    """Delegation cache TTLs."""
-
-    actionable: int = 7
-    unactionable: int = 1
-
-    @field_validator("actionable", "unactionable", mode="after")
-    @classmethod
-    def _validate_ttl_days(cls, value: int) -> int:
-        if value < 0:
-            raise ValueError("delegation cache TTL values must be >= 0")
-        return value
-
-
-class HostResolutionTTLConfig(StrictModel):
-    """Cache TTLs for stable exact-host resolution outcomes."""
-
-    resolved: int | None = None
-    nodata: int = 1
-    nxdomain: int = 1
-
-    @field_validator("resolved", "nodata", "nxdomain", mode="after")
-    @classmethod
-    def _validate_ttl_days(cls, value: int | None) -> int | None:
-        if value is not None and value < 0:
-            raise ValueError("host-resolution cache TTL values must be >= 0")
-        return value
-
-
-class CacheConfig(StrictModel):
-    """Global cache configuration."""
-
-    delegation_ttl_days: DelegationTTLConfig = Field(
-        default_factory=DelegationTTLConfig
-    )
-    host_resolution_ttl_days: HostResolutionTTLConfig = Field(
-        default_factory=HostResolutionTTLConfig
-    )
-
-
 class RuntimeStageConcurrencyMinimumsConfig(StrictModel):
     """Minimum worker-local async stage concurrency counts."""
 
@@ -546,16 +546,16 @@ class RuntimeStageConcurrencyConfig(StrictModel):
     )
 
 
-class RuntimeConfig(StrictModel):
-    """Worker-local runtime sizing settings."""
+class WorkerRuntimeConfig(StrictModel):
+    """Worker concurrency settings."""
 
     stage_concurrency: RuntimeStageConcurrencyConfig = Field(
         default_factory=RuntimeStageConcurrencyConfig
     )
 
 
-class DefaultsConfig(StrictModel):
-    """Default settings inherited by each source."""
+class FallbackSettings(StrictModel):
+    """Processing settings inherited by each source."""
 
     fetch: FetchConfig = Field(default_factory=FetchConfig)
     dns_query: DNSQueryConfig = Field(default_factory=DNSQueryConfig)
@@ -581,7 +581,7 @@ class SourceOverrideConfig(StrictModel):
     def _validate_id(cls, value: str) -> str:
         stripped = value.strip()
         if not stripped:
-            raise ValueError("sources[].id must be a non-empty string")
+            raise ValueError("source id must be a non-empty string")
         return stripped
 
 
@@ -598,39 +598,41 @@ class EffectiveSourceConfig(StrictModel):
     ip_location: IPLocationConfig = Field(default_factory=IPLocationConfig)
 
 
-class RawPipelineConfig(StrictModel):
-    """Top-level raw version 2 configuration."""
+class DomainProcessingConfig(StrictModel):
+    """Fallback processing settings and ordered source declarations."""
 
-    version: Literal[2]
-    output: OutputConfig
-    manual_inputs: ManualInputsConfig = Field(default_factory=ManualInputsConfig)
-    defaults: DefaultsConfig = Field(default_factory=DefaultsConfig)
-    runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
-    cache: CacheConfig = Field(default_factory=CacheConfig)
-    sources: list[SourceOverrideConfig] = Field(default_factory=list)
+    fallback_settings: FallbackSettings = Field(default_factory=FallbackSettings)
+    sources: list[SourceOverrideConfig] = Field(min_length=1)
+
+
+class NormalizedDomainProcessingConfig(StrictModel):
+    """Fallback settings and effective configuration for each ordered source."""
+
+    fallback_settings: FallbackSettings
+    sources: list[EffectiveSourceConfig]
 
     @model_validator(mode="after")
-    def _validate_sources(self) -> "RawPipelineConfig":
-        if not self.sources:
-            raise ValueError("config must define at least one source in sources")
+    def _validate_enabled_sources(self) -> "NormalizedDomainProcessingConfig":
+        if not any(source.enabled for source in self.sources):
+            raise ValueError("config must include at least one enabled source")
         return self
+
+
+class RawPipelineConfig(StrictModel):
+    """Top-level configuration as supplied in YAML."""
+
+    domain_processing: DomainProcessingConfig
+    output: OutputConfig
+    manual_inputs: ManualInputsConfig = Field(default_factory=ManualInputsConfig)
+    worker_runtime: WorkerRuntimeConfig = Field(default_factory=WorkerRuntimeConfig)
 
 
 class NormalizedPipelineConfig(StrictModel):
     """Final normalized configuration structure used by the runtime."""
 
-    version: Literal[2]
     config_name: str
     config_path: str
+    domain_processing: NormalizedDomainProcessingConfig
     output: OutputConfig
     manual_inputs: ManualInputsConfig = Field(default_factory=ManualInputsConfig)
-    defaults: DefaultsConfig
-    runtime: RuntimeConfig
-    cache: CacheConfig
-    sources: list[EffectiveSourceConfig]
-
-    @model_validator(mode="after")
-    def _validate_enabled_sources(self) -> "NormalizedPipelineConfig":
-        if not any(source.enabled for source in self.sources):
-            raise ValueError("config must include at least one enabled source")
-        return self
+    worker_runtime: WorkerRuntimeConfig

@@ -38,6 +38,7 @@ from domain_pipeline.routing import (
     ManualRoutingPolicy,
     TerminalRouteTransition,
 )
+from domain_pipeline.worker.host_resolution.lookup import validate_host_resolution_cache_ttls
 from domain_pipeline.worker.output.rows import (
     BaseRowRequest,
     BaseRowSourceRequest,
@@ -417,6 +418,14 @@ def _plan_input_domains(
             host_resolution_profile=host_profile,
             ip_location_profile=ip_profile,
         )
+    validate_host_resolution_cache_ttls(
+        root,
+        {
+            host: work.host_resolution_profile
+            for host, work in input_domains.items()
+            if work.host_resolution_profile is not None
+        },
+    )
     return input_domains
 
 
@@ -429,6 +438,11 @@ def _root_delegation_profile(
     }
     if not profiles:
         raise ValueError(f"registrable domain {root!r} has no effective delegation profile")
+    if len({_profile_key(p["delegation"]["cache_ttl_days"]) for p in profiles.values()}) > 1:
+        raise ValueError(
+            f"registrable domain {root!r} appears in sources with different "
+            f"delegation cache TTLs: {', '.join(profiles)}"
+        )
     if len({_profile_key(profile) for profile in profiles.values()}) > 1:
         raise ValueError(conflicting_delegation_behavior_message(root, profiles))
     return next(iter(profiles.values()))
@@ -453,6 +467,10 @@ def _effective_domain_profiles(
     host_profiles = [
         effective_host_resolution_profile(source) for source in source_configs.values()
     ]
+    if len({_profile_key(p["cache_ttl_days"]) for p in host_profiles}) > 1:
+        raise _domain_profile_conflict(
+            root, host, source_ids, "different host-resolution cache TTLs"
+        )
     comparable = (
         host_profiles if host == root else [
             {

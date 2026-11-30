@@ -6,6 +6,7 @@ import dataclasses
 import ipaddress
 import logging
 import socket
+from collections.abc import Mapping
 from typing import Any
 
 import dns.exception
@@ -15,6 +16,7 @@ from domain_pipeline.worker.dns_query.lookup import (
     DNSCheckerBaseRequest,
     DNSQueryService,
     RetryableDNSLookupError,
+    dns_cache_resolver_key,
     dns_stage_query_rate_limit,
     dns_stage_resolver_profile,
     dns_stage_retry_backoff_base_seconds,
@@ -591,3 +593,28 @@ def selected_host_resolution_names(
     if input_domain == registrable_domain and resolve_www_for_registrable_domain:
         names.append(f"www.{registrable_domain}")
     return list(dict.fromkeys(names))
+
+
+def validate_host_resolution_cache_ttls(
+    root: str, profiles_by_host: Mapping[str, Mapping[str, Any]]
+) -> None:
+    """Require one TTL policy per queried hostname and resolver cache key."""
+    ttls_by_lookup: dict[tuple[str, str], tuple[str, dict[str, int]]] = {}
+    for host, profile in profiles_by_host.items():
+        resolver_key = dns_cache_resolver_key(
+            host_resolution_dns_profile({"host_resolution": profile})
+        )
+        ttl = profile["cache_ttl_days"]
+        for queried_host in selected_host_resolution_names(
+            input_domain=host,
+            registrable_domain=root,
+            resolve_www_for_registrable_domain=profile["resolve_www_for_registrable_domain"],
+        ):
+            other_host, other_ttl = ttls_by_lookup.setdefault(
+                (queried_host, resolver_key), (host, ttl)
+            )
+            if ttl != other_ttl:
+                raise ValueError(
+                    f"input domains {other_host!r} and {host!r} have different "
+                    f"host-resolution cache TTLs for shared lookup {queried_host!r}"
+                )

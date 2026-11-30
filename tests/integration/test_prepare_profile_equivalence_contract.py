@@ -22,15 +22,14 @@ def _prepare(
 
     config = PipelineConfigLoader().load_payload(
         {
-            "version": 2,
-            "output": {
+                "output": {
                 "filtered": [
                     {"path": "output/filtered/fixture.txt", "format": "plain"}
                 ],
                 "review": "output/review/fixture.csv",
                 "unactionable": "output/unactionable/fixture.txt",
             },
-            "sources": source_payloads,
+            "domain_processing": {"sources": source_payloads},
         },
         config_namespace="fixture",
         config_path=tmp_path / "fixture.yaml",
@@ -60,6 +59,45 @@ def test_repeated_input_conflicts_on_ip_enablement_when_host_resolution_is_enabl
                 },
             ],
         )
+
+
+def test_same_delegation_root_rejects_conflicting_cache_ttls(tmp_path: Path) -> None:
+    """One delegation lookup must have one TTL even for different input hosts."""
+    with pytest.raises(ValueError, match="different delegation cache TTLs"):
+        _prepare(
+            tmp_path,
+            [
+                {"id": "one", "content": "ads.example.com\n"},
+                {
+                    "id": "two",
+                    "content": "mail.example.com\n",
+                    "delegation": {"cache_ttl_days": {"actionable": 2}},
+                },
+            ],
+        )
+
+
+@pytest.mark.parametrize(
+    ("first_host", "separate_resolver"),
+    [("www.example.com", False), ("example.com", False), ("example.com", True)],
+)
+def test_host_resolution_ttl_agreement_uses_exact_hostname_and_resolver(
+    tmp_path: Path, first_host: str, separate_resolver: bool
+) -> None:
+    """Reject conflicting TTLs for shared exact and implicit www lookups."""
+    settings: dict[str, Any] = {"enabled": True, "cache_ttl_days": {"resolved": 2}}
+    if separate_resolver:
+        settings["resolvers"] = [{"resolver": "1.1.1.1"}]
+    sources = [
+        {"id": "one", "content": f"{first_host}\n", "host_resolution": {"enabled": True}},
+        {"id": "two", "content": "www.example.com\n", "host_resolution": settings},
+    ]
+    if separate_resolver:
+        prepared = _prepare(tmp_path, sources)
+        assert len(prepared.root_plans["example.com"].input_domains) == 2
+    else:
+        with pytest.raises(ValueError, match="different host-resolution cache TTLs"):
+            _prepare(tmp_path, sources)
 
 
 def test_repeated_input_conflicts_on_enabled_ip_location_settings(

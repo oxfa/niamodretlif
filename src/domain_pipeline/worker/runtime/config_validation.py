@@ -28,8 +28,6 @@ CACHE_KEYS = frozenset(
     {
         "cache_file",
         "baseline_cache_file",
-        "delegation_ttl_days",
-        "host_resolution_ttl_days",
     }
 )
 WORKER_RUNTIME_PAYLOAD_KEYS = frozenset(

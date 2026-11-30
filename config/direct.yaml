@@ -1,5 +1,3 @@
-version: 2
-
 # Optional per-config operator files:
 # Each configured category directory contains direct.txt.
 # Registrable manually_selected_for_filtered and manually_added entries use the
@@ -29,94 +27,129 @@ output:
   review: output/review/direct.csv
   unactionable: output/unactionable/direct.txt
 
-defaults:
-  fetch:
-    request_timeout: 30.0
+domain_processing:
+  fallback_settings:
+    fetch:
+      request_timeout: 30.0
 
-  dns_query:
-    # Delegation and host-resolution use separate resolver pools. Delegation
-    # starts with NS queries. Separate SOA fallback queries after NS NXDOMAIN
-    # or NS retry exhaustion use the same pool with ECS disabled. SOA fallback
-    # is not used for NS NODATA. SOA fallback stays in delegation because it
-    # determines registrable-domain actionability, not host A/AAAA resolution.
-    # The delegation pool uses the
-    # platform resolver plus
-    # Cloudflare Public DNS, Control D unfiltered, and DNS.SB.
-    # Stage resolver entries can omit weight on every entry for equal
-    # first-attempt share, or set weight on every entry for explicit stage-local
-    # traffic preference. Weight is not rate control. Per-provider qps_per_worker
-    # values are worker-local project safety caps, not provider-published
-    # guarantees.
-    default_resolvers: []
-    timeout: 25.0
-    # Retryable DNS timeout/SERVFAIL waits use this exponential backoff base,
-    # capped at 2 seconds between attempts.
-    retry_backoff_base_seconds: 1.0
-    query_rate_limit:
+    dns_query:
+      # Delegation and host-resolution use separate resolver pools. Delegation
+      # starts with NS queries. Separate SOA fallback queries after NS NXDOMAIN
+      # or NS retry exhaustion use the same pool with ECS disabled. SOA fallback
+      # is not used for NS NODATA. SOA fallback stays in delegation because it
+      # determines registrable-domain actionability, not host A/AAAA resolution.
+      # The delegation pool uses the
+      # platform resolver plus
+      # Cloudflare Public DNS, Control D unfiltered, and DNS.SB.
+      # Stage resolver entries can omit weight on every entry for equal
+      # first-attempt share, or set weight on every entry for explicit stage-local
+      # traffic preference. Weight is not rate control. Per-provider qps_per_worker
+      # values are worker-local project safety caps, not provider-published
+      # guarantees.
+      default_resolvers: []
+      timeout: 25.0
+      # Retryable DNS timeout/SERVFAIL waits use this exponential backoff base,
+      # capped at 2 seconds between attempts.
+      retry_backoff_base_seconds: 1.0
+      query_rate_limit:
+        enabled: true
+        providers:
+          system_resolver:
+            qps_per_worker: 60.0
+            burst: 10
+            max_pending: 32
+          google_public_dns:
+            qps_per_worker: 30.0
+            burst: 5
+            max_pending: 16
+          quad9_ecs_public_dns:
+            qps_per_worker: 30.0
+            burst: 5
+            max_pending: 16
+          cloudflare_public_dns:
+            qps_per_worker: 12.0
+            burst: 2
+            max_pending: 8
+          controld_unfiltered_public_dns:
+            qps_per_worker: 12.0
+            burst: 2
+            max_pending: 8
+          dns_sb_public_dns:
+            qps_per_worker: 12.0
+            burst: 2
+            max_pending: 8
+    delegation:
+      cache_ttl_days:
+        # Actionable delegation results use this TTL: NS records exist, NS NODATA,
+        # NS NXDOMAIN with same-owner SOA, and NS retry-exhausted with same-owner SOA.
+        actionable: 7
+        # Stable unactionable delegation uses this TTL: NS NXDOMAIN with SOA absent
+        # and successful NS answers with no nameserver targets. Review delegation
+        # outcomes are not cached.
+        unactionable: 1
+      resolvers:
+        - resolver: system_resolver
+          weight: 4
+        - resolver: 1.1.1.1
+          weight: 3
+        # - resolver: 1.0.0.1
+        #   weight: 3
+        - resolver: 76.76.2.0
+          weight: 2
+        # - resolver: 76.76.10.0
+        #   weight: 2
+        - resolver: 185.222.222.222
+          weight: 2
+        # - resolver: 45.11.45.11
+        #   weight: 2
+      retry_attempts: 4
+    host_resolution:
+      cache_ttl_days:
+        resolved: 7
+        nodata: 1
+        nxdomain: 1
       enabled: true
-      providers:
-        system_resolver:
-          qps_per_worker: 60.0
-          burst: 10
-          max_pending: 32
-        google_public_dns:
-          qps_per_worker: 30.0
-          burst: 5
-          max_pending: 16
-        quad9_ecs_public_dns:
-          qps_per_worker: 30.0
-          burst: 5
-          max_pending: 16
-        cloudflare_public_dns:
-          qps_per_worker: 12.0
-          burst: 2
-          max_pending: 8
-        controld_unfiltered_public_dns:
-          qps_per_worker: 12.0
-          burst: 2
-          max_pending: 8
-        dns_sb_public_dns:
-          qps_per_worker: 12.0
-          burst: 2
-          max_pending: 8
-  delegation:
-    resolvers:
-      - resolver: system_resolver
-        weight: 4
-      - resolver: 1.1.1.1
-        weight: 3
-      # - resolver: 1.0.0.1
-      #   weight: 3
-      - resolver: 76.76.2.0
-        weight: 2
-      # - resolver: 76.76.10.0
-      #   weight: 2
-      - resolver: 185.222.222.222
-        weight: 2
-      # - resolver: 45.11.45.11
-      #   weight: 2
-    retry_attempts: 4
-  host_resolution:
-    enabled: true
-    # Resolve the input domain itself. When it is the registrable root, also
-    # resolve www.<root>; a specific subdomain input is resolved on its own.
-    resolve_www_for_registrable_domain: true
-    # Host-resolution resolver entries accept the same all-or-none weight field
-    # as delegation. Omitted weights mean equal first-attempt share for this
-    # stage.
-    resolvers:
-      - resolver: 8.8.8.8
-      # - resolver: 8.8.4.4
-      - resolver: 9.9.9.11
-      # - resolver: 149.112.112.11
-    ecs:
-      enabled: true
-      subnet: "140.206.64.0/24"
-      scope_prefix_length: 0
-    retry_attempts: 3
+      # Resolve the input domain itself. When it is the registrable root, also
+      # resolve www.<root>; a specific subdomain input is resolved on its own.
+      resolve_www_for_registrable_domain: true
+      # Host-resolution resolver entries accept the same all-or-none weight field
+      # as delegation. Omitted weights mean equal first-attempt share for this
+      # stage.
+      resolvers:
+        - resolver: 8.8.8.8
+        # - resolver: 8.8.4.4
+        - resolver: 9.9.9.11
+        # - resolver: 149.112.112.11
+      ecs:
+        enabled: true
+        subnet: "140.206.64.0/24"
+        scope_prefix_length: 0
+      retry_attempts: 3
 
-runtime:
-  # Worker-local async stage concurrency inside one GitHub matrix worker.
+  sources:
+    - id: direct
+      enabled: true
+      input:
+        type: url
+        location: https://is.gd/43bKSw
+      ip_location:
+        enabled: true
+        # GitHub Actions secret storage name: IPINFO_API_TOKEN.
+        # GitHub Actions checks IPINFO_API_TOKEN before batch preparation when set.
+        # A failed check blocks the batch. Worker reads IP_LOCATION_IPINFO_TOKEN
+        # for actual lookups.
+        # Credentials belong in the environment and never in config or manifests.
+        timeout: 5.0
+        cache_ttl_days: 7
+        policy:
+          enabled: true
+          match_scope: any_ip
+          include:
+            countries:
+              - CN
+
+worker_runtime:
+  # stage_concurrency controls async consumer counts per stage in each worker job.
   # Delegation and enabled host-resolution stages can adapt between minimums
   # and caps. Scale-up requires backlog, sustained DNS/in-flight work, and
   # usable provider capacity; one pressured provider does not by itself block
@@ -141,40 +174,3 @@ runtime:
       max_concurrency_multiplier: 4
       scale_up_step: 1
       scale_down_step: 1
-
-cache:
-  delegation_ttl_days:
-    # Actionable delegation results use this TTL: NS records exist, NS NODATA,
-    # NS NXDOMAIN with same-owner SOA, and NS retry-exhausted with same-owner SOA.
-    actionable: 7
-    # Stable unactionable delegation uses this TTL: NS NXDOMAIN with SOA absent
-    # and successful NS answers with no nameserver targets. Review delegation
-    # outcomes are not cached.
-    unactionable: 1
-  host_resolution_ttl_days:
-    resolved: 7
-    nodata: 1
-    nxdomain: 1
-
-sources:
-  - id: direct
-    enabled: true
-    input:
-      type: url
-      location: https://is.gd/43bKSw
-    ip_location:
-      enabled: true
-      # GitHub Actions secret storage name: IPINFO_API_TOKEN.
-      # Runtime reads IP_LOCATION_IPINFO_TOKEN for country-only ipinfo_lite
-      # lookups. Configure it through workflow/env secrets; credentials are not
-      # accepted in config or serialized into worker manifests. Prepare-batch
-      # exits if the required token is absent and validates it with one
-      # non-retried probe, failing only on IPinfo HTTP 401/403 rejection.
-      timeout: 5.0
-      cache_ttl_days: 7
-      policy:
-        enabled: true
-        match_scope: any_ip
-        include:
-          countries:
-            - CN

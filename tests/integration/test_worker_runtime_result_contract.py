@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections.abc import Mapping
+from contextlib import closing
+from datetime import timedelta
 from operator import setitem
 from pathlib import Path
 from typing import Any, cast
@@ -16,10 +19,17 @@ from tests.support.worker_result_support import actionable_root_row, filtered_in
 from tests.support.runtime_stage_support import runtime_stage_settings, write_filtered_worker_result
 
 from domain_pipeline.paths import PathLayout
-from domain_pipeline.prepare.config.models import DNSECSConfig, DNSQueryRateLimitConfig
+from domain_pipeline.prepare.config.models import (
+    DNSECSConfig,
+    DNSQueryRateLimitConfig,
+    DelegationTTLConfig,
+    HostResolutionTTLConfig,
+)
+from domain_pipeline.worker.cache.repository import parse_cache_timestamp
 from domain_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedRuntimeMetadata,
     WorkerRuntimeStageConcurrencyAdaptiveSpec,
+    load_prepare_worker_manifest_for_worker,
 )
 from domain_pipeline.routing.route_codes import RouteCode
 from domain_pipeline.worker.delegation.lookup import (
@@ -72,12 +82,13 @@ def _delegation_profile() -> dict[str, Any]:
             "timeout": None,
             "query_rate_limit": None,
             "retry_attempts": 3,
+            "cache_ttl_days": DelegationTTLConfig(actionable=5, unactionable=0).model_dump(mode="json"),
         },
     }
 
 
 def _host_resolution_profile(
-    *, resolver: str, resolve_www: bool, weight: int | None = None
+    *, resolver: str, resolve_www: bool, weight: int | None = None, cache_ttl_days: int = 7,
 ) -> dict[str, Any]:
     return {
         "resolvers": [{"resolver": resolver, "weight": weight}],
@@ -87,6 +98,7 @@ def _host_resolution_profile(
         "retry_attempts": 3,
         "ecs": DNSECSConfig().model_dump(mode="json"),
         "resolve_www_for_registrable_domain": resolve_www,
+        "cache_ttl_days": HostResolutionTTLConfig(resolved=cache_ttl_days).model_dump(mode="json"),
     }
 
 
@@ -114,7 +126,7 @@ def _profiled_worker_metadata() -> dict[str, Any]:
                 _host_resolution_profile(
                     resolver="8.8.8.8", resolve_www=True, weight=2
                 ),
-                _host_resolution_profile(resolver="system_resolver", resolve_www=False),
+                _host_resolution_profile(resolver="system_resolver", resolve_www=False, cache_ttl_days=0),
             ],
             "ip_location": [
                 {
@@ -165,14 +177,6 @@ def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
                 **identity,
                 "config_name": CONFIG_NAME,
                 "runtime_spec": {
-                    "cache": {
-                        "delegation_ttl_days": {"actionable": 7, "unactionable": 1},
-                        "host_resolution_ttl_days": {
-                            "resolved": 7,
-                            "nodata": 1,
-                            "nxdomain": 1,
-                        },
-                    },
                     "runtime": runtime_stage_settings(
                         WorkerRuntimeStageConcurrencyAdaptiveSpec(enabled=False).model_dump(
                             mode="json"
@@ -195,6 +199,33 @@ def _envelope(input_domain: str = "example.com") -> dict[str, object]:
         "registrable_domain_results": [actionable_root_row()],
         "input_domain_results": [filtered_input_row(input_domain)],
     }
+
+
+@pytest.mark.parametrize(
+    ("root_resolver", "www_resolver", "ecs_subnet"),
+    [("8.8.8.8", "8.8.8.8", ""), ("1.1.1.1", "9.9.9.9", "192.0.2.0/24")],
+    ids=["same-resolver", "same-ecs-fallback"],
+)
+def test_worker_manifest_rejects_conflicting_ttls_for_shared_www_lookup(
+    tmp_path: Path, root_resolver: str, www_resolver: str, ecs_subnet: str,
+) -> None:
+    """Reject conflicting profiles before Worker execution reads the cache."""
+    metadata = _profiled_worker_metadata()
+    profiles = metadata["profiles"]["host_resolution"]
+    profiles[0] = _host_resolution_profile(resolver=root_resolver, resolve_www=True)
+    profiles.append(
+        _host_resolution_profile(resolver=www_resolver, resolve_www=False, cache_ttl_days=2)
+    )
+    for profile in (profiles[0], profiles[2]):
+        profile["ecs"] = DNSECSConfig(enabled=bool(ecs_subnet), subnet=ecs_subnet).model_dump()
+    inputs = metadata["delegation_roots"]["example.com"]["input_domains"]
+    inputs["www.example.com"] = {**_manual_routing(), "host_resolution_profile_id": 2}
+    _write_worker_handoff(tmp_path, metadata)
+
+    with pytest.raises(ValueError, match="different host-resolution cache TTLs"):
+        load_prepare_worker_manifest_for_worker(
+            batch_id=BATCH_ID, worker_id=WORKER_ID, state_root=tmp_path
+        )
 
 
 def test_runtime_loader_shares_profile_bodies_across_source_blind_work() -> None:
@@ -395,6 +426,7 @@ def test_run_worker_routes_shared_profile_references(
     assert outcome["overall_conclusion"] == "success", outcome
     assert len(loaders) == 1
     _assert_profile_routing_results(result_path)
+    _assert_profile_cache_ttls(tmp_path)
     system_key = "system_resolver|ecs=off|timeout=5.0|retry_backoff_base_seconds=1"
     google_key = "8.8.8.8|ecs=off|timeout=5.0|retry_backoff_base_seconds=1"
     assert sorted(delegation_calls) == [
@@ -411,6 +443,31 @@ def test_run_worker_routes_shared_profile_references(
         ("ipinfo_lite", ("192.0.2.1", "192.0.2.2")),
         ("ipinfo_lite", ("192.0.2.3",)),
     ]
+
+
+def _assert_profile_cache_ttls(state_root: Path) -> None:
+    """Check profile-specific expiration and the existing zero-TTL behavior."""
+    cache_path = PathLayout(state_root).workflow_state.worker_cache_path(
+        batch_id=BATCH_ID, worker_id=WORKER_ID
+    )
+    with closing(sqlite3.connect(f"{cache_path.as_uri()}?mode=ro", uri=True)) as database:
+        delegation = database.execute(
+            "SELECT domain, checked_at, expires_at FROM delegation_history"
+        )
+        assert {
+            domain: parse_cache_timestamp(expires) - parse_cache_timestamp(checked)
+            for domain, checked, expires in delegation
+        } == {"example.com": timedelta(days=5), "example.net": timedelta(0)}
+        host_resolution = database.execute(
+            "SELECT host, checked_at, expires_at FROM host_resolution_history"
+        )
+        # hostonly.example.com has a resolved TTL of zero, so it creates no row.
+        assert {
+            host: parse_cache_timestamp(expires) - parse_cache_timestamp(checked)
+            for host, checked, expires in host_resolution
+        } == dict.fromkeys(
+            ("ads.example.com", "example.com", "www.example.com"), timedelta(days=7)
+        )
 
 
 def _assert_profile_routing_results(result_path: Path) -> None:

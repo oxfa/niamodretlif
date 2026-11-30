@@ -374,7 +374,6 @@ class PipelineExecutor:
         )
         self._lookup_services = RuntimeLookupServices(
             dns_cache=RuntimeDNSCacheLookupService(
-                config=config,
                 cache_resources=self._resources.cache,
                 dns_executors=self._dns_executors,
                 busy_state=self.busy_state,
@@ -468,6 +467,7 @@ class PipelineExecutor:
                     checker=checker,
                     registrable_domain=registrable_domain,
                     resolver_key=resolver_key,
+                    cache_ttl_days=delegation_profile["delegation"]["cache_ttl_days"],
                 ),
                 name=f"delegation_{registrable_domain}",
             )
@@ -485,12 +485,14 @@ class PipelineExecutor:
         checker: Any,
         registrable_domain: str,
         resolver_key: str,
+        cache_ttl_days: Mapping[str, int],
     ) -> DelegationResult:
         """Run or cache-read one root-level delegation lookup."""
         return await self._lookup_services.dns_cache.lookup_delegation_root_once(
             checker=checker,
             registrable_domain=registrable_domain,
             resolver_key=resolver_key,
+            cache_ttl_days=cache_ttl_days,
         )
 
     async def lookup_host_resolution(
@@ -525,6 +527,7 @@ class PipelineExecutor:
                     checker=checker,
                     host=host,
                     resolver_key=checker.host_resolution_resolver_key(),
+                    cache_ttl_days=host_profile["cache_ttl_days"],
                 )
                 for host in hosts
             )

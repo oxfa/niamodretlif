@@ -19,12 +19,6 @@ def _runtime_payload() -> dict[str, object]:
         "cache": {
             "cache_file": "/state/cache.sqlite",
             "baseline_cache_file": "",
-            "delegation_ttl_days": {"actionable": 7, "unactionable": 1},
-            "host_resolution_ttl_days": {
-                "resolved": None,
-                "nodata": 1,
-                "nxdomain": 1,
-            },
         },
         "runtime": runtime_stage_settings({
             "enabled": True,

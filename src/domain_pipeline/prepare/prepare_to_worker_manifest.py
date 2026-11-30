@@ -20,16 +20,13 @@ from domain_pipeline.prepare.config.models import (
     DNSECSConfig,
     DNSQueryRateLimitConfig,
     DNSResolverConfig,
+    DelegationTTLConfig,
+    HostResolutionTTLConfig,
 )
-from domain_pipeline.handoff_io import (
-    read_strict_json,
-    write_compact_json,
-    write_json,
-)
+from domain_pipeline.worker.host_resolution.lookup import validate_host_resolution_cache_ttls
+from domain_pipeline.handoff_io import read_strict_json, write_compact_json, write_json
 from domain_pipeline.paths.layout import PathLayout
-from domain_pipeline.prepare.stage_concurrency import (
-    RuntimeStageConcurrencyAdaptiveConfig,
-)
+from domain_pipeline.prepare.stage_concurrency import RuntimeStageConcurrencyAdaptiveConfig
 from domain_pipeline.prepare.sources.parser import DomainListParser
 
 
@@ -75,6 +72,7 @@ class WorkerRuntimeDelegationDNSProfile(PrepareWorkerModel):
     timeout: float | None
     query_rate_limit: DNSQueryRateLimitConfig | None
     retry_attempts: int
+    cache_ttl_days: DelegationTTLConfig
 
 
 class PreparedDelegationProfile(PrepareWorkerModel):
@@ -107,6 +105,7 @@ class WorkerRuntimeHostResolutionProfile(PrepareWorkerModel):
     retry_attempts: int
     ecs: DNSECSConfig
     resolve_www_for_registrable_domain: bool
+    cache_ttl_days: HostResolutionTTLConfig
 
 
 class WorkerRuntimeIpLocationMatchList(PrepareWorkerModel):
@@ -244,7 +243,21 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
             if len(used[stage]) != len(table):
                 unused = sorted(set(range(len(table))) - used[stage])
                 raise ValueError(f"unused profile IDs in {stage} table: {unused}")
+        self._validate_host_cache_ttls()
         return self
+
+    def _validate_host_cache_ttls(self) -> None:
+        """Verify overlapping queried names after profile references are validated."""
+        profiles = [profile.model_dump(mode="json") for profile in self.profiles.host_resolution]
+        for root, work in self.delegation_roots.items():
+            validate_host_resolution_cache_ttls(
+                root,
+                {
+                    host: profiles[domain.host_resolution_profile_id]
+                    for host, domain in work.input_domains.items()
+                    if domain.host_resolution_profile_id is not None
+                },
+            )
 
     def to_manifest_payload(self) -> dict[str, Any]:
         """Serialize the assignment, omitting only disabled stage references."""
@@ -258,32 +271,11 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
         return payload
 
 
-class WorkerRuntimeDelegationTTLSpec(PrepareWorkerModel):
-    """Delegation cache TTLs persisted in worker manifests."""
-
-    actionable: int = 7
-    unactionable: int = 1
-
-
-class WorkerRuntimeHostResolutionTTLSpec(PrepareWorkerModel):
-    """Host-resolution cache TTLs persisted in worker manifests."""
-
-    resolved: int | None = None
-    nodata: int = 1
-    nxdomain: int = 1
-
-
 class WorkerRuntimeCacheSpec(PrepareWorkerModel):
-    """Canonical runtime cache settings persisted in one worker manifest."""
+    """Derived SQLite paths for one worker."""
 
     cache_file: str
     baseline_cache_file: str = ""
-    delegation_ttl_days: WorkerRuntimeDelegationTTLSpec = Field(
-        default_factory=WorkerRuntimeDelegationTTLSpec
-    )
-    host_resolution_ttl_days: WorkerRuntimeHostResolutionTTLSpec = Field(
-        default_factory=WorkerRuntimeHostResolutionTTLSpec
-    )
 
     @model_validator(mode="after")
     def _validate_cache_paths(self) -> "WorkerRuntimeCacheSpec":
@@ -386,19 +378,13 @@ def write_prepare_worker_handoff(
     config_path = paths.prepare_worker_config_path(
         batch_id=manifest.batch_id, worker_id=manifest.worker_id
     )
-    runtime = manifest.runtime_spec.model_dump(mode="json")
-    runtime.pop("config_name")
-    runtime.pop("output_spec")
-    runtime.pop("debug_log_path")
-    runtime["cache"].pop("cache_file")
-    runtime["cache"].pop("baseline_cache_file")
     write_compact_json(
         config_path,
         {
             "batch_id": manifest.batch_id,
             "worker_id": manifest.worker_id,
             "config_name": manifest.runtime_spec.config_name,
-            "runtime_spec": runtime,
+            "runtime_spec": {"runtime": manifest.runtime_spec.runtime.model_dump(mode="json")},
             "prepared_metadata": manifest.prepared_metadata.to_manifest_payload(),
         },
     )
@@ -507,14 +493,8 @@ def _worker_runtime_with_paths(
     runtime: Any, *, batch_id: str, worker_id: str, config_name: str
 ) -> dict[str, Any]:
     """Validate worker configuration and restore its derived paths."""
-    if not isinstance(runtime, dict) or set(runtime) != {"cache", "runtime"}:
+    if not isinstance(runtime, dict) or set(runtime) != {"runtime"}:
         raise ValueError("invalid prepare worker runtime fields")
-    cache = runtime.get("cache")
-    if not isinstance(cache, dict) or set(cache) != {
-        "delegation_ttl_days",
-        "host_resolution_ttl_days",
-    }:
-        raise ValueError("invalid prepare worker cache fields")
     runtime["config_name"] = config_name
     # Derive paths from the validated identities, rather than trusting handoff paths.
     relative = PathLayout(Path("."))
@@ -522,10 +502,10 @@ def _worker_runtime_with_paths(
         batch_id=batch_id, worker_id=worker_id, config_name=config_name
     )
     try:
-        runtime["cache"]["cache_file"] = wp.cache.as_posix()
-        runtime["cache"]["baseline_cache_file"] = (
-            relative.workflow_state.runtime_cache_path().as_posix()
-        )
+        runtime["cache"] = {
+            "cache_file": wp.cache.as_posix(),
+            "baseline_cache_file": relative.workflow_state.runtime_cache_path().as_posix(),
+        }
         runtime["output_spec"] = WorkerOutputSpec(
             result_root=wp.result_root.as_posix(),
             unactionable=wp.unactionable.as_posix(),

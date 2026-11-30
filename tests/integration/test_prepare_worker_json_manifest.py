@@ -47,7 +47,7 @@ PROFILE_MODELS = {
 def fixture_profile_values(project_root: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Provide distinct effective profile values for projection tests."""
     config = PipelineConfigLoader().load(project_root / "config/direct.yaml")
-    source = config["sources"][0]
+    source = config["domain_processing"]["sources"][0]
     return config, {
         "delegation": effective_delegation_profile(source),
         "host_resolution": effective_host_resolution_profile(source),
@@ -215,7 +215,8 @@ def test_rejects_invalid_compact_assignments(
     "field",
     [
         "runtime_spec.runtime.stage_concurrency.adaptive",
-        "runtime_spec.cache.delegation_ttl_days.actionable",
+        "prepared_metadata.profiles.delegation.0.delegation.cache_ttl_days.actionable",
+        "prepared_metadata.profiles.host_resolution.0.cache_ttl_days.resolved",
         "prepared_metadata.profiles.host_resolution.0.resolvers.0.weight",
         "prepared_metadata.profiles.host_resolution.0.query_rate_limit.providers.system_resolver",
         "prepared_metadata.profiles.host_resolution.0.ecs.enabled",
@@ -228,9 +229,8 @@ def test_loader_rejects_missing_effective_settings(
 ) -> None:
     """Loader rejects missing effective settings."""
     config, values = profile_values
-    adaptive = config["runtime"]["stage_concurrency"]["adaptive"]
-    adaptive["enabled"] = False
-    config["cache"]["delegation_ttl_days"]["actionable"] = 11
+    config["worker_runtime"]["stage_concurrency"]["adaptive"]["enabled"] = False
+    values["delegation"]["delegation"]["cache_ttl_days"]["actionable"] = 11
     host = values["host_resolution"]
     host["query_rate_limit"]["providers"]["system_resolver"]["qps_per_worker"] = 41.0
     root = "example.com"
@@ -250,6 +250,7 @@ def test_loader_rejects_missing_effective_settings(
     )
     prepared = WorkerAssignmentPlanner().build_worker_manifests(request)[0].manifest
     path, _ = write_prepare_worker_handoff(prepared, state_root=tmp_path)
+    assert json.loads(path.read_bytes())["runtime_spec"] == {"runtime": config["worker_runtime"]}
     load_args = {"state_root": tmp_path, "batch_id": batch_id, "worker_id": worker_id}
     assert load_prepare_worker_manifest_for_worker(**load_args) == prepared
 

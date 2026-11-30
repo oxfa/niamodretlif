@@ -95,7 +95,9 @@ def _validate_publish_output_path(output_path: Path, *, field_name: str) -> str:
 def aggregate_output_spec_from_config(config: dict[str, Any]) -> AggregateOutputSpec:
     """Return manifest-persisted aggregate paths derived during preparation."""
     enabled_sources = [
-        source for source in config["sources"] if source.get("enabled", True)
+        source
+        for source in config["domain_processing"]["sources"]
+        if source.get("enabled", True)
     ]
     if not enabled_sources:
         raise ValueError("config must include at least one enabled source")
@@ -258,14 +260,9 @@ class WorkerAssignmentPlanner:
                     "baseline_cache_file": relative_path(
                         _workflow_paths().runtime_cache_path()
                     ),
-                    "delegation_ttl_days": json.loads(
-                        json.dumps(config["cache"]["delegation_ttl_days"])
-                    ),
-                    "host_resolution_ttl_days": json.loads(
-                        json.dumps(config["cache"]["host_resolution_ttl_days"])
-                    ),
                 },
-                "runtime": json.loads(json.dumps(config.get("runtime", {}))),
+                # YAML worker_runtime maps to runtime in the worker manifest.
+                "runtime": json.loads(json.dumps(config["worker_runtime"])),
                 "output_spec": WorkerOutputSpec(
                     result_root=relative_path(worker_paths.result_root),
                     unactionable=relative_path(worker_paths.unactionable),

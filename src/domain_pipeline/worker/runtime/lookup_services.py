@@ -80,12 +80,10 @@ class RuntimeDNSCacheLookupService:
     def __init__(
         self,
         *,
-        config: dict[str, Any],
         cache_resources: Any,
         dns_executors: Any,
         busy_state: BusyStateRecorder,
     ) -> None:
-        self.config = config
         self.cache_resources = cache_resources
         self.dns_executors = dns_executors
         self.busy_state = busy_state
@@ -96,6 +94,7 @@ class RuntimeDNSCacheLookupService:
         checker: Any,
         registrable_domain: str,
         resolver_key: str,
+        cache_ttl_days: Mapping[str, int],
     ) -> DelegationResult:
         """Run or cache-read one root-level delegation lookup."""
         now = utc_now()
@@ -118,12 +117,7 @@ class RuntimeDNSCacheLookupService:
             )
         if result.status in _NON_CACHEABLE_DELEGATION_STATUSES:
             return result
-        ttl_config = self.config["cache"]["delegation_ttl_days"]
-        ttl_days = (
-            int(ttl_config["actionable"])
-            if result.actionable
-            else int(ttl_config["unactionable"])
-        )
+        ttl_days = cache_ttl_days["actionable" if result.actionable else "unactionable"]
         async with self.busy_state.track(BusyReason.CACHE_WRITE_QUEUE_PUT):
             await self.cache_resources.bundle.writers[0].enqueue(
                 DelegationCacheWriteRequest(
@@ -146,6 +140,7 @@ class RuntimeDNSCacheLookupService:
         checker: Any,
         host: str,
         resolver_key: str,
+        cache_ttl_days: Mapping[str, int],
     ) -> HostResolutionResult:
         """Run or cache-read one host-resolution lookup."""
         now = utc_now()
@@ -173,7 +168,7 @@ class RuntimeDNSCacheLookupService:
             )
         if result.status in {"timeout", "servfail", "unknown"}:
             return result
-        ttl_days = self._host_resolution_ttl_days(result)
+        ttl_days = cache_ttl_days[result.status]
         if ttl_days <= 0:
             return result
         async with self.busy_state.track(BusyReason.CACHE_WRITE_QUEUE_PUT):
@@ -189,11 +184,6 @@ class RuntimeDNSCacheLookupService:
                 )
             )
         return result
-
-    def _host_resolution_ttl_days(self, result: HostResolutionResult) -> int:
-        """Return cache retention for one stable host-resolution outcome."""
-        ttl_config = self.config["cache"].get("host_resolution_ttl_days", {})
-        return int(ttl_config.get(result.status, 1))
 
     def _record_cache_hit(self, prefix: str, source: CacheHitSource | None) -> None:
         """Record cache hit counters, including overlay/baseline source."""

@@ -3,28 +3,141 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 
+from domain_pipeline.prepare.config.loader import PipelineConfigLoader
 from domain_pipeline.prepare.config.models import (
     DelegationTTLConfig,
-    DefaultsConfig,
+    FallbackSettings,
     HostResolutionConfig,
     IPLocationConfig,
     SourceOverrideConfig,
 )
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
 
 
-def test_version_error_lists_all_top_level_config_sections(tmp_path: Path) -> None:
-    """Report the full list of required top-level configuration sections."""
-    with pytest.raises(
-        ValueError,
-        match="output, manual_inputs, defaults, runtime, cache, and sources",
-    ):
+@pytest.fixture(name="source_config_payload")
+def _source_config_payload() -> dict[str, Any]:
+    """Two ordered source entries with shared defaults and a partial override."""
+    return {
+        "domain_processing": {
+            "fallback_settings": {
+                "dns_query": {"default_resolvers": [{"resolver": "1.1.1.1"}]},
+                "host_resolution": {
+                    "retry_attempts": 5,
+                    "resolve_www_for_registrable_domain": False,
+                },
+            },
+            "sources": [
+                {
+                    "id": "z-override",
+                    "input": {"type": "file", "location": "override.txt"},
+                    "dns_query": {"default_resolvers": []},
+                    "host_resolution": {"retry_attempts": 3},
+                },
+                {
+                    "id": "a-inherit",
+                    "input": {"type": "file", "location": "inherit.txt"},
+                },
+            ],
+        },
+        "output": {
+            "filtered": [{"path": "output/filtered/sample.txt", "format": "plain"}],
+            "review": "output/review/sample.csv",
+            "unactionable": "output/unactionable/sample.txt",
+        },
+    }
+
+
+def test_source_entries_inherit_defaults_independently_in_order(
+    source_config_payload: dict[str, Any], tmp_path: Path
+) -> None:
+    """Merge nested overrides without leaking them into the next source."""
+    config = PipelineConfigLoader().load_payload(
+        source_config_payload,
+        config_namespace="sample",
+        config_path=tmp_path / "sample.yaml",
+    )
+    overridden, inherited = config["domain_processing"]["sources"]
+    assert [overridden["id"], inherited["id"]] == ["z-override", "a-inherit"]
+    assert overridden["host_resolution"]["retry_attempts"] == 3
+    assert overridden["host_resolution"]["resolve_www_for_registrable_domain"] is False
+    assert overridden["dns_query"]["default_resolvers"] == []
+    fallback_settings = config["domain_processing"]["fallback_settings"]
+    assert inherited["host_resolution"]["retry_attempts"] == 5
+    assert inherited["host_resolution"]["resolve_www_for_registrable_domain"] is False
+    assert inherited["dns_query"] == fallback_settings["dns_query"]
+
+
+def test_sources_inherit_stage_cache_ttls_independently(
+    source_config_payload: dict[str, Any], tmp_path: Path
+) -> None:
+    """Keep stage TTL defaults and explicit source overrides independent."""
+    domain_processing = source_config_payload["domain_processing"]
+    fallback = domain_processing["fallback_settings"]
+    override = domain_processing["sources"][0]
+    fallback["delegation"] = {"cache_ttl_days": {"actionable": 12}}
+    fallback["host_resolution"]["cache_ttl_days"] = {"resolved": 7, "nodata": 0}
+    fallback["ip_location"] = {"cache_ttl_days": 3}
+    override["delegation"] = {"cache_ttl_days": {"unactionable": 0}}
+    override["host_resolution"]["cache_ttl_days"] = {"resolved": None}
+    override["ip_location"] = {"cache_ttl_days": 5}
+    config = PipelineConfigLoader().load_payload(
+        source_config_payload,
+        config_namespace="sample",
+        config_path=tmp_path / "sample.yaml",
+    )
+    overridden, inherited = config["domain_processing"]["sources"]
+    assert overridden["delegation"]["cache_ttl_days"] == {"actionable": 12, "unactionable": 0}
+    assert inherited["delegation"]["cache_ttl_days"] == {"actionable": 12, "unactionable": 1}
+    assert overridden["host_resolution"]["cache_ttl_days"] == {
+        "resolved": 1, "nodata": 0, "nxdomain": 1,
+    }
+    assert inherited["host_resolution"]["cache_ttl_days"] == {
+        "resolved": 7, "nodata": 0, "nxdomain": 1,
+    }
+    assert [source["ip_location"]["cache_ttl_days"] for source in (overridden, inherited)] == [5, 3]
+
+
+@pytest.mark.parametrize(
+    ("obsolete_fields", "error_location"),
+    [
+        ({"cache": {}}, "cache"),
+        ({"worker_runtime": {"cache": {}}}, r"worker_runtime\.cache"),
+        ({"runtime": {"stage_concurrency": {}}}, "runtime"),
+        ({"defaults": {}}, "defaults"),
+        ({"sources": []}, "sources"),
+        ({"sources": {"defaults": {}, "entries": []}}, "sources"),
+        ({"version": 2}, "version"),
+    ],
+)
+def test_config_rejects_obsolete_top_level_fields(
+    source_config_payload: dict[str, Any],
+    tmp_path: Path,
+    obsolete_fields: dict[str, Any],
+    error_location: str,
+) -> None:
+    """Reject obsolete version, source, runtime, and cache settings."""
+    source_config_payload.update(obsolete_fields)
+    with pytest.raises(ValueError, match=rf"^{error_location}:"):
         PipelineConfigLoader().load_payload(
-            {"version": 1},
+            source_config_payload,
+            config_namespace="sample",
+            config_path=tmp_path / "sample.yaml",
+        )
+
+
+@pytest.mark.parametrize(("old_key", "value"), [("defaults", {}), ("entries", [])])
+def test_domain_processing_rejects_legacy_child_keys(
+    source_config_payload: dict[str, Any], tmp_path: Path, old_key: str, value: object,
+) -> None:
+    """Require the canonical keys within the domain processing section."""
+    source_config_payload["domain_processing"][old_key] = value
+    with pytest.raises(ValueError, match=rf"^domain_processing\.{old_key}:"):
+        PipelineConfigLoader().load_payload(
+            source_config_payload,
             config_namespace="sample",
             config_path=tmp_path / "sample.yaml",
         )
@@ -50,10 +163,10 @@ def test_cache_ttl_days_must_not_be_negative(
     "field_name",
     ["fetch", "dns_query", "delegation", "host_resolution", "ip_location"],
 )
-def test_defaults_reject_explicit_null_mapping_sections(field_name: str) -> None:
-    """Defaults sections must be mappings when explicitly supplied."""
+def test_fallback_settings_reject_explicit_null_mapping_sections(field_name: str) -> None:
+    """Fallback sections must be mappings when explicitly supplied."""
     with pytest.raises(ValueError):
-        DefaultsConfig.model_validate({field_name: None})
+        FallbackSettings.model_validate({field_name: None})
 
 
 @pytest.mark.parametrize(

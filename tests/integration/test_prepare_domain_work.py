@@ -32,13 +32,12 @@ def _config(
     source_payloads = file_source_payloads(tmp_path, sources)
 
     payload: dict[str, Any] = {
-        "version": 2,
         "output": {
             "filtered": [{"path": "output/filtered/fixture.txt", "format": "plain"}],
             "review": "output/review/fixture.csv",
             "unactionable": "output/unactionable/fixture.txt",
         },
-        "sources": source_payloads,
+        "domain_processing": {"sources": source_payloads},
     }
     if manual_inputs is not None:
         payload["manual_inputs"] = manual_inputs

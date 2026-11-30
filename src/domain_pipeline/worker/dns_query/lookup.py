@@ -84,6 +84,16 @@ def dns_resolver_key(dns_config: dict[str, Any]) -> str:
     )
 
 
+def dns_cache_resolver_key(dns_profile: dict[str, Any]) -> str:
+    """Return the physical cache key for an effective DNS resolver profile."""
+    return (
+        f"{dns_resolver_key(dns_profile)}"
+        f"|timeout={float(dns_profile.get('timeout', 5.0))}"
+        f"|retry_backoff_base_seconds="
+        f"{float(dns_profile.get('retry_backoff_base_seconds', 1.0)):g}"
+    )
+
+
 def _provider_limit_from_config(
     payload: dict[str, Any],
     fallback: DNSProviderRateLimit,
@@ -334,12 +344,7 @@ class DNSQueryService:
             )
             for resolver in endpoint_resolvers
         ]
-        resolver_key = (
-            f"{dns_resolver_key(dns_profile)}"
-            f"|timeout={float(dns_profile.get('timeout', 5.0))}"
-            f"|retry_backoff_base_seconds="
-            f"{float(dns_profile.get('retry_backoff_base_seconds', 1.0)):g}"
-        )
+        resolver_key = dns_cache_resolver_key(dns_profile)
         registry_key = dns_query_coordinator_key(
             DNSCoordinatorKeyRequest(
                 resolvers=list(dns_profile.get("resolvers") or []),

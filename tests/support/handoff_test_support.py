@@ -30,7 +30,7 @@ def write_prepared_batch(
     config = PipelineConfigLoader().load(
         PROJECT_ROOT / "config" / f"{config_name}.yaml"
     )
-    source_config = config["sources"][0]
+    source_config = config["domain_processing"]["sources"][0]
     source = SourceJob(
         source_id=source_config["id"],
         input_label="local fixture",

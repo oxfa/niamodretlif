@@ -157,7 +157,7 @@ def test_source_item_handoff_requires_prepare_parse_results() -> None:
 def test_block_config_explicitly_configures_each_filtered_output(project_root: Path) -> None:
     """The block config lists every publish output at config scope."""
     config = PipelineConfigLoader().load(project_root / "config/block.yaml")
-    source = config["sources"][0]
+    source = config["domain_processing"]["sources"][0]
 
     assert source["input"]["location"] == (
         "https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/"
@@ -183,15 +183,15 @@ def test_sample_config_inherits_defaults_and_keeps_outputs_at_root(project_root:
     config = PipelineConfigLoader().load(
         project_root / "config/domain-pipeline.yaml.sample"
     )
-    source = config["sources"][0]
+    source = config["domain_processing"]["sources"][0]
 
     assert config["output"]["review"] == "output/review/domain-pipeline.csv"
     assert "output" not in source
-    assert source["fetch"] == config["defaults"]["fetch"]
-    assert source["delegation"] == config["defaults"]["delegation"]
+    assert source["fetch"] == config["domain_processing"]["fallback_settings"]["fetch"]
+    assert source["delegation"] == config["domain_processing"]["fallback_settings"]["delegation"]
     assert source["host_resolution"]["resolve_www_for_registrable_domain"] is True
     assert (
-        config["defaults"]["host_resolution"]["resolve_www_for_registrable_domain"]
+        config["domain_processing"]["fallback_settings"]["host_resolution"]["resolve_www_for_registrable_domain"]
         is True
     )
 
@@ -574,7 +574,7 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
     prepared_inputs = PreparedInputSet(
         config={
             "config_name": "block",
-            "sources": [{"id": "block", "enabled": True}],
+            "domain_processing": {"sources": [{"id": "block", "enabled": True}]},
             "output": {
                 "filtered": [{"path": "output/filtered/block.txt", "format": "plain"}],
                 "review": "output/review/block.csv",
@@ -621,7 +621,7 @@ def test_batch_emits_empty_manifests_for_every_configured_worker(
 ) -> None:
     """Keep worker artifacts present even when no root is assigned."""
     config = PipelineConfigLoader().load(project_root / "config/block.yaml")
-    source_config = config["sources"][0]
+    source_config = config["domain_processing"]["sources"][0]
     source_job = SourceJob(
         source_id=source_config["id"],
         input_label="fixture",
@@ -728,10 +728,7 @@ def test_aggregate_spec_uses_only_configured_output_paths() -> None:
                 "review": "output/review/block.csv",
                 "unactionable": "output/unactionable/block.txt",
             },
-            "sources": [
-                {"enabled": True},
-                {"enabled": True},
-            ],
+            "domain_processing": {"sources": [{"enabled": True}, {"enabled": True}]},
         }
     )
 
@@ -766,7 +763,7 @@ def test_additional_filtered_outputs_are_not_sent_to_worker_runtime(
 ) -> None:
     """Keep aggregate-only filtered output settings out of worker manifests."""
     config = PipelineConfigLoader().load(project_root / config_path)
-    source_config = config["sources"][0]
+    source_config = config["domain_processing"]["sources"][0]
     entry = DomainEntry(host="ads.example.com", registrable_domain="example.com")
     manifests = WorkerAssignmentPlanner().build_worker_manifests(
         WorkerManifestBuildRequest(

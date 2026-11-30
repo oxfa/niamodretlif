@@ -36,7 +36,7 @@ def _load_yaml_payload(path: Path) -> dict[str, Any]:
     except OSError as exc:
         raise ValueError(f"unable to read config file {path}: {exc}") from exc
     if YAML_MODULE is None:
-        raise ValueError("PyYAML is required to load version 2 config files")
+        raise ValueError("PyYAML is required to load pipeline config files")
     try:
         payload = YAML_MODULE.safe_load(raw_text)
     except Exception as exc:  # pragma: no cover
@@ -53,7 +53,7 @@ class PipelineConfigLoader:
         self.normalizer = normalizer or ConfigNormalizer()
 
     def load(self, path: Path) -> dict[str, Any]:
-        """Load and validate one version 2 YAML configuration file."""
+        """Load and validate a YAML pipeline configuration file."""
         config_namespace = config_namespace_from_path(path)
         payload = _load_yaml_payload(path)
         return self.load_payload(
@@ -69,12 +69,7 @@ class PipelineConfigLoader:
         config_namespace: str,
         config_path: Path,
     ) -> dict[str, Any]:
-        """Validate and normalize an already-loaded version 2 config payload."""
-        if payload.get("version") != 2:
-            raise ValueError(
-                "config must declare version: 2 and use top-level keys "
-                "output, manual_inputs, defaults, runtime, cache, and sources"
-            )
+        """Validate and normalize an already-loaded pipeline config payload."""
         try:
             raw_config = models.RawPipelineConfig.model_validate(payload)
         except ValidationError as exc:

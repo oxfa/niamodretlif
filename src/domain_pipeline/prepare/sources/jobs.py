@@ -78,7 +78,7 @@ class SourceJobFactory:
         """Build enabled source jobs while preserving current config behavior."""
         jobs: list[SourceJob] = []
         config_name = str(config["config_name"])
-        for source in config["sources"]:
+        for source in config["domain_processing"]["sources"]:
             job = self.build_job(
                 config_name=config_name,
                 source=source,

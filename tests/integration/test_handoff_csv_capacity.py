@@ -37,8 +37,8 @@ def test_public_suffix_item_preserves_provenance_without_review(
         source = tmp_path / "source.txt"
         source.write_text("com\n", encoding="utf-8")
         config = PipelineConfigLoader().load(project_root / "config/block.yaml")
-        config["sources"] = config["sources"][:1]
-        config["sources"][0]["input"] = InputConfig(
+        config["domain_processing"]["sources"] = config["domain_processing"]["sources"][:1]
+        config["domain_processing"]["sources"][0]["input"] = InputConfig(
             type="file", location=str(source), format="plain", label=label
         ).model_dump()
         prepared = PreparationPlanner(source_root=project_root).prepare_config(config)
