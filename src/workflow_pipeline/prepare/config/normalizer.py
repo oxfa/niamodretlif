@@ -77,10 +77,11 @@ class ConfigNormalizer:
         normalized_sources: list[dict[str, Any]] = []
         seen_source_id_values: set[str] = set()
         for source in sources:
-            source_payload = self.explicit_model_dump(source)
-            merged_source = self.merge_nested(fallback_settings, source_payload)
+            overrides = self.explicit_model_dump(source.settings)
+            merged_source = self.merge_nested(fallback_settings, overrides)
             merged_source["id"] = source.id
             merged_source["enabled"] = source.enabled
+            merged_source["input"] = source.input
             try:
                 normalized_source = models.EffectiveSourceConfig.model_validate(
                     merged_source

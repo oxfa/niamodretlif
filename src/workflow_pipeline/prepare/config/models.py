@@ -570,11 +570,7 @@ class SourceOverrideConfig(StrictModel):
     id: str
     enabled: bool = True
     input: InputConfig
-    fetch: FetchConfig = Field(default_factory=FetchConfig)
-    dns_query: DNSQueryConfig = Field(default_factory=DNSQueryConfig)
-    delegation: DelegationConfig = Field(default_factory=DelegationConfig)
-    host_resolution: HostResolutionConfig = Field(default_factory=HostResolutionConfig)
-    ip_location: IPLocationConfig = Field(default_factory=IPLocationConfig)
+    settings: FallbackSettings = Field(default_factory=FallbackSettings)
 
     @field_validator("id", mode="after")
     @classmethod

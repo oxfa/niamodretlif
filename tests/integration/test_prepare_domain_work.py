@@ -230,12 +230,16 @@ def test_delegation_profile_conflict_is_checked_before_host_dedup(
             {
                 "id": "one",
                 "content": "ads.example.com\n",
-                "delegation": {"retry_attempts": 2},
+                "settings": {
+                    "delegation": {"retry_attempts": 2},
+                },
             },
             {
                 "id": "two",
                 "content": "ads.example.com\n",
-                "delegation": {"retry_attempts": 3},
+                "settings": {
+                    "delegation": {"retry_attempts": 3},
+                },
             },
         ],
     )
@@ -254,12 +258,16 @@ def test_host_resolution_profile_conflict_is_checked_before_host_dedup(
             {
                 "id": "one",
                 "content": "ads.example.com\n",
-                "host_resolution": {"enabled": True, "timeout": 2.0},
+                "settings": {
+                    "host_resolution": {"enabled": True, "timeout": 2.0},
+                },
             },
             {
                 "id": "two",
                 "content": "ads.example.com\n",
-                "host_resolution": {"enabled": True, "timeout": 4.0},
+                "settings": {
+                    "host_resolution": {"enabled": True, "timeout": 4.0},
+                },
             },
         ],
     )

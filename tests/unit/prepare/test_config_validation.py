@@ -34,8 +34,11 @@ def _source_config_payload() -> dict[str, Any]:
                 {
                     "id": "z-override",
                     "input": {"type": "file", "location": "override.txt"},
-                    "dns_query": {"default_resolvers": []},
-                    "host_resolution": {"retry_attempts": 3},
+                    "settings": {
+                        "fetch": {"request_timeout": 12.0},
+                        "dns_query": {"default_resolvers": []},
+                        "host_resolution": {"retry_attempts": 3},
+                    },
                 },
                 {
                     "id": "a-inherit",
@@ -62,10 +65,13 @@ def test_source_entries_inherit_defaults_independently_in_order(
     )
     overridden, inherited = config["domain_processing"]["sources"]
     assert [overridden["id"], inherited["id"]] == ["z-override", "a-inherit"]
+    assert "settings" not in overridden
+    assert overridden["fetch"]["request_timeout"] == 12.0
     assert overridden["host_resolution"]["retry_attempts"] == 3
     assert overridden["host_resolution"]["resolve_www_for_registrable_domain"] is False
     assert overridden["dns_query"]["default_resolvers"] == []
     fallback_settings = config["domain_processing"]["fallback_settings"]
+    assert inherited["fetch"] == fallback_settings["fetch"]
     assert inherited["host_resolution"]["retry_attempts"] == 5
     assert inherited["host_resolution"]["resolve_www_for_registrable_domain"] is False
     assert inherited["dns_query"] == fallback_settings["dns_query"]
@@ -77,7 +83,7 @@ def test_sources_inherit_stage_cache_ttls_independently(
     """Keep stage TTL defaults and explicit source overrides independent."""
     domain_processing = source_config_payload["domain_processing"]
     fallback = domain_processing["fallback_settings"]
-    override = domain_processing["sources"][0]
+    override = domain_processing["sources"][0]["settings"]
     fallback["delegation"] = {"cache_ttl_days": {"actionable": 12}}
     fallback["host_resolution"]["cache_ttl_days"] = {"resolved": 7, "nodata": 0}
     fallback["ip_location"] = {"cache_ttl_days": 3}
@@ -177,12 +183,46 @@ def test_source_overrides_reject_explicit_null_mapping_sections(
     field_name: str,
 ) -> None:
     """Optional source override sections must be omitted or mappings."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=rf"settings\.{field_name}"):
         SourceOverrideConfig.model_validate(
             {
                 "id": "source",
                 "input": {"type": "file", "location": "source.txt"},
-                field_name: None,
+                "settings": {field_name: None},
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ["fetch", "dns_query", "delegation", "host_resolution", "ip_location"],
+)
+def test_source_rejects_flat_processing_settings(field_name: str) -> None:
+    """Source processing settings must appear inside the settings mapping."""
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        SourceOverrideConfig.model_validate(
+            {
+                "id": "source",
+                "input": {"type": "file", "location": "source.txt"},
+                field_name: {},
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    ("settings", "error"),
+    [(None, "valid dictionary"), ({"unexpected": {}}, r"settings\.unexpected")],
+)
+def test_explicit_source_settings_require_a_strict_mapping(
+    settings: object, error: str
+) -> None:
+    """Reject null source settings and unknown fields under settings."""
+    with pytest.raises(ValueError, match=error):
+        SourceOverrideConfig.model_validate(
+            {
+                "id": "source",
+                "input": {"type": "file", "location": "source.txt"},
+                "settings": settings,
             }
         )
 

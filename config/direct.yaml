@@ -132,21 +132,22 @@ domain_processing:
       input:
         type: url
         location: https://is.gd/43bKSw
-      ip_location:
-        enabled: true
-        # GitHub Actions secret storage name: IPINFO_API_TOKEN.
-        # GitHub Actions checks IPINFO_API_TOKEN before batch preparation when set.
-        # A failed check blocks the batch. Worker reads IP_LOCATION_IPINFO_TOKEN
-        # for actual lookups.
-        # Credentials belong in the environment and never in config or manifests.
-        timeout: 5.0
-        cache_ttl_days: 7
-        policy:
+      settings:
+        ip_location:
           enabled: true
-          match_scope: any_ip
-          include:
-            countries:
-              - CN
+          # GitHub Actions secret storage name: IPINFO_API_TOKEN.
+          # GitHub Actions checks IPINFO_API_TOKEN before batch preparation when set.
+          # A failed check blocks the batch. Worker reads IP_LOCATION_IPINFO_TOKEN
+          # for actual lookups.
+          # Credentials belong in the environment and never in config or manifests.
+          timeout: 5.0
+          cache_ttl_days: 7
+          policy:
+            enabled: true
+            match_scope: any_ip
+            include:
+              countries:
+                - CN
 
 worker_runtime:
   # stage_concurrency controls async consumer counts per stage in each worker job.

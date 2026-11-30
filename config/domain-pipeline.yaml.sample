@@ -201,9 +201,8 @@ domain_processing:
           regions: []
 
   sources:
-    # Every item is an independent source. Its optional fetch, DNS, delegation,
-    # host-resolution, and IP-location sections override only that source's
-    # inherited defaults.
+    # Each source can use settings to override its inherited fetch, DNS,
+    # delegation, host-resolution, and IP-location settings.
     - id: local-default
       enabled: true
       input:
@@ -217,37 +216,38 @@ domain_processing:
         # declarations and Surge DOMAIN-SET lists. Surge formats are not valid
         # explicit input.format values.
         format: auto
-      fetch:
-        request_timeout: 30.0
-      dns_query:
-        default_resolvers: []
-        timeout: 25.0
-        retry_backoff_base_seconds: 1.0
-        query_rate_limit:
-          enabled: true
-      delegation:
-        retry_attempts: 4
-      host_resolution:
-        enabled: false
-        resolve_www_for_registrable_domain: true
-        ecs:
+      settings:
+        fetch:
+          request_timeout: 30.0
+        dns_query:
+          default_resolvers: []
+          timeout: 25.0
+          retry_backoff_base_seconds: 1.0
+          query_rate_limit:
+            enabled: true
+        delegation:
+          retry_attempts: 4
+        host_resolution:
           enabled: false
-          subnet: ""
-          scope_prefix_length: 0
-        retry_attempts: 3
-      ip_location:
-        enabled: false
-        timeout: 5.0
-        cache_ttl_days: 7
-        policy:
+          resolve_www_for_registrable_domain: true
+          ecs:
+            enabled: false
+            subnet: ""
+            scope_prefix_length: 0
+          retry_attempts: 3
+        ip_location:
           enabled: false
-          match_scope: all_ips
-          include:
-            countries: []
-            regions: []
-          exclude:
-            countries: []
-            regions: []
+          timeout: 5.0
+          cache_ttl_days: 7
+          policy:
+            enabled: false
+            match_scope: all_ips
+            include:
+              countries: []
+              regions: []
+            exclude:
+              countries: []
+              regions: []
 
 # Worker results contain one registrable-domain DNS outcome and one final route
 # per input domain. Root review or unactionable outcomes fan out to the root's

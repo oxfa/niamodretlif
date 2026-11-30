@@ -215,6 +215,8 @@ def downstream_source(source_id: str, host: str, timeout: float) -> dict[str, An
     return {
         "id": source_id,
         "content": f"{host}\n",
-        "host_resolution": {"enabled": True, "timeout": timeout},
-        "ip_location": {"enabled": True, "timeout": timeout},
+        "settings": {
+            "host_resolution": {"enabled": True, "timeout": timeout},
+            "ip_location": {"enabled": True, "timeout": timeout},
+        },
     }
