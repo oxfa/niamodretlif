@@ -6,21 +6,21 @@ import asyncio
 
 from tests.support.runtime_stage_support import actionable_delegation, review_delegation
 
-from domain_pipeline.prepare.sources.parser import DomainEntry
-from domain_pipeline.routing.policies import DelegationRoutingPolicy
-from domain_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
-from domain_pipeline.worker.delegation.lookup import DelegationResult
-from domain_pipeline.worker.runtime.busy_state import BusyStateRecorder
-from domain_pipeline.worker.runtime.contracts import (
+from workflow_pipeline.prepare.sources.parser import DomainEntry
+from workflow_pipeline.routing.policies import DelegationRoutingPolicy
+from workflow_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
+from workflow_pipeline.worker.delegation.lookup import DelegationResult
+from workflow_pipeline.worker.runtime.busy_state import BusyStateRecorder
+from workflow_pipeline.worker.runtime.contracts import (
     DelegationRootWorkItem,
     ParsedInputDomain,
     RegistrableDomainResult,
     RuntimeItemPosition,
     RuntimeManualRouting,
 )
-from domain_pipeline.worker.runtime.queues import RuntimeQueueSet
-from domain_pipeline.worker.runtime.results import CompletedResultRequest
-from domain_pipeline.worker.runtime.stages import DelegationStage
+from workflow_pipeline.worker.runtime.queues import RuntimeQueueSet
+from workflow_pipeline.worker.runtime.results import CompletedResultRequest
+from workflow_pipeline.worker.runtime.stages import DelegationStage
 
 
 class _DummyRuntime:

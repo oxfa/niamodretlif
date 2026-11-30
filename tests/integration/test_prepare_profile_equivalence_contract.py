@@ -9,8 +9,8 @@ import pytest
 
 from tests.support.handoff_test_support import downstream_source, file_source_payloads
 
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.planner import PreparationPlanner
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.planner import PreparationPlanner
 
 
 def _prepare(

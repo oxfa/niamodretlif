@@ -15,52 +15,52 @@ from tests.support.handoff_test_support import parsed_source_fixture, prepared_s
 
 from tests.support.runtime_stage_support import write_filtered_worker_result
 
-from domain_pipeline.aggregate.output_merge import AggregateOutputMerger
-from domain_pipeline.prepare.assignment import (
+from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
+from workflow_pipeline.prepare.assignment import (
     PreparedBatchPlanningInputs,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
     aggregate_output_spec_from_config,
 )
-from domain_pipeline.prepare.batch_writer import PreparedBatchWriter
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.config.models import OutputConfig
-from domain_pipeline.prepare.models import (
+from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.config.models import OutputConfig
+from workflow_pipeline.prepare.models import (
     PreparedInputDomainPlan,
     PreparedInputSet,
     PreparedSources,
     PreparedManualRouting,
     PreparedRootPlan,
 )
-from domain_pipeline.prepare.prepare_to_aggregate_manifest import (
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
     load_prepare_aggregate_manifest_for_batch,
 )
-from domain_pipeline.prepare.delegation import (
+from workflow_pipeline.prepare.delegation import (
     effective_delegation_profile,
     effective_host_resolution_profile,
     effective_ip_location_profile,
 )
-from domain_pipeline.prepare.sources.jobs import SourceJob
-from domain_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
-from domain_pipeline.routing.policies import (
+from workflow_pipeline.prepare.sources.jobs import SourceJob
+from workflow_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
+from workflow_pipeline.routing.policies import (
     ROUTE_REASON_TEXT,
     DelegationRoutingPolicy,
 )
-from domain_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
-from domain_pipeline.worker.delegation.lookup import (
+from workflow_pipeline.routing.route_codes import RouteCode, TerminalRouteTransition
+from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
     DelegationSoaEvidence,
 )
-from domain_pipeline.worker.output.invariants import DuplicateOutputInvariantError
-from domain_pipeline.worker.output.writer import ResultOutputWriter
-from domain_pipeline.worker.runtime.contracts import (
+from workflow_pipeline.worker.output.invariants import DuplicateOutputInvariantError
+from workflow_pipeline.worker.output.writer import ResultOutputWriter
+from workflow_pipeline.worker.runtime.contracts import (
     CompletedResultEvidence,
     RegistrableDomainResult,
 )
-from domain_pipeline.worker.runtime.results import CompletedResultRequest, build_completed_result
-from domain_pipeline.worker.worker_to_aggregate_manifest import (
+from workflow_pipeline.worker.runtime.results import CompletedResultRequest, build_completed_result
+from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     InputDomainResultRow,
     RegistrableDomainResultRow,
 )

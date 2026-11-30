@@ -24,25 +24,25 @@ from tests.support.handoff_test_support import (
 
 from tests.support.worker_result_support import actionable_root_row
 
-from domain_pipeline.aggregate.runner import AggregateBatchRunner
-from domain_pipeline.handoff_io import read_yaml, write_yaml
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run import artifact_correlation
-from domain_pipeline.pipeline_run.artifact_correlation import GitHubActionsAPI
-from domain_pipeline.pipeline_run.commands import main as pipeline_main
-from domain_pipeline.pipeline_run.handoffs import (
+from workflow_pipeline.aggregate.runner import AggregateBatchRunner
+from workflow_pipeline.handoff_io import read_yaml, write_yaml
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run import artifact_correlation
+from workflow_pipeline.pipeline_run.artifact_correlation import GitHubActionsAPI
+from workflow_pipeline.pipeline_run.commands import main as pipeline_main
+from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
     restore_handoff,
     stage_handoff,
 )
-from domain_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     load_prepare_worker_manifest_for_worker,
 )
-from domain_pipeline.routing.policies import ROUTE_REASON_TEXT
-from domain_pipeline.routing.route_codes import RouteCode
-from domain_pipeline.worker.cache.repository import CacheRepository
-from domain_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
-from domain_pipeline.worker.status.lifecycle import (
+from workflow_pipeline.routing.policies import ROUTE_REASON_TEXT
+from workflow_pipeline.routing.route_codes import RouteCode
+from workflow_pipeline.worker.cache.repository import CacheRepository
+from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
+from workflow_pipeline.worker.status.lifecycle import (
     WorkerStatusFailureRequest,
     WorkerStatusFinalizeRequest,
     WorkerStatusIdentity,
@@ -50,8 +50,8 @@ from domain_pipeline.worker.status.lifecycle import (
     finalize_worker_statuses,
     initialize_worker_statuses,
 )
-from domain_pipeline.worker.runtime.runner import run_worker
-from domain_pipeline.worker.worker_to_aggregate_manifest import (
+from workflow_pipeline.worker.runtime.runner import run_worker
+from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     finalize_worker_aggregate_handoff,
     load_worker_aggregate_manifest,
     parse_worker_domain_results_jsonl_text,

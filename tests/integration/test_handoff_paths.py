@@ -8,8 +8,8 @@ import yaml
 
 from tests.support.handoff_test_support import empty_source_item_index
 
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.handoffs import (
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
     _identity,
     restore_handoff,
@@ -17,7 +17,7 @@ from domain_pipeline.pipeline_run.handoffs import (
     stage_worker_inputs,
     validate_worker_inputs,
 )
-from domain_pipeline.pipeline_run.settings import default_worker_ids
+from workflow_pipeline.pipeline_run.settings import default_worker_ids
 
 BATCH = "batch-123-attempt-1"
 

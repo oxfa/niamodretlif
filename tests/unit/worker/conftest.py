@@ -2,7 +2,7 @@
 
 import pytest
 
-from domain_pipeline.worker.delegation.lookup import (
+from workflow_pipeline.worker.delegation.lookup import (
     DelegationChecker,
     DelegationCheckerRequest,
 )

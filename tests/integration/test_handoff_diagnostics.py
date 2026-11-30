@@ -12,12 +12,12 @@ import yaml
 from tests.support.handoff_test_support import parsed_source_fixture, prepared_source_fixture
 from tests.support import PROJECT_ROOT
 
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.commands import _handle_prepare_batch
-from domain_pipeline.pipeline_run.handoffs import HandoffRequest, stage_handoff, stage_worker_inputs
-from domain_pipeline.prepare.source_items import SourceItemHandoff
-from domain_pipeline.prepare.sources.jobs import SourceJob
-from domain_pipeline.prepare.sources.parser import DomainListParser
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.commands import _handle_prepare_batch
+from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, stage_handoff, stage_worker_inputs
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.prepare.sources.jobs import SourceJob
+from workflow_pipeline.prepare.sources.parser import DomainListParser
 
 
 BATCH = "batch-123-attempt-1"

@@ -8,23 +8,23 @@ import pytest
 
 from tests.support.runtime_stage_support import actionable_delegation, capture_completed_runtime
 
-from domain_pipeline.prepare.sources.parser import DomainEntry
-from domain_pipeline.routing.policies import DelegationRoutingPolicy
-from domain_pipeline.routing.route_codes import RouteCode, StageRouteTransition
-from domain_pipeline.worker.host_resolution.lookup import (
+from workflow_pipeline.prepare.sources.parser import DomainEntry
+from workflow_pipeline.routing.policies import DelegationRoutingPolicy
+from workflow_pipeline.routing.route_codes import RouteCode, StageRouteTransition
+from workflow_pipeline.worker.host_resolution.lookup import (
     HostResolutionAddressEvidence,
     HostResolutionDnsEvidence,
     HostResolutionResult,
     combine_host_resolution_results,
     selected_host_resolution_names,
 )
-from domain_pipeline.worker.runtime.contracts import (
+from workflow_pipeline.worker.runtime.contracts import (
     HostResolutionWorkItem,
     ParsedInputDomain,
     RuntimeItemPosition,
 )
-from domain_pipeline.worker.runtime.queues import RuntimeQueueSet
-from domain_pipeline.worker.runtime.stages import HostResolutionStage
+from workflow_pipeline.worker.runtime.queues import RuntimeQueueSet
+from workflow_pipeline.worker.runtime.stages import HostResolutionStage
 
 
 def _status_result(status: str) -> HostResolutionResult:

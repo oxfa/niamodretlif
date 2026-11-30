@@ -12,23 +12,23 @@ from tests.support.handoff_test_support import (
     write_prepared_batch,
 )
 
-from domain_pipeline.handoff_io import read_yaml, write_yaml
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.handoffs import (
+from workflow_pipeline.handoff_io import read_yaml, write_yaml
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest,
     restore_handoff,
     stage_worker_inputs,
     validate_worker_inputs,
 )
-from domain_pipeline.prepare.prepare_to_aggregate_manifest import (
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     load_prepare_aggregate_manifest_for_batch,
 )
-from domain_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedRuntimeMetadata,
     PrepareWorkerManifest,
     load_prepare_worker_manifest_for_worker,
 )
-from domain_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
 
 
 def test_prepare_worker_stages_and_restores_populated_and_empty_assignments(

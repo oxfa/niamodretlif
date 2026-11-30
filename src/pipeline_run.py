@@ -11,11 +11,11 @@
 #   "typing-extensions",
 # ]
 # ///
-"""Executable entry point for the domain pipeline CLI."""
+"""Executable entry point for the workflow pipeline CLI."""
 
 from __future__ import annotations
 
-from domain_pipeline.pipeline_run.commands import main
+from workflow_pipeline.pipeline_run.commands import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

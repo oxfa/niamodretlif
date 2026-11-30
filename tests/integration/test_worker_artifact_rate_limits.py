@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from domain_pipeline.pipeline_run import artifact_correlation as correlation
-from domain_pipeline.pipeline_run.commands import main
+from workflow_pipeline.pipeline_run import artifact_correlation as correlation
+from workflow_pipeline.pipeline_run.commands import main
 
 
 @pytest.mark.parametrize("response", [(403, False), (403, True), (429, False), (429, True)])

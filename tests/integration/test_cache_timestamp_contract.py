@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from domain_pipeline.aggregate.cache_merge import (
+from workflow_pipeline.aggregate.cache_merge import (
     AggregateCacheMergeCounts,
     AggregateCacheMerger,
     AggregateCacheRows,
 )
-from domain_pipeline.worker.cache.repository import (
+from workflow_pipeline.worker.cache.repository import (
     CacheRepository,
     DELEGATION_COLUMNS,
     DELEGATION_TABLE,
@@ -22,8 +22,8 @@ from domain_pipeline.worker.cache.repository import (
     IP_LOCATION_TABLE,
     parse_cache_timestamp,
 )
-from domain_pipeline.worker.cache.requests import CacheTimestamps
-from domain_pipeline.worker.cache.service import AsyncCacheService, CacheFetchRequest
+from workflow_pipeline.worker.cache.requests import CacheTimestamps
+from workflow_pipeline.worker.cache.service import AsyncCacheService, CacheFetchRequest
 
 
 def _write_delegation_cache_row(

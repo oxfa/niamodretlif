@@ -200,7 +200,7 @@ def test_worker_failure_gate_uses_finalization_and_step_outcomes(jobs: dict[str,
 def test_prepare_batch_uses_supplied_plan(tmp_path: Path, monkeypatch, capsys) -> None:
     from types import SimpleNamespace
 
-    from domain_pipeline.pipeline_run import commands
+    from workflow_pipeline.pipeline_run import commands
 
     def prepare_batch(**kwargs):
         assert kwargs["batch_id"] == "batch-123-attempt-2"
@@ -234,7 +234,7 @@ def test_prepare_batch_uses_supplied_plan(tmp_path: Path, monkeypatch, capsys) -
     ],
 )
 def test_prepare_rejects_invalid_plan_arguments(tmp_path: Path, args: list[str]) -> None:
-    from domain_pipeline.pipeline_run.commands import main
+    from workflow_pipeline.pipeline_run.commands import main
 
     with pytest.raises(SystemExit) as error:
         main(["prepare-batch", "--source-root", str(tmp_path), "--config", "direct.yaml", *args])

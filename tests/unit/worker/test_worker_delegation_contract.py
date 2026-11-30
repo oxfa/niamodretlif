@@ -14,20 +14,20 @@ import dns.rrset
 import dns.rdatatype
 import pytest
 
-from domain_pipeline.routing.policies import DelegationRoutingPolicy
-from domain_pipeline.routing.route_codes import (
+from workflow_pipeline.routing.policies import DelegationRoutingPolicy
+from workflow_pipeline.routing.route_codes import (
     RouteCode,
     RouteDestination,
     StageRouteTransition,
     TerminalRouteTransition,
 )
-from domain_pipeline.worker.delegation.lookup import (
+from workflow_pipeline.worker.delegation.lookup import (
     DelegationChecker,
     DelegationDnsEvidence,
     DelegationResult,
     DelegationSoaEvidence,
 )
-from domain_pipeline.worker.dns_query.lookup import (
+from workflow_pipeline.worker.dns_query.lookup import (
     RetryableDNSLookupError,
 )
 

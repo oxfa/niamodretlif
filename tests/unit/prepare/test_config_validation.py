@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.config.models import (
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.config.models import (
     DelegationTTLConfig,
     FallbackSettings,
     HostResolutionConfig,

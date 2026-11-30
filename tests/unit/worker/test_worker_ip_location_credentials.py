@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from domain_pipeline.worker.ip_location.providers import (
+from workflow_pipeline.worker.ip_location.providers import (
     FatalIPLocationCredentialError,
     IPInfoLiteProvider,
 )

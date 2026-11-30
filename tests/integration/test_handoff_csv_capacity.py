@@ -12,18 +12,18 @@ import yaml
 
 from tests.support.worker_result_support import successful_worker_status
 
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.artifact_correlation import validate_archive
-from domain_pipeline.prepare.batch_writer import PreparedBatchWriter
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.config.models import InputConfig
-from domain_pipeline.prepare.planner import PreparationPlanner
-from domain_pipeline.prepare.prepare_to_aggregate_manifest import (
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.artifact_correlation import validate_archive
+from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.config.models import InputConfig
+from workflow_pipeline.prepare.planner import PreparationPlanner
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     load_prepare_aggregate_manifest_for_batch,
 )
-from domain_pipeline.prepare.source_items import SourceItemHandoff
-from domain_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
-from domain_pipeline.worker.worker_to_aggregate_manifest import _read_review_rows
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.worker.output.rows import REVIEW_OUTPUT_COLUMNS
+from workflow_pipeline.worker.worker_to_aggregate_manifest import _read_review_rows
 
 
 def test_public_suffix_item_preserves_provenance_without_review(

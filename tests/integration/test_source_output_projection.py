@@ -6,11 +6,11 @@ from pathlib import Path
 import pytest
 from tests.support.filtered_output_support import render_filtered_output, source_item_handoff
 
-from domain_pipeline.aggregate.readiness import validate_standalone_manual_additions
-from domain_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
-from domain_pipeline.prepare.source_items import SourceItemHandoff
-from domain_pipeline.prepare.sources import parser as parser_module
-from domain_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
+from workflow_pipeline.aggregate.readiness import validate_standalone_manual_additions
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.prepare.sources import parser as parser_module
+from workflow_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
 
 
 def test_adblock_parser_extracts_concrete_blocking_domain_targets() -> None:
@@ -257,7 +257,7 @@ def test_adblock_regex_validator_unavailability_fails_preparation(
         raise FileNotFoundError("node")
 
     monkeypatch.setattr(
-        "domain_pipeline.prepare.sources.parser.subprocess.run", fail_to_launch
+        "workflow_pipeline.prepare.sources.parser.subprocess.run", fail_to_launch
     )
 
     try:

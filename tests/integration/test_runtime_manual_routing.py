@@ -10,16 +10,16 @@ from tests.support.runtime_stage_support import (
     review_delegation,
 )
 
-from domain_pipeline.prepare.sources.parser import DomainEntry
-from domain_pipeline.routing.policies import DelegationRoutingPolicy, ManualRoutingPolicy
-from domain_pipeline.routing.route_codes import RouteCode
-from domain_pipeline.worker.runtime.contracts import (
+from workflow_pipeline.prepare.sources.parser import DomainEntry
+from workflow_pipeline.routing.policies import DelegationRoutingPolicy, ManualRoutingPolicy
+from workflow_pipeline.routing.route_codes import RouteCode
+from workflow_pipeline.worker.runtime.contracts import (
     ParsedInputDomain,
     RuntimeItemPosition,
     RuntimeManualRouting,
 )
-from domain_pipeline.worker.runtime.queues import RuntimeQueueSet
-from domain_pipeline.worker.runtime.stages import DelegationStage
+from workflow_pipeline.worker.runtime.queues import RuntimeQueueSet
+from workflow_pipeline.worker.runtime.stages import DelegationStage
 
 
 def _parsed(

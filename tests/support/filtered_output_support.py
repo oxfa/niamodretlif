@@ -6,12 +6,12 @@ from pathlib import Path
 
 from tests.support.handoff_test_support import prepared_source_fixture
 
-from domain_pipeline.aggregate.output_merge import AggregateOutputMerger
-from domain_pipeline.prepare.models import PreparedSources
-from domain_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
-from domain_pipeline.prepare.source_items import SourceItemHandoff
-from domain_pipeline.prepare.sources.jobs import SourceJob
-from domain_pipeline.prepare.sources.parser import DomainListParser
+from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
+from workflow_pipeline.prepare.models import PreparedSources
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.prepare.sources.jobs import SourceJob
+from workflow_pipeline.prepare.sources.parser import DomainListParser
 
 
 def source_item_handoff(

@@ -10,17 +10,17 @@ import pytest
 
 from tests.support.handoff_test_support import downstream_source, file_source_payloads
 
-from domain_pipeline.aggregate.output_merge import AggregateOutputMerger
-from domain_pipeline.aggregate.readiness import validate_aggregate_readiness
-from domain_pipeline.aggregate.runner import AggregateBatchRunner
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.handoffs import HandoffRequest, restore_handoff, stage_handoff
-from domain_pipeline.prepare.batch_writer import PreparedBatchWriter
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.planner import PreparationPlanner
-from domain_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
-from domain_pipeline.prepare.source_items import SourceItemHandoff
-from domain_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
+from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
+from workflow_pipeline.aggregate.readiness import validate_aggregate_readiness
+from workflow_pipeline.aggregate.runner import AggregateBatchRunner
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, restore_handoff, stage_handoff
+from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.planner import PreparationPlanner
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import ManuallyAddedDomain
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
 
 
 def _config(

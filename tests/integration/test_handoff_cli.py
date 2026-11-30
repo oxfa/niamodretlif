@@ -9,9 +9,9 @@ import yaml
 
 from tests.support.handoff_test_support import empty_source_item_index
 
-from domain_pipeline.handoff_io import write_csv, write_json, write_yaml
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.handoffs import stage_worker_inputs
+from workflow_pipeline.handoff_io import write_csv, write_json, write_yaml
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.handoffs import stage_worker_inputs
 
 
 def _write_prepare_aggregate_fixture(archive: Path, batch_id: str) -> None:

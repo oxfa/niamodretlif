@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from domain_pipeline.prepare.manual_inputs import ManualInputLoader
-from domain_pipeline.prepare.sources.parser import (
+from workflow_pipeline.prepare.manual_inputs import ManualInputLoader
+from workflow_pipeline.prepare.sources.parser import (
     AdblockFormatHandler,
     DomainEntry,
     DomainListParser,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from domain_pipeline.worker.dns_query.lookup import (
+from workflow_pipeline.worker.dns_query.lookup import (
     dns_resolver_entry_values,
     dns_stage_resolver_profile,
 )

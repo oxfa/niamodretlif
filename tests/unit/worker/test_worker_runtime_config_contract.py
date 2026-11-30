@@ -11,7 +11,7 @@ import pytest
 
 from tests.support.runtime_stage_support import runtime_stage_settings
 
-from domain_pipeline.worker.runtime.config_validation import (
+from workflow_pipeline.worker.runtime.config_validation import (
     validate_worker_runtime_payload,
 )
 
@@ -74,9 +74,9 @@ def test_runtime_payload_rejects_unknown_output_path() -> None:
 def test_executor_reads_validated_runtime_sections_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from domain_pipeline.prepare.prepare_to_worker_manifest import PreparedRuntimeMetadata
-    from domain_pipeline.worker.runtime import config_validation
-    from domain_pipeline.worker.runtime.executor import PipelineExecutor
+    from workflow_pipeline.prepare.prepare_to_worker_manifest import PreparedRuntimeMetadata
+    from workflow_pipeline.worker.runtime import config_validation
+    from workflow_pipeline.worker.runtime.executor import PipelineExecutor
 
     counts: Counter[str] = Counter()
     original_mapping_payload = config_validation.mapping_payload

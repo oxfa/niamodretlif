@@ -10,23 +10,23 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from domain_pipeline.prepare.assignment import (
+from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
 )
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.delegation import (
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.delegation import (
     effective_delegation_profile,
     effective_host_resolution_profile,
     effective_ip_location_profile,
 )
-from domain_pipeline.prepare.models import (
+from workflow_pipeline.prepare.models import (
     PreparedInputDomainPlan,
     PreparedManualRouting,
     PreparedRootPlan,
 )
-from domain_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedDelegationProfile,
     PreparedRuntimeMetadata,
     PrepareWorkerManifest,

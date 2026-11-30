@@ -8,14 +8,14 @@ import pytest
 
 from tests.support.handoff_test_support import prepared_source_fixture
 
-from domain_pipeline.handoff_io import write_jsonl
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.handoffs import HandoffRequest, stage_handoff
-from domain_pipeline.prepare import source_items
-from domain_pipeline.prepare.models import PreparedSources
-from domain_pipeline.prepare.source_items import SourceItemHandoff
-from domain_pipeline.prepare.sources.jobs import SourceJob
-from domain_pipeline.prepare.sources.parser import (
+from workflow_pipeline.handoff_io import write_jsonl
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.handoffs import HandoffRequest, stage_handoff
+from workflow_pipeline.prepare import source_items
+from workflow_pipeline.prepare.models import PreparedSources
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.prepare.sources.jobs import SourceJob
+from workflow_pipeline.prepare.sources.parser import (
     DomainListParser,
     InputFileFormat,
     ParsedSourceItem,

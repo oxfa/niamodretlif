@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.config.models import ManualInputsConfig
-from domain_pipeline.prepare.manual_inputs import ManualInputLoader
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.config.models import ManualInputsConfig
+from workflow_pipeline.prepare.manual_inputs import ManualInputLoader
 
 
 def test_manual_input_category_directories_are_configurable(

@@ -13,7 +13,7 @@ from urllib.request import HTTPSHandler, Request
 
 import pytest
 
-from domain_pipeline.pipeline_run import artifact_correlation as correlation
+from workflow_pipeline.pipeline_run import artifact_correlation as correlation
 
 
 def test_artifact_download_keeps_the_api_token_on_the_api_request(

@@ -5,21 +5,21 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from domain_pipeline.worker.delegation.lookup import (
+from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
     DelegationSoaEvidence,
 )
-from domain_pipeline.prepare.sources.parser import DomainEntry
-from domain_pipeline.routing.policies import HostResolutionRoutingPolicy
-from domain_pipeline.worker.output.writer import ResultOutputWriter
-from domain_pipeline.worker.runtime.contracts import (
+from workflow_pipeline.prepare.sources.parser import DomainEntry
+from workflow_pipeline.routing.policies import HostResolutionRoutingPolicy
+from workflow_pipeline.worker.output.writer import ResultOutputWriter
+from workflow_pipeline.worker.runtime.contracts import (
     CompletedResultEvidence,
     RegistrableDomainResult,
 )
-from domain_pipeline.worker.runtime.busy_state import BusyStateRecorder
-from domain_pipeline.worker.runtime.queues import RuntimeQueueSet
-from domain_pipeline.worker.runtime.results import CompletedResultRequest, build_completed_result
+from workflow_pipeline.worker.runtime.busy_state import BusyStateRecorder
+from workflow_pipeline.worker.runtime.queues import RuntimeQueueSet
+from workflow_pipeline.worker.runtime.results import CompletedResultRequest, build_completed_result
 
 
 def capture_completed_runtime() -> SimpleNamespace:

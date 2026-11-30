@@ -8,8 +8,8 @@ import pytest
 
 from tests.support.worker_result_support import successful_worker_status
 
-from domain_pipeline.handoff_io import write_yaml
-from domain_pipeline.worker.status.store import WorkerStatusStore
+from workflow_pipeline.handoff_io import write_yaml
+from workflow_pipeline.worker.status.store import WorkerStatusStore
 
 
 def _write_status(tmp_path: Path, value: dict[str, object]) -> Path:

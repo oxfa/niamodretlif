@@ -8,16 +8,16 @@ from typing import Any
 
 from tests.support import PROJECT_ROOT
 
-from domain_pipeline.paths import PathLayout
-from domain_pipeline.pipeline_run.handoffs import (
+from workflow_pipeline.paths import PathLayout
+from workflow_pipeline.pipeline_run.handoffs import (
     HandoffRequest, restore_handoff, stage_handoff, stage_worker_inputs, validate_worker_inputs,
 )
-from domain_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
-from domain_pipeline.prepare.config.loader import PipelineConfigLoader
-from domain_pipeline.prepare.models import PreparedInputSet, PreparedSources
-from domain_pipeline.prepare.planner import PreparationPlanner
-from domain_pipeline.prepare.sources.jobs import SourceJob
-from domain_pipeline.prepare.sources.parser import DomainListParser, ParsedSourceFile
+from workflow_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
+from workflow_pipeline.prepare.config.loader import PipelineConfigLoader
+from workflow_pipeline.prepare.models import PreparedInputSet, PreparedSources
+from workflow_pipeline.prepare.planner import PreparationPlanner
+from workflow_pipeline.prepare.sources.jobs import SourceJob
+from workflow_pipeline.prepare.sources.parser import DomainListParser, ParsedSourceFile
 
 BATCH = "batch-123-attempt-1"
 WORKER = "worker-1"
