@@ -243,16 +243,6 @@ def _validate_worker_input_identity(
         worker_id=worker_id,
         config_name=request.config_name,
     )
-    identity_path = state.prepare_worker_identity_path(
-        batch_id=batch_id, worker_id=worker_id
-    )
-    archived_identity = source / identity_path.relative_to(state_root)
-    try:
-        identity = read_strict_json(archived_identity)
-    except ValueError as exc:
-        raise ValueError(f"handoff identity mismatch: {identity_path}") from exc
-    if identity != {"batch_id": batch_id, "worker_id": worker_id}:
-        raise ValueError(f"handoff identity mismatch: {identity_path}")
 
 
 def _validate_restored_identity(

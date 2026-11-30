@@ -51,7 +51,6 @@ def _worker_files(
 ) -> dict[str, bytes]:
     state = PathLayout(root).workflow_state
     runtime_path = state.prepare_worker_config_path(batch_id=BATCH, worker_id=worker)
-    identity_path = state.prepare_worker_identity_path(batch_id=BATCH, worker_id=worker)
     files = {
         runtime_path.relative_to(root).as_posix(): json.dumps(
             {
@@ -60,12 +59,6 @@ def _worker_files(
                 "config_name": "block",
                 "runtime_spec": {},
                 "prepared_metadata": {},
-            }
-        ).encode(),
-        identity_path.relative_to(root).as_posix(): json.dumps(
-            {
-                "batch_id": batch_id,
-                "worker_id": worker,
             }
         ).encode(),
     }
@@ -87,13 +80,10 @@ def test_prepare_handoffs_preserve_canonical_members() -> None:
     root = Path("/workspace")
     layout = PathLayout(root)
     base = f".workflow_state/batches/{BATCH}"
-    worker_paths = [
-        f"{base}/workers/worker-01/worker-input-manifest.json",
-        f"{base}/workers/worker-01/worker-identity.json",
-    ]
+    worker_path = f"{base}/workers/worker-01/worker-input-manifest.json"
     worker = layout.prepare_to_worker.members(batch_id=BATCH, worker_id="worker-01")
     assert [(m.source, m.archive_path, m.required) for m in worker] == [
-        (root / name, Path(name), True) for name in worker_paths
+        (root / worker_path, Path(worker_path), True),
     ]
     runtime = [
         f"{base}/output-config.yaml",
@@ -195,11 +185,10 @@ def test_worker_staging_contains_one_isolated_bundle_per_worker(
         assert _files(destination / worker) == expected[worker]
 
 
-@pytest.mark.parametrize("missing_index", [0, 1])
-def test_worker_staging_validator_rejects_missing_declared_member(
-    tmp_path: Path, missing_index: int
+def test_worker_staging_validator_rejects_missing_manifest(
+    tmp_path: Path,
 ) -> None:
-    """A worker tree missing a layout member cannot pass pre-upload validation."""
+    """A staged worker must have its manifest before upload steps are emitted."""
     root, destination = tmp_path / "source", tmp_path / "staged"
     worker = "worker-01"
     _worker_files(root, worker)
@@ -211,8 +200,8 @@ def test_worker_staging_validator_rejects_missing_declared_member(
     }
     stage_worker_inputs(**args)
     validate_worker_inputs(**args)
-    members = PathLayout(root).prepare_to_worker.members(batch_id=BATCH, worker_id=worker)
-    (destination / worker / members[missing_index].archive_path).unlink()
+    staged_state = PathLayout(destination / worker).workflow_state
+    staged_state.prepare_worker_config_path(batch_id=BATCH, worker_id=worker).unlink()
     action_path = tmp_path / "upload-worker-inputs" / "action.yml"
     with pytest.raises(ValueError, match="invalid staged worker files"):
         validate_worker_inputs(**args, upload_action=action_path)
@@ -334,13 +323,15 @@ def test_restore_requires_worker_config_identity(tmp_path: Path) -> None:
     [
         {"batch_id": "other-batch", "worker_id": "worker-01", "config_name": "block"},
         {"batch_id": BATCH, "worker_id": "worker-02", "config_name": "block"},
+        {"batch_id": BATCH, "worker_id": "", "config_name": "block"},
         {"worker_id": "worker-01", "config_name": "block"},
+        {"batch_id": BATCH, "config_name": "block"},
     ],
 )
 def test_restore_rejects_invalid_runtime_identity_before_copy(
     tmp_path: Path, runtime_identity: dict[str, str]
 ) -> None:
-    """Restore validates the JSON runtime identity before writing either member."""
+    """Restore validates the manifest identity before writing it."""
     source = tmp_path / "source"
     _worker_files(source, "worker-01")
     runtime_path = PathLayout(source).workflow_state.prepare_worker_config_path(
@@ -360,7 +351,7 @@ def test_restore_rejects_invalid_runtime_identity_before_copy(
 
 
 def test_restore_requires_worker_input_manifest_before_copy(tmp_path: Path) -> None:
-    """Restore requires the input manifest even when worker identity is valid."""
+    """Restore rejects an archive without its declared worker manifest."""
     source = tmp_path / "source"
     _worker_files(source, "worker-01")
     runtime_path = PathLayout(source).workflow_state.prepare_worker_config_path(
@@ -412,7 +403,7 @@ def test_restore_requires_worker_input_manifest_before_copy(tmp_path: Path) -> N
 def test_restore_rejects_invalid_worker_runtime_json_before_copy(
     tmp_path: Path, runtime_config: str
 ) -> None:
-    """Decode the runtime document strictly before writing either member."""
+    """Decode the manifest strictly before writing it."""
     source = tmp_path / "source"
     _worker_files(source, "worker-01")
     runtime_path = PathLayout(source).workflow_state.prepare_worker_config_path(
@@ -431,47 +422,19 @@ def test_restore_rejects_invalid_worker_runtime_json_before_copy(
     assert not restored.exists()
 
 
-@pytest.mark.parametrize(
-    "identity_payload",
-    [
-        b"not-json\n",
-        pytest.param(
-            f'{{"batch_id":"other-batch","batch_id":"{BATCH}","worker_id":"worker-01"}}'.encode(),
-            id="duplicate-key",
-        ),
-        json.dumps(
-            {
-                "batch_id": BATCH,
-                "worker_id": "worker-01",
-                "extra": "not part of the identity",
-            }
-        ).encode(),
-        json.dumps(
-            {
-                "batch_id": BATCH,
-                "worker_id": "worker-02",
-            }
-        ).encode(),
-        json.dumps(
-            {
-                "batch_id": BATCH,
-                "worker_id": "",
-            }
-        ).encode(),
-    ],
-)
-def test_restore_rejects_invalid_worker_identity_before_copy(
-    tmp_path: Path, identity_payload: bytes
-) -> None:
-    """Restore validates the JSON identity before writing canonical members."""
+def test_restore_rejects_retired_worker_identity_file(tmp_path: Path) -> None:
+    """Reject an old two-file archive even when both copies of its IDs match."""
     source = tmp_path / "source"
-    files = _worker_files(source, "worker-01")
-    identity_path = next(
-        name for name in files if name.endswith("/worker-identity.json")
+    _worker_files(source, "worker-01")
+    manifest = PathLayout(source).workflow_state.prepare_worker_config_path(
+        batch_id=BATCH, worker_id="worker-01"
     )
-    _write(source, identity_path, identity_payload)
+    manifest.with_name("worker-identity.json").write_text(
+        json.dumps({"batch_id": BATCH, "worker_id": "worker-01"}),
+        encoding="utf-8",
+    )
     restored = tmp_path / "restored"
-    with pytest.raises(ValueError, match="identity mismatch"):
+    with pytest.raises(ValueError, match=r"unexpected handoff file: .*worker-identity\.json"):
         restore_handoff(
             state_root=restored,
             source=source,

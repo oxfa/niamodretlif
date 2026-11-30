@@ -187,12 +187,8 @@ class PreparedBatchWriter:
             relative_path(path.relative_to(state_root)) for path in item_paths
         )
         for worker in prepared.worker_manifests:
-            committed_paths.extend(
-                relative_path(path.relative_to(state_root))
-                for path in write_prepare_worker_handoff(
-                    worker.manifest, state_root=state_root
-                )
-            )
+            path = write_prepare_worker_handoff(worker.manifest, state_root=state_root)
+            committed_paths.append(relative_path(path.relative_to(state_root)))
         return sorted(committed_paths)
 
 

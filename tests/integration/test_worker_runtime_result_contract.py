@@ -188,9 +188,6 @@ def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
         ) + "\n",
         encoding="utf-8",
     )
-    paths.prepare_worker_identity_path(**identity).write_text(
-        json.dumps(identity) + "\n", encoding="utf-8"
-    )
     return paths.worker_domain_results_path(config_name=CONFIG_NAME, **identity)
 
 

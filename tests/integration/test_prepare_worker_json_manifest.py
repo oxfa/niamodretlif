@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from workflow_pipeline.paths import PathLayout
 from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
@@ -123,11 +124,13 @@ def _assert_profile_table_layout(
 def _assert_manifest_round_trip(
     tmp_path: Path, manifest: PrepareWorkerManifest, expected_roots: dict[str, PreparedRootPlan],
 ) -> None:
-    path, identity = write_prepare_worker_handoff(manifest, state_root=tmp_path)
-    assert (path.name, identity.name) == (
-        "worker-input-manifest.json",
-        "worker-identity.json",
+    path = PathLayout(tmp_path).workflow_state.prepare_worker_config_path(
+        batch_id=manifest.batch_id,
+        worker_id=manifest.worker_id,
     )
+    assert write_prepare_worker_handoff(manifest, state_root=tmp_path) == path
+    assert path.name == "worker-input-manifest.json"
+    assert set(path.parent.iterdir()) == {path}
     text = path.read_text(encoding="utf-8")
     payload = json.loads(text)
     assert text == json.dumps(
@@ -136,6 +139,8 @@ def _assert_manifest_round_trip(
     assert set(payload) == {
         "batch_id", "worker_id", "config_name", "runtime_spec", "prepared_metadata",
     }
+    assert payload["batch_id"] == manifest.batch_id
+    assert payload["worker_id"] == manifest.worker_id
     metadata = payload["prepared_metadata"]
     assert set(metadata["delegation_roots"]) == set(expected_roots)
     _assert_projected_metadata(metadata, expected_roots)
@@ -259,7 +264,7 @@ def test_loader_rejects_missing_effective_settings(
         worker_root_plans={worker_id: {root: plan}},
     )
     prepared = WorkerAssignmentPlanner().build_worker_manifests(request)[0].manifest
-    path, _ = write_prepare_worker_handoff(prepared, state_root=tmp_path)
+    path = write_prepare_worker_handoff(prepared, state_root=tmp_path)
     assert json.loads(path.read_bytes())["runtime_spec"] == {"runtime": config["worker_runtime"]}
     load_args = {"state_root": tmp_path, "batch_id": batch_id, "worker_id": worker_id}
     assert load_prepare_worker_manifest_for_worker(**load_args) == prepared

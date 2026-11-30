@@ -67,10 +67,6 @@ def _write_prepare_worker_fixture(
             "prepared_metadata": {},
         },
     )
-    write_json(
-        state.prepare_worker_identity_path(batch_id=batch_id, worker_id=worker_id),
-        {"batch_id": batch_id, "worker_id": worker_id},
-    )
 
 
 @pytest.mark.parametrize(("config_name", "succeeds"), [("block", True), ("other", False)])
@@ -136,10 +132,7 @@ def test_worker_restore_cli_checks_configuration_identity(
     assert (result.returncode == 0) is succeeds, result.stderr
     if succeeds:
         restored = state_root / worker_path
-        assert {member.name for member in restored.iterdir()} == {
-            "worker-input-manifest.json",
-            "worker-identity.json",
-        }
+        assert {member.name for member in restored.iterdir()} == {"worker-input-manifest.json"}
         for member in restored.iterdir():
             assert member.read_bytes() == (archive / worker_path / member.name).read_bytes()
     else:
@@ -171,9 +164,14 @@ def test_workflow_uses_exact_names_for_worker_input_and_aggregate_handoffs(
         step.get("name"): step for step in jobs["aggregate_and_publish"]["steps"]
     }
 
-    batch_id, worker_id = "batch-123-attempt-2", "worker-01"
-    _write_prepare_worker_fixture(tmp_path, batch_id=batch_id, worker_id=worker_id)
-    worker_ids_json = json.dumps([worker_id])
+    assert jobs["run_workers"]["strategy"]["matrix"] == {
+        "worker_id": "${{ fromJSON(needs.prepare_run.outputs.worker_ids_json) }}",
+    }
+    batch_id = "batch-123-attempt-2"
+    worker_ids = ["worker-01", "worker-02", "worker-03"]
+    for worker_id in worker_ids:
+        _write_prepare_worker_fixture(tmp_path, batch_id=batch_id, worker_id=worker_id)
+    worker_ids_json = json.dumps(worker_ids)
     stage_worker_inputs(
         state_root=tmp_path,
         batch_id=batch_id,
@@ -196,9 +194,13 @@ def test_workflow_uses_exact_names_for_worker_input_and_aggregate_handoffs(
     assert result.returncode == 0, result.stderr
     upload = prepare["Upload worker input artifacts"]["uses"]
     action = yaml.safe_load((tmp_path / upload / "action.yml").read_text(encoding="utf-8"))
-    assert action["runs"]["steps"][0]["with"]["name"] == (
-        f"prepare-to-worker_{worker_id}_{batch_id}"
-    )
+    assert [
+        (step["uses"], step["with"]["name"]) for step in action["runs"]["steps"]
+    ] == [
+        ("actions/upload-artifact@v7", f"prepare-to-worker_{worker_id}_{batch_id}")
+        for worker_id in worker_ids
+    ]
+    assert workers["Download worker input artifact"]["uses"] == "actions/download-artifact@v8"
     assert workers["Download worker input artifact"]["with"] == {
         "name": (
             "prepare-to-worker_${{ matrix.worker_id }}_"

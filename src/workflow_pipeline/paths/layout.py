@@ -165,14 +165,6 @@ class PrepareHandoffPaths(WorkflowStateBasePaths):
             / "worker-input-manifest.json"
         )
 
-    def prepare_worker_identity_path(self, *, batch_id: str, worker_id: str) -> Path:
-        """Return the compact identity record for a hosted worker handoff."""
-        return (
-            self.prepare_worker_manifest_root(batch_id=batch_id)
-            / worker_id
-            / "worker-identity.json"
-        )
-
     def prepare_aggregate_config_path(self, *, batch_id: str) -> Path:
         """Return the prepare aggregate config path."""
         return self.batch_root(batch_id=batch_id) / "output-config.yaml"
@@ -326,11 +318,8 @@ class PrepareToWorkerPathLayout:
     def members(self, *, batch_id: str, worker_id: str) -> tuple[HandoffMember, ...]:
         """Return the manifest needed by the designated worker."""
         state = WorkflowStatePathLayout(self.workspace_root)
-        paths = (
-            state.prepare_worker_config_path(batch_id=batch_id, worker_id=worker_id),
-            state.prepare_worker_identity_path(batch_id=batch_id, worker_id=worker_id),
-        )
-        return tuple(_member(self.workspace_root, path, required=True) for path in paths)
+        path = state.prepare_worker_config_path(batch_id=batch_id, worker_id=worker_id)
+        return (_member(self.workspace_root, path, required=True),)
 
 
 _PREPARE_DIAGNOSTICS = {

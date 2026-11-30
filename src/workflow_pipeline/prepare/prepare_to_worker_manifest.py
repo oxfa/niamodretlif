@@ -24,7 +24,7 @@ from workflow_pipeline.worker.config import (
     HostResolutionTTLConfig,
 )
 from workflow_pipeline.worker.host_resolution.lookup import validate_host_resolution_cache_ttls
-from workflow_pipeline.handoff_io import read_strict_json, write_compact_json, write_json
+from workflow_pipeline.handoff_io import read_strict_json, write_compact_json
 from workflow_pipeline.paths.layout import PathLayout
 from workflow_pipeline.worker.runtime.stage_concurrency import RuntimeStageConcurrencyAdaptiveConfig
 from workflow_pipeline.prepare.sources.parser import DomainListParser
@@ -372,8 +372,8 @@ class PrepareWorkerManifest(PrepareWorkerModel):
 
 def write_prepare_worker_handoff(
     manifest: PrepareWorkerManifest, *, state_root: Path
-) -> list[Path]:
-    """Write one source-blind worker-work manifest and its identity record."""
+) -> Path:
+    """Write the designated worker's source-blind work manifest."""
     paths = PathLayout(state_root).workflow_state
     config_path = paths.prepare_worker_config_path(
         batch_id=manifest.batch_id, worker_id=manifest.worker_id
@@ -388,17 +388,7 @@ def write_prepare_worker_handoff(
             "prepared_metadata": manifest.prepared_metadata.to_manifest_payload(),
         },
     )
-    identity_path = paths.prepare_worker_identity_path(
-        batch_id=manifest.batch_id, worker_id=manifest.worker_id
-    )
-    write_json(
-        identity_path,
-        {
-            "batch_id": manifest.batch_id,
-            "worker_id": manifest.worker_id,
-        },
-    )
-    return [config_path, identity_path]
+    return config_path
 
 
 def load_prepare_worker_manifest_for_worker(
@@ -428,18 +418,6 @@ def load_prepare_worker_manifest_for_worker(
         raise ValueError(f"invalid prepare worker configuration {config_path}")
     if payload["batch_id"] != batch_id or payload["worker_id"] != worker_id:
         raise ValueError("prepare worker configuration identity mismatch")
-    identity = read_strict_json(
-        paths.prepare_worker_identity_path(batch_id=batch_id, worker_id=worker_id)
-    )
-    if (
-        not isinstance(identity, dict)
-        or identity
-        != {
-            "batch_id": batch_id,
-            "worker_id": worker_id,
-        }
-    ):
-        raise ValueError("prepare worker identity record mismatch")
     config_name = payload["config_name"]
     if not isinstance(config_name, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
         config_name

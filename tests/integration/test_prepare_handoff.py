@@ -34,7 +34,7 @@ from workflow_pipeline.prepare.source_items import SourceItemHandoff
 def test_prepare_worker_stages_and_restores_populated_and_empty_assignments(
     tmp_path: Path,
 ) -> None:
-    """Round-trip each worker's two JSON members into its own state root."""
+    """Round-trip each worker's sole input manifest into its own state root."""
     assignments = {
         WORKER: {"example.com": "ads.example.com"},
         "worker-2": {"example.net": "bad.example.net"},
@@ -62,15 +62,15 @@ def test_prepare_worker_stages_and_restores_populated_and_empty_assignments(
     )
 
     workers_path = Path(".workflow_state") / "batches" / BATCH / "workers"
-    member_names = ("worker-input-manifest.json", "worker-identity.json")
+    manifest_name = "worker-input-manifest.json"
     produced = _archive_files(prepare_root / workers_path)
     assert set(produced) == {
-        Path(worker_id) / name for worker_id in assignments for name in member_names
+        Path(worker_id) / manifest_name for worker_id in assignments
     }
     for worker_id, roots in assignments.items():
+        member = Path(worker_id) / manifest_name
         members = {
-            workers_path / worker_id / name: produced[Path(worker_id) / name]
-            for name in member_names
+            workers_path / member: produced[member],
         }
         manifest = _restore_worker_input(
             staging / worker_id,
@@ -120,25 +120,27 @@ def _assert_worker_assignment(
         assert input_work.ip_location_profile_id == 0
 
 
-@pytest.mark.parametrize("member", ["worker-input-manifest", "worker-identity"])
-def test_prepare_worker_loader_rejects_unknown_fields(
-    tmp_path: Path, member: str
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"unexpected": True}, "invalid prepare worker configuration"),
+        ({"batch_id": "batch-999-attempt-1"}, "prepare worker configuration identity mismatch"),
+        ({"worker_id": "worker-99"}, "prepare worker configuration identity mismatch"),
+    ],
+)
+def test_prepare_worker_loader_rejects_invalid_manifest(
+    tmp_path: Path, changes: dict[str, object], error: str
 ) -> None:
-    """Reject unknown fields in the worker manifest or identity record."""
+    """Reject unknown fields and mismatched identity in the sole manifest."""
     prepare_and_restore(tmp_path)
     worker_root = tmp_path / "worker"
     paths = PathLayout(worker_root).workflow_state
-    if member == "worker-input-manifest":
-        path = paths.prepare_worker_config_path(batch_id=BATCH, worker_id=WORKER)
-        expected_error = "invalid prepare worker configuration"
-    else:
-        path = paths.prepare_worker_identity_path(batch_id=BATCH, worker_id=WORKER)
-        expected_error = "prepare worker identity record mismatch"
+    path = paths.prepare_worker_config_path(batch_id=BATCH, worker_id=WORKER)
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["unexpected"] = True
+    payload.update(changes)
     path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(ValueError, match=expected_error):
+    with pytest.raises(ValueError, match=error):
         load_prepare_worker_manifest_for_worker(
             batch_id=BATCH, worker_id=WORKER, state_root=worker_root
         )
