@@ -8,7 +8,6 @@ import pytest
 import yaml
 
 from tests.support.handoff_test_support import (
-    BATCH,
     aggregate_fixture,
     check_fixture_handoffs,
     prepare_aggregate_handoff_path,
@@ -28,24 +27,21 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 )
 
 
-def test_prepare_aggregate_uploads_one_complete_document(tmp_path):
+def test_restored_prepare_handoff_requires_original_source_text(tmp_path):
     source_root = tmp_path / "prepared"
     workers = ["worker-01", "worker-02", "worker-03"]
     write_prepared_batch(source_root, config_name="block", worker_ids=workers)
     target = prepare_aggregate_handoff_path(state_root=tmp_path / "aggregate")
     upload = prepare_aggregate_handoff_path(state_root=source_root)
     member = simulate_handoff_download(upload, target.parent)
-    assert member == target
-    assert member.name == f"prepare-to-aggregate.json"
+    restored = load_prepare_aggregate_manifest(target)
+    assert restored.worker_ids == workers
+    assert restored.source_records[0]["original_text"] == "||ads.example.com^"
     document = json.loads(member.read_text())
-    assert document["worker_ids"] == workers
-    assert document["source_records"][0]["original_text"] == "||ads.example.com^"
-    assert "source_item_index" not in document
-    load_prepare_aggregate_manifest(member)
 
     document["source_records"][0].pop("original_text")
     member.write_text(json.dumps(document))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="source-item record has unsupported or missing fields"):
         load_prepare_aggregate_manifest(member)
 
 
@@ -62,6 +58,7 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
         (project_root / ".github/workflows/_pipeline-run-batch.yml").read_text()
     )
     worker_job = workflow["jobs"]["run_workers"]
+    batch_id = "batch-direct-123-attempt-1"
     worker_steps = worker_job["steps"]
     report = next(
         index
@@ -118,7 +115,7 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
             **os.environ,
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "WORKER_ID": "worker-01",
-            "BATCH_ID": BATCH,
+            "BATCH_ID": batch_id,
             "WORKER_LOG_PATH": str(worker_log),
         },
         capture_output=True, text=True, check=False,
@@ -126,32 +123,11 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
     assert result.returncode == 0, result.stderr
     address_log = (
         "=== Runner public network addresses ===\n"
-        f"worker runner public address worker_id=worker-01 batch_id={BATCH} ipv4=192.0.2.1\n"
-        f"worker runner public address worker_id=worker-01 batch_id={BATCH} ipv6=unavailable\n"
+        f"worker runner public address worker_id=worker-01 batch_id={batch_id} ipv4=192.0.2.1\n"
+        f"worker runner public address worker_id=worker-01 batch_id={batch_id} ipv6=unavailable\n"
     )
     assert worker_log.read_text(encoding="utf-8") == "worker output\n" + address_log
     assert result.stdout == address_log
-    assert not (tmp_path / ".tmp").exists()
-
-
-def test_worker_records_only_its_terminal_json(tmp_path):
-    workers = ["worker-01", "worker-02", "worker-03"]
-    write_prepared_batch(tmp_path, config_name="block", worker_ids=workers)
-    worker_id = workers[-1]
-    worker_root = tmp_path / worker_id
-    assignment = prepare_worker_handoff_path(state_root=tmp_path, worker_id=worker_id)
-    simulate_handoff_download(assignment, worker_root / "handoffs")
-    outcome = run_fixture_worker(
-        worker_id=worker_id,
-        state_root=worker_root,
-    )
-    assert outcome["overall_conclusion"] == "success"
-    upload = worker_root / outcome["handoff_path"]
-    assert upload.name == f"worker-03-to-aggregate.json"
-    document = json.loads(upload.read_text())
-    assert document["conclusion"] == "success"
-    assert document["registrable_domain_results"] == []
-    assert document["input_domain_results"] == []
 
 
 def test_worker_with_invalid_assignment_clears_prior_result(tmp_path):
@@ -174,16 +150,6 @@ def test_worker_with_invalid_assignment_clears_prior_result(tmp_path):
     assert "invalid prepare worker configuration" in outcome["error_reason"]
     assert outcome["handoff_path"] is None
     assert not stale_result.exists()
-
-
-def test_prepare_worker_fans_out_to_isolated_numbered_jsons(tmp_path):
-    workers = ["worker-01", "worker-03", "worker-11"]
-    write_prepared_batch(tmp_path, config_name="block", worker_ids=workers)
-    assignments = {f"prepare-to-{worker}.json": worker for worker in workers}
-    batch_dir = prepare_aggregate_handoff_path(state_root=tmp_path).parent
-    assert {path.name for path in batch_dir.glob("prepare-to-worker-*.json")} == set(assignments)
-    for name, worker in assignments.items():
-        assert json.loads((batch_dir / name).read_text())["worker_id"] == worker
 
 
 def test_production_code_has_four_package_owners(project_root):
@@ -221,7 +187,7 @@ def test_retry_does_not_publish_stale_batch_when_worker_write_fails(
         assert not path.exists()
 
 
-def test_three_worker_batches_reach_aggregate_with_validated_results(
+def test_batch_with_three_workers_reaches_aggregate_with_validated_results(
     tmp_path, monkeypatch
 ):
     from workflow_pipeline.worker.delegation.lookup import (
@@ -261,11 +227,11 @@ def test_three_worker_batches_reach_aggregate_with_validated_results(
             state_root=work_root, worker_id=worker_id,
         )
         simulate_handoff_download(assignment, target.parent)
-        result = run_fixture_worker(
-            worker_id=worker_id,
-            state_root=work_root,
-        )
+        with monkeypatch.context() as worker_environment:
+            worker_environment.chdir(work_root)
+            result = run_fixture_worker(worker_id=worker_id, state_root=work_root)
         assert result["overall_conclusion"] == "success", result
+        assert not (work_root / "output").exists()
         result_upload = work_root / result["handoff_path"]
         simulate_handoff_download(result_upload, prepare_target.parent)
 

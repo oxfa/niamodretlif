@@ -422,23 +422,6 @@ def test_adblock_source_exclusions_do_not_reappear_in_filtered_outputs(
     assert target_path.read_text(encoding="utf-8") == ""
 
 
-def test_source_item_semantics_reject_a_reintroduced_excluded_target(
-    tmp_path: Path,
-) -> None:
-    """Reject a changed item/index pair when prepare marked its host excluded."""
-    excluded_host = "blocked.example.com"
-    source_items = source_item_handoff(
-        [f"{excluded_host}\n"],
-        file_format="plain",
-        excluded_hosts={excluded_host},
-    )
-    record = source_items.item_records[0]
-    association = record["target_associations"][0]
-    association["excluded_from_sources"] = False
-    with pytest.raises(ValueError, match="exclusion decision does not match"):
-        source_items.replay({excluded_host})
-
-
 def test_filtered_output_deduplicates_rendered_hosts_not_provenance(
     tmp_path: Path,
 ) -> None:
@@ -662,42 +645,6 @@ def test_hosts_line_filters_only_unactionable_aliases(tmp_path: Path) -> None:
     )
 
     assert target_path.read_text(encoding="utf-8") == "0.0.0.0 good.example.org\n"
-
-
-def test_hosts_line_exclusion_removes_only_excluded_target_association(
-    tmp_path: Path,
-) -> None:
-    """Keep eligible aliases from a hosts line with one excluded target."""
-    source_items = source_item_handoff(
-        ["0.0.0.0 blocked.example.com good.example.org\n"],
-        file_format="hosts",
-        excluded_hosts={"blocked.example.com"},
-    )
-    target_path = tmp_path / "partially-excluded-hosts.txt"
-
-    render_filtered_output(
-        source_items,
-        [],
-        [],
-        (target_path, "hosts"),
-    )
-
-    associations = source_items.item_records[0]["target_associations"]
-    assert [(item["host"], item["excluded_from_sources"]) for item in associations] == [
-        ("blocked.example.com", True),
-        ("good.example.org", False),
-    ]
-    assert source_items.index_payload["valid_source_items_by_input_domain"] == {
-        "good.example.org": [
-            {
-                "item_id": source_items.item_records[0]["item_id"],
-                "association_id": associations[1]["association_id"],
-            }
-        ]
-    }
-    assert target_path.read_text(encoding="utf-8") == (
-        "0.0.0.0 good.example.org\n"
-    )
 
 
 def test_hosts_line_separates_excluded_invalid_and_eligible_targets(

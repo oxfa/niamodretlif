@@ -260,7 +260,8 @@ def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
     config = yaml.safe_load(workflow.read_text())
     steps = jobs["aggregate_and_publish"]["steps"]
     worker = jobs["run_workers"]
-    restore = next(step for step in worker["steps"] if step.get("id") == "restore_worker_cache")
+    worker_steps = {step["id"]: index for index, step in enumerate(worker["steps"]) if "id" in step}
+    restore = worker["steps"][worker_steps["restore_worker_cache"]]
     save = next(step for step in steps if step.get("uses") == "actions/cache/save@v6")
 
     assert not any(step.get("uses", "").startswith("actions/cache/restore@") for step in steps)
@@ -275,6 +276,11 @@ def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
     assert save["with"]["path"] == restore["with"]["path"] == "${{ env.MERGED_WORKER_CACHE_PATH }}"
     assert config["env"]["MERGED_WORKER_CACHE_PATH"] == "worker-cache-merged.sqlite3"
     assert worker["env"]["WORKER_CACHE_PATH"] == "worker-cache.sqlite3"
+    assert (
+        worker_steps["restore_worker_cache"]
+        < worker_steps["prepare_worker_cache"]
+        < worker_steps["process"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -365,7 +371,7 @@ def _run_publish_step(
     contexts = {
         "${{ needs.prepare_run.outputs.target_branch }}": "publish/generated",
         "${{ needs.prepare_run.outputs.source_sha }}": "source-sha",
-        "${{ needs.prepare_run.outputs.batch_id }}": "batch-1-attempt-1",
+        "${{ needs.prepare_run.outputs.batch_id }}": "batch-direct-1-attempt-1",
         "${{ steps.prepare_publish_worktree.outputs.path }}": str(cwd),
     }
     env = {name: contexts.get(value, value) for name, value in step.get("env", {}).items()}
@@ -487,7 +493,7 @@ def test_publish_commit_stages_only_outputs_and_skips_empty_commits(
         ])
     if scenario == "changed":
         calls.extend([
-            (["commit", "-m", "pipeline-run(batch-1-attempt-1): aggregate outputs"], 0, "Created commit\n"),
+            (["commit", "-m", "pipeline-run(batch-direct-1-attempt-1): aggregate outputs"], 0, "Created commit\n"),
             (["rev-parse", "HEAD"], 0, "commit-sha\n"),
         ])
     (tmp_path / "aggregate.json").write_text(
@@ -632,47 +638,16 @@ def test_worker_failure_uses_native_step_status_and_reports_reason(
     assert result.stdout.splitlines()[0] == f"::error title=Worker worker-01 failed::{escaped}"
 
 
-def test_prepare_batch_generates_plan_from_count(tmp_path: Path, monkeypatch, capsys) -> None:
-    from workflow_pipeline.pipeline_run import commands
-    from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
-
-    def prepare_batch(_writer, **kwargs):
-        assert kwargs["config_path"] == tmp_path / "direct.yaml"
-        assert kwargs["handoff_output"] == tmp_path / "handoff.json"
-        assert kwargs["assignments_dir"] == tmp_path / "assignments"
-        assert "batch_id" not in kwargs
-        assert kwargs["worker_ids"] == ["worker-01", "worker-02"]
-        return {"worker-01": "first.json", "worker-02": "second.json"}, "handoff.json"
-
-    monkeypatch.setattr(PreparedBatchWriter, "prepare_batch", prepare_batch)
-    assert commands.main([
-        "prepare", "--config", str(tmp_path / "direct.yaml"),
-        "--prepare-to-aggregate-handoff", str(tmp_path / "handoff.json"),
-        "--prepare-to-worker-handoffs-dir", str(tmp_path / "assignments"),
-        "--worker-count", "2",
-    ]) == 0
-    assert json.loads(capsys.readouterr().out) == {
-        "committed_paths": ["first.json", "handoff.json", "second.json"],
-        "config_name": "direct",
-        "prepare_to_aggregate_handoff_path": "handoff.json",
-        "expected_workers": ["worker-01", "worker-02"],
-        "prepare_to_worker_handoff_paths": {"worker-01": "first.json", "worker-02": "second.json"},
-    }
-
-
 @pytest.mark.parametrize(
-    "args",
+    ("args", "diagnostic"),
     [
-        ["--batch-id", "../outside", "--worker-count", "1"],
-        [],
-        ["--worker-count", "1.5"],
-        ["--batch-id", "batch-1-attempt-1", "--run-attempt", "2", "--worker-count", "1"],
-        ["--run-id", "1", "--worker-count", "1"],
-        ["--run-id", "local", "--run-attempt", "2", "--worker-count", "1"],
-        ["--run-id", "1", "--run-attempt", "test", "--worker-count", "1"],
+        ([], "required: --worker-count"),
+        (["--worker-count", "1.5"], "--worker-count: invalid int value"),
     ],
 )
-def test_prepare_rejects_invalid_plan_arguments(tmp_path: Path, args: list[str]) -> None:
+def test_prepare_requires_an_integer_worker_count(
+    tmp_path: Path, args: list[str], diagnostic: str, capsys: pytest.CaptureFixture[str],
+) -> None:
     from workflow_pipeline.pipeline_run.commands import main
 
     with pytest.raises(SystemExit) as error:
@@ -682,6 +657,7 @@ def test_prepare_rejects_invalid_plan_arguments(tmp_path: Path, args: list[str])
             "--prepare-to-worker-handoffs-dir", str(tmp_path / "assignments"), *args,
         ])
     assert error.value.code == 2
+    assert diagnostic in capsys.readouterr().err
     assert not list(tmp_path.iterdir())
 
 

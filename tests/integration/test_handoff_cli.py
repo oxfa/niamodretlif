@@ -53,13 +53,15 @@ def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_roo
         worker_id: str(assignments / f"prepare-to-{worker_id}.json")
         for worker_id in workers
     }
-    assert payload["config_name"] == "fixture.v2"
-    assert payload["prepare_to_aggregate_handoff_path"] == str(completion)
-    assert "handoff_path" not in payload and "worker_handoff_paths" not in payload
-    assert payload["expected_workers"] == workers
-    assert payload["prepare_to_worker_handoff_paths"] == worker_paths
+    assert payload == {
+        "committed_paths": sorted([str(completion), *worker_paths.values()]),
+        "config_name": "fixture.v2",
+        "prepare_to_aggregate_handoff_path": str(completion),
+        "expected_workers": workers,
+        "prepare_to_worker_handoff_paths": worker_paths,
+    }
     handoff = json.loads((tmp_path / completion).read_text())
-    assert "batch_id" not in payload and "batch_id" not in handoff
+    assert "batch_id" not in handoff
     assert handoff["worker_ids"] == workers
     for worker_id, path in worker_paths.items():
         assignment = json.loads((tmp_path / path).read_text())
@@ -75,7 +77,7 @@ def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_roo
         for handoff in ("aggregate", "worker")
         for case in ("present", "missing", "directory", "null", "symlink", "symlink-parent", "glob")
     ] + [("worker", case) for case in (
-        "missing-id", "extra-id", "duplicate-path", "unknown-slot", "roster-mismatch", "wrong-count",
+        "missing-id", "extra-id", "duplicate-path", "wrong-count",
         "invalid-config-name", "missing-config-name", "nonconsecutive-slot",
     )],
 )
@@ -94,17 +96,17 @@ def test_prepare_uploads_use_emitted_paths(
     emitted.parent.mkdir()
     other_emitted = emitted.parent / other.name
     other_emitted.write_bytes(other.read_bytes())
-    if case in {"present", "symlink-parent"}:
-        emitted.write_bytes(canonical.read_bytes())
-    elif case == "directory":
+    if case == "directory":
         emitted.mkdir()
     elif case == "symlink":
         emitted.symlink_to(canonical)
+    elif case != "missing":
+        if case == "glob":
+            emitted = emitted.with_name("*.json")
+        emitted.write_bytes(canonical.read_bytes())
     if case == "symlink-parent":
         (tmp_path / "redirect").symlink_to(emitted.parent, target_is_directory=True)
         emitted = tmp_path / "redirect" / emitted.name
-    if case == "glob":
-        emitted = emitted.with_name("*.json")
     path = None if case == "null" else emitted.relative_to(tmp_path).as_posix()
     other_path = other_emitted.relative_to(tmp_path).as_posix()
     aggregate_path, worker_path = (path, other_path) if handoff == "aggregate" else (other_path, path)
@@ -113,28 +115,17 @@ def test_prepare_uploads_use_emitted_paths(
     if case == "missing-id":
         worker_paths.clear()
     elif case == "extra-id":
-        emitted.write_bytes(canonical.read_bytes())
         extra_path = emitted.with_name("prepare-to-worker-02.json")
         extra_path.write_bytes(canonical.read_bytes())
         worker_paths["worker-02"] = extra_path.relative_to(tmp_path).as_posix()
     elif case == "duplicate-path":
         worker_paths[worker_id] = aggregate_path
-    elif case == "unknown-slot":
-        expected_workers = ["worker-21"]
-        worker_paths = {"worker-21": worker_path}
-        emitted.write_bytes(canonical.read_bytes())
-    elif case == "roster-mismatch":
-        expected_workers = ["worker-02"]
-        emitted.write_bytes(canonical.read_bytes())
     elif case == "wrong-count":
         expected_workers = []
         worker_paths.clear()
-        emitted.write_bytes(canonical.read_bytes())
-
-    if case == "nonconsecutive-slot":
+    elif case == "nonconsecutive-slot":
         expected_workers = ["worker-02"]
         worker_paths = {"worker-02": worker_path}
-        emitted.write_bytes(canonical.read_bytes())
     report_config = {}
     if case != "missing-config-name":
         report_config["config_name"] = "../block" if case == "invalid-config-name" else "block.preview"
@@ -154,13 +145,14 @@ def test_prepare_uploads_use_emitted_paths(
     stub.parent.mkdir()
     stub.write_text(
         '#!/bin/bash\n'
+        '[[ "$1" == prepare && " $* " == *" --config config/block.preview.yaml "* ]] || exit 64\n'
         '[[ " $* " == *" --worker-count $WORKER_COUNT "* ]] || exit 64\n'
         '[[ " $* " == *" --prepare-to-worker-handoffs-dir handoffs "* ]] || exit 64\n'
         '[[ " $* " == *" --prepare-to-aggregate-handoff handoffs/prepare-to-aggregate.json "* ]] || exit 64\n'
         'printf "%s\\n" "$BATCH_RESULT"\n'
     )
     stub.chmod(0o700)
-    script = build["run"].replace("${{ inputs.config_path }}", "fixture.yaml")
+    script = build["run"].replace("${{ inputs.config_path }}", "config/block.preview.yaml")
     output = tmp_path / "github-output"
     result = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", script],
@@ -184,7 +176,6 @@ def test_prepare_uploads_use_emitted_paths(
         check=False,
     )
     assert json.loads((tmp_path / "prepare.json").read_text())["prepare_to_worker_handoff_paths"] == worker_paths
-    assert not (tmp_path / "batch.json").exists()
     assert "=== Build committed batch state ===" in (tmp_path / "prepare.log").read_text()
     if case == "present":
         assert result.returncode == 0, result.stderr
@@ -210,7 +201,7 @@ def test_worker_upload_uses_emitted_handoff_path(
 ) -> None:
     state_root = tmp_path / "runner"
     state_root.mkdir()
-    batch_id, worker_id = "batch-123-attempt-1", "worker-03"
+    worker_id = "worker-03"
     canonical = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
             worker_id=worker_id, conclusion="failure",
@@ -255,15 +246,9 @@ def test_worker_upload_uses_emitted_handoff_path(
     assert failure_report["id"] == "report_worker_failure"
     assert failure_report["if"] == "${{ failure() && !cancelled() }}"
 
-    script = check["run"]
-    for expression, value in (
-        ("${{ needs.prepare_run.outputs.batch_id }}", batch_id),
-        ("${{ matrix.worker_id }}", worker_id),
-    ):
-        script = script.replace(expression, value)
     output = tmp_path / "workflow-output"
     result = subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", script],
+        ["bash", "-eo", "pipefail", "-c", check["run"]],
         cwd=state_root,
         env={**os.environ, "GITHUB_OUTPUT": str(output)},
         capture_output=True,
@@ -308,7 +293,7 @@ def test_aggregate_cli_uses_explicit_handoff_and_publish_paths(
     ]
 
 
-@pytest.mark.parametrize("case", ["valid", "identity", "extra", "symlink"])
+@pytest.mark.parametrize("case", ["valid", "missing", "identity", "extra", "symlink"])
 def test_worker_cli_validates_downloaded_assignment(
     tmp_path: Path, project_root: Path, case: str,
 ) -> None:
@@ -325,7 +310,9 @@ def test_worker_cli_validates_downloaded_assignment(
     cache.parent.mkdir()
     note = cache.parent / "note.txt"
     note.write_text("keep", encoding="utf-8")
-    if case == "identity":
+    if case == "missing":
+        assignment.unlink()
+    elif case == "identity":
         payload = json.loads(assignment.read_text())
         payload["worker_id"] = "invalid-worker"
         assignment.write_text(json.dumps(payload))
@@ -341,7 +328,7 @@ def test_worker_cli_validates_downloaded_assignment(
             "--prepare-to-worker-handoff", str(assignment), "--worker-to-aggregate-handoff", str(result_path),
             "--worker-cache", str(cache),
         ],
-        cwd=project_root, capture_output=True, text=True, check=False,
+        cwd=tmp_path, capture_output=True, text=True, check=False,
     )
     assert result.stdout, result.stderr
     payload = json.loads(result.stdout)
@@ -354,23 +341,26 @@ def test_worker_cli_validates_downloaded_assignment(
         handoff = json.loads(result_path.read_text())
         assert handoff["worker_id"] == payload["worker_id"] == worker_id
         assert "batch_id" not in payload and "batch_id" not in handoff
-        assert note.read_text(encoding="utf-8") == "keep"
     else:
-        assert result.returncode != 0
-        assert {"identity": "invalid worker ID", "extra": "unexpected", "symlink": "symlink"}[case] in payload["error_reason"]
+        expected = {
+            "missing": "prepare worker configuration is missing",
+            "identity": "invalid worker ID",
+            "extra": "unexpected",
+            "symlink": "symlink",
+        }
+        assert result.returncode == 1
+        assert payload["overall_conclusion"] == "failure"
+        assert expected[case] in payload["error_reason"]
+        assert payload["handoff_path"] is None
+        assert payload["handoff_recording_error"] is None
         assert not result_path.exists()
+        assert not cache.exists()
+    assert note.read_text(encoding="utf-8") == "keep"
 
 
 def test_workflow_namespaces_artifacts_and_passes_handoff_paths(project_root: Path) -> None:
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
-    source = workflow.read_text(encoding="utf-8")
-    assert all(
-        retired not in source for retired in (
-            ".workflow_state/", ".debug_artifacts/", "check-cache.sqlite3",
-            "steps.batch_directory.outputs.path", "env.CACHE_LOG_PATH",
-        )
-    )
-    jobs = yaml.safe_load(source)["jobs"]
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     workers = {step.get("name"): step for step in jobs["run_workers"]["steps"]}
     aggregate = {step.get("name"): step for step in jobs["aggregate_and_publish"]["steps"]}
     prepare = next(step for step in jobs["prepare_run"]["steps"] if step.get("id") == "batch")

@@ -15,14 +15,14 @@ PREVIOUS = "worker-cache-1796126400"
 LATEST = "worker-cache-1796126401"
 
 
-def _load_steps(project_root: Path, workflow: str, job: str) -> list:
+def _load_job(project_root: Path, workflow: str, job: str) -> dict:
     path = project_root / ".github/workflows" / workflow
-    return yaml.safe_load(path.read_text())["jobs"][job]["steps"]
+    return yaml.safe_load(path.read_text())["jobs"][job]
 
 
 def _batch_step(project_root: Path, job: str, step_id: str) -> dict:
     return next(
-        step for step in _load_steps(project_root, "_pipeline-run-batch.yml", job)
+        step for step in _load_job(project_root, "_pipeline-run-batch.yml", job)["steps"]
         if step.get("id") == step_id
     )
 
@@ -116,13 +116,17 @@ def test_aggregate_verifies_the_saved_key_before_publication(
     result = _run_step(
         tmp_path, step["run"], CACHE_KEY=LATEST, AGGREGATE_LOG_PATH="aggregate.log",
     )
-    assert (result.returncode == 0) is present
-    assert LATEST in ((tmp_path / "aggregate.log").read_text() + result.stderr)
-    steps = _load_steps(project_root, "_pipeline-run-batch.yml", "aggregate_and_publish")
+    assert result.returncode == (0 if present else 1), result.stderr
+    log = (tmp_path / "aggregate.log").read_text()
+    assert (f"saved Worker cache: {LATEST}" if present else f"Could not confirm Worker cache {LATEST}") in log
+    assert f"ref={MAIN}" in (tmp_path / "list-calls").read_text()
+    assert f"key={LATEST}" in (tmp_path / "list-calls").read_text()
+    steps = _load_job(project_root, "_pipeline-run-batch.yml", "aggregate_and_publish")["steps"]
     names = [step.get("name") for step in steps]
-    assert names.index("Save merged Worker cache") < steps.index(step) < names.index(
-        "Push published state"
-    )
+    save_index = names.index("Save merged Worker cache")
+    assert save_index < steps.index(step) < names.index("Push published state")
+    assert step["if"] == steps[save_index]["if"]
+    assert not step.get("continue-on-error")
 
 
 @pytest.mark.parametrize(
@@ -169,7 +173,8 @@ def test_aggregate_generates_a_fresh_unix_seconds_key(
 def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
     project_root: Path, tmp_path: Path
 ) -> None:
-    step = _load_steps(project_root, "pipeline-cleanup.yml", "cleanup")[0]
+    cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
+    step = next(step for step in cleanup["steps"] if step["name"] == "Delete stale Worker and CodeQL caches")
     _install_cache_api(tmp_path, [
         [_entry(1, PREVIOUS, 1), _entry(3, PREVIOUS, 1, PREVIEW)],
         [
@@ -183,7 +188,7 @@ def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
             _entry(10, "uv-cache", 3),
         ],
     ])
-    result = _run_step(tmp_path, step["run"], KEEP_COUNT="2")
+    result = _run_step(tmp_path, step["run"], **cleanup["env"])
     assert result.returncode == 0, result.stderr
     assert sorted((tmp_path / "deleted-ids").read_text().splitlines()) == ["1", "3", "5"]
 
@@ -191,7 +196,8 @@ def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
 def test_run_history_cleanup_preserves_pending_and_running_batches(
     project_root: Path, tmp_path: Path
 ) -> None:
-    step = _load_steps(project_root, "pipeline-cleanup.yml", "cleanup")[1]
+    cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
+    step = next(step for step in cleanup["steps"] if step["name"] == "Delete stale pipeline workflow runs")
     records = [
         {"id": index, "status": status, "created_at": f"2026-12-{index:02d}T00:00:00Z"}
         for index, status in enumerate(
@@ -204,6 +210,7 @@ def test_run_history_cleanup_preserves_pending_and_running_batches(
         """#!/bin/bash
 case "${!#}" in
   */workflows/pipeline.yml/runs[?]*) cat runs.json ;;
+  */workflows/pipeline-cleanup.yml/runs[?]*) printf '{"workflow_runs":[]}\n' ;;
   */actions/runs/*) printf '%s\n' "${!#}" >> deleted-runs ;;
   *) exit 90 ;;
 esac
@@ -213,10 +220,9 @@ esac
     result = _run_step(
         tmp_path,
         step["run"].replace("${{ github.api_url }}", "https://example.invalid"),
-        KEEP_COUNT="2",
-        WORKFLOW_HISTORY_FILES="pipeline.yml",
         GITHUB_TOKEN="test-token",
         TMPDIR=str(tmp_path),
+        **cleanup["env"],
     )
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "deleted-runs").read_text().splitlines() == [
@@ -234,13 +240,25 @@ def test_batch_identity_disambiguates_diagnostics_and_handoffs(
         CONFIG_PATH=f"config/{profile}.yaml", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
     )
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "outputs").read_text() == f"batch_id=batch-{profile}-123-attempt-2\n"
+    batch_id = f"batch-{profile}-123-attempt-2"
+    assert (tmp_path / "outputs").read_text() == f"batch_id={batch_id}\n"
+    prepare = _load_job(project_root, "_pipeline-run-batch.yml", "prepare_run")
+    stage = next(step for step in prepare["steps"] if step.get("name") == "Stage Prepare diagnostics for upload")
+    log = tmp_path / "prepare.log"
+    log.write_text("Prepare diagnostic\n")
+    result = _run_step(
+        tmp_path, stage["run"],
+        BATCH_ID=batch_id, DIAGNOSTIC_PATHS=stage["env"]["DIAGNOSTIC_PATHS"],
+    )
+    assert result.returncode == 0, result.stderr
+    assert {path.name for path in tmp_path.glob("*.log")} == {"prepare.log", f"{batch_id}-prepare.log"}
+    assert (tmp_path / f"{batch_id}-prepare.log").read_bytes() == b"Prepare diagnostic\n"
     for job, id_expression in (
         ("prepare_run", "steps.identity.outputs.batch_id"),
         ("run_workers", "needs.prepare_run.outputs.batch_id"),
         ("aggregate_and_publish", "needs.prepare_run.outputs.batch_id"),
     ):
-        steps = _load_steps(project_root, "_pipeline-run-batch.yml", job)
+        steps = _load_job(project_root, "_pipeline-run-batch.yml", job)["steps"]
         uploads = [step for step in steps if step.get("uses") == "actions/upload-artifact@v7"]
         assert uploads
         for upload in uploads:

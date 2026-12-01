@@ -527,6 +527,7 @@ def test_run_worker_writes_empty_assignment_results(tmp_path: Path) -> None:
     )
 
     assert outcome["overall_conclusion"] == "success", outcome
+    assert tmp_path / outcome["handoff_path"] == result_path
     envelope = load_worker_aggregate_manifest(result_path, worker_id=WORKER_ID)
     assert envelope.registrable_domain_results == []
     assert envelope.input_domain_results == []
@@ -606,18 +607,21 @@ def test_result_validation_requires_exact_assignment_coverage() -> None:
 
 @pytest.mark.parametrize("kind", ["raw", "unvalidated-model", "mutated-model"])
 def test_result_coverage_rejects_unvalidated_assignments(kind: str) -> None:
-    envelope = WorkerDomainResultsEnvelope.model_validate(_envelope("ads.example.net"))
+    result_host = "cdn.example.com"
+    envelope = WorkerDomainResultsEnvelope.model_validate(_envelope(result_host))
     if kind == "raw":
-        assignment = cast(Any, {"example.com": {"ads.example.net"}})
+        assignment = cast(Any, {"example.com": {result_host}})
     else:
-        assignment = validated_worker_assignment({"example.com": {"ads.example.com"}})
+        assigned_host = "ads.example.com" if kind == "mutated-model" else result_host
+        assignment = validated_worker_assignment({"example.com": {assigned_host}})
         roots = assignment.delegation_roots
         if kind == "unvalidated-model":
             assignment = PreparedRuntimeMetadata.model_construct(
                 profiles=assignment.profiles, delegation_roots=roots
             )
-        domains = roots["example.com"].input_domains
-        domains["ads.example.net"] = domains.pop("ads.example.com")
+        else:
+            domains = roots["example.com"].input_domains
+            domains[result_host] = domains.pop(assigned_host)
 
     with pytest.raises(TypeError, match="validated Prepare assignment"):
         validate_assignment_coverage(assignment, envelope)
@@ -644,9 +648,7 @@ def test_result_envelope_rejects_public_suffix_validation_route() -> None:
         WorkerDomainResultsEnvelope.model_validate(payload)
 
 
-def test_writer_emits_only_the_two_closed_result_collections(
-    tmp_path: Path,
-) -> None:
+def test_writer_emits_only_the_two_closed_result_collections() -> None:
     """Writer emits only the two closed result collections."""
     collector = WorkerResultCollector(
         assignment=validated_worker_assignment({"example.com": {"example.com"}}),

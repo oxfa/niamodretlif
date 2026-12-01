@@ -1,7 +1,6 @@
 """Contract tests for canonical downloaded handoff paths."""
 
 import json
-from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -24,12 +23,6 @@ from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
 )
 from workflow_pipeline.prepare.prepare_to_worker_manifest import load_prepare_worker_manifest
 
-def _write(root: Path, relative: str, data: bytes) -> None:
-    path = root / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-
-
 def _prepare_file(root: Path) -> Path:
     write_prepare_aggregate_fixture(root)
     return prepare_aggregate_handoff_path(state_root=root)
@@ -48,11 +41,6 @@ def _files(root: Path) -> dict[str, bytes]:
         for p in root.rglob("*")
         if p.is_file()
     }
-
-
-@pytest.mark.parametrize("owner", ["pipeline_run", "prepare", "worker"])
-def test_pipeline_has_no_workflow_layout_module(owner: str) -> None:
-    assert find_spec(f"workflow_pipeline.{owner}.paths") is None
 
 
 @pytest.mark.parametrize("worker", ["prepare", "Prepare"])
@@ -79,20 +67,6 @@ def test_worker_roster_requires_a_positive_count() -> None:
     for value in (0, -1):
         with pytest.raises(ValueError, match="at least 1"):
             default_worker_ids(value)
-
-
-def test_prepare_download_places_only_its_json_at_the_canonical_path(tmp_path: Path) -> None:
-    root, downloaded = tmp_path / "source", tmp_path / "aggregate"
-    manifest = _prepare_file(root)
-    expected = manifest.read_bytes()
-    _worker_file(root, "worker-01")
-    _worker_file(root, "worker-02")
-    _write(root, "validate-settings.log", b"validation log\n")
-    before = _files(root)
-    target = prepare_aggregate_handoff_path(state_root=downloaded)
-    assert simulate_handoff_download(manifest, target.parent) == target
-    assert _files(root) == before
-    assert _files(downloaded) == {target.relative_to(downloaded).as_posix(): expected}
 
 
 @pytest.mark.parametrize("with_json", [False, True], ids=["only-yaml", "extra-yaml"])

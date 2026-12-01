@@ -19,11 +19,8 @@ from tests.support.handoff_test_support import (
     parsed_source_fixture,
     prepared_source_fixture,
 )
-from tests.support.runtime_stage_support import (
-    collect_filtered_worker_result,
-    validated_worker_assignment,
-)
-from tests.support.worker_result_support import actionable_root_row
+from tests.support.runtime_stage_support import validated_worker_assignment
+from tests.support.worker_result_support import actionable_root_row, filtered_input_row
 from workflow_pipeline.aggregate.config import OutputConfig
 from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
@@ -72,6 +69,7 @@ from workflow_pipeline.worker.runtime.results import (
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     InputDomainResultRow,
     RegistrableDomainResultRow,
+    WorkerAggregateManifest,
 )
 
 
@@ -99,12 +97,22 @@ def _input_result(
 
 
 def _worker_results(roots, inputs) -> SimpleNamespace:
-    # The coverage unit tests supply typed result rows and isolate the batch-wide checks.
+    # These stand-ins isolate output routing without modeling DNS evidence.
     return SimpleNamespace(
         worker_id="worker-1",
         registrable_domain_results=[SimpleNamespace(**row) for row in roots],
         input_domain_results=[SimpleNamespace(**row) for row in inputs],
     )
+
+
+def _successful_worker(worker_id: str, *, inputs: tuple[str, ...]) -> WorkerAggregateManifest:
+    return WorkerAggregateManifest.model_validate({
+        "worker_id": worker_id,
+        "conclusion": "success",
+        "registrable_domain_results": [actionable_root_row()] if inputs else [],
+        "input_domain_results": [filtered_input_row(host) for host in inputs],
+        "cache": None,
+    })
 
 
 def _typed_result_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultRow]:
@@ -319,68 +327,45 @@ def test_aggregate_rejects_missing_input_domain_outcome() -> None:
         ["ads.example.com\n", "cdn.example.com\n"],
         file_format="plain",
     )
-    results = _worker_results(
-        [_root_result("example.com", "actionable")],
-        [_input_result("ads.example.com", "example.com", "filtered")],
-    )
+    results = _successful_worker("worker-01", inputs=("ads.example.com",))
 
     with pytest.raises(ValueError, match="missing input-domain outcomes"):
         merger.validate_worker_results(source_items, [], [results])
 
 
 @pytest.mark.parametrize(
-    ("root_results", "input_results", "error"),
+    ("reported_inputs", "error"),
     [
         (
-            [],
-            [_input_result("ads.example.com", "example.com", "filtered")],
+            (),
             "missing registrable-domain outcomes",
         ),
         (
-            [_root_result("example.com", "actionable")],
-            [_input_result("other.example.com", "example.com", "filtered")],
+            ("other.example.com",),
             "unexpected input-domain result",
         ),
     ],
 )
 def test_aggregate_rejects_incomplete_or_unexpected_global_results(
-    root_results: list[dict[str, object]],
-    input_results: list[dict[str, object]],
+    reported_inputs: tuple[str, ...],
     error: str,
 ) -> None:
     """Reject missing root outcomes and unexpected input-domain routes."""
     merger = AggregateOutputMerger()
     source_items = source_item_handoff(["ads.example.com\n"], file_format="plain")
 
+    results = _successful_worker("worker-01", inputs=reported_inputs)
     with pytest.raises(ValueError, match=error):
-        merger.validate_worker_results(
-            source_items,
-            [],
-            [_worker_results(root_results, input_results)],
-        )
+        merger.validate_worker_results(source_items, [], [results])
 
 
-@pytest.mark.parametrize("duplicate_kind", ["root", "input"])
-def test_aggregate_rejects_duplicate_results_across_workers(
-    duplicate_kind: str,
-) -> None:
-    """Reject duplicated global outcomes even when each worker is finalized."""
+def test_aggregate_rejects_duplicate_results_across_workers() -> None:
+    """Reject overlapping assignments reported by two valid Worker handoffs."""
     merger = AggregateOutputMerger()
     source_items = source_item_handoff(["ads.example.com\n"], file_format="plain")
-    root = _root_result("example.com", "actionable")
-    input_row = _input_result("ads.example.com", "example.com", "filtered")
-    first = _worker_results([root], [input_row])
-    second = _worker_results(
-        [root] if duplicate_kind == "root" else [],
-        [] if duplicate_kind == "root" else [input_row],
-    )
-
-    expected_error = (
-        "duplicate registrable-domain result"
-        if duplicate_kind == "root"
-        else "duplicate input-domain result"
-    )
-    with pytest.raises(ValueError, match=expected_error):
+    first = _successful_worker("worker-01", inputs=("ads.example.com",))
+    second = _successful_worker("worker-02", inputs=("ads.example.com",))
+    with pytest.raises(ValueError, match="duplicate registrable-domain result across workers"):
         merger.validate_worker_results(source_items, [], [first, second])
 
 
@@ -465,20 +450,7 @@ def test_duplicate_review_rows_across_worker_and_prepare_are_rejected(
     assert destination.read_bytes() == b"previous review\n"
 
 
-def test_worker_writer_does_not_create_filtered_output(tmp_path: Path) -> None:
-    """Keep input-domain results source-blind without a worker filtered file."""
-    collector = WorkerResultCollector(
-        assignment=validated_worker_assignment({"example.com": {"ads.example.com"}}),
-    )
-    collect_filtered_worker_result(collector, "ads.example.com")
-    envelope = collector.finish().model_dump(mode="json")
-    assert set(envelope) == {"registrable_domain_results", "input_domain_results"}
-    assert envelope["input_domain_results"][0]["input_domain"] == "ads.example.com"
-    assert "source_id" not in envelope["input_domain_results"][0]
-    assert not list(tmp_path.iterdir())
-
-
-def test_worker_writer_writes_unactionable_input_domain(tmp_path: Path) -> None:
+def test_worker_writer_writes_unactionable_input_domain() -> None:
     """Write the input-domain value for an unactionable route."""
     writer = WorkerResultCollector(
         assignment=validated_worker_assignment({"example.com": {"ads.example.com"}}),

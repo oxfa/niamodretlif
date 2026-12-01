@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -71,20 +70,18 @@ def test_stage_cli_rejects_retired_arguments(command, retired, capsys) -> None:
     assert f"unrecognized arguments: {retired[0]}" in capsys.readouterr().err
 
 
-def test_publish_module_is_removed(project_root: Path) -> None:
-    assert not (project_root / "src/workflow_pipeline/pipeline_run/publish.py").exists()
-
-
 def test_workflow_keeps_stage_commands_at_their_entry_point(project_root: Path) -> None:
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
-    scripts = "\n".join(
-        step.get("run", "") for job in jobs.values() for step in job.get("steps", [])
-    )
-    assert set(re.findall(r"\./src/pipeline_run\.py (\S+)", scripts)) == {
-        "prepare", "worker", "aggregate"
+    commands = {
+        "prepare_run": "prepare",
+        "run_workers": "worker",
+        "aggregate_and_publish": "aggregate",
     }
-    assert "restore_result=" not in scripts
+    assert jobs.keys() == commands.keys()
+    for job, details in jobs.items():
+        scripts = "\n".join(step.get("run", "") for step in details.get("steps", []))
+        assert re.findall(r"\./src/pipeline_run\.py (\S+)", scripts) == [commands[job]]
 
 
 def test_source_identity_rules_live_with_prepare() -> None:
@@ -100,19 +97,6 @@ def test_source_identity_rules_live_with_prepare() -> None:
         prepare_config.register_source_id(source.id, seen)
     with pytest.raises(ValueError, match="at least one enabled source"):
         prepare_config.validate_enabled_sources([source])
-
-
-@pytest.mark.parametrize(
-    ("module", "available"),
-    [
-        ("workflow_pipeline.prepare.pipeline_config", True),
-        ("workflow_pipeline.pipeline_run.config", False),
-        ("workflow_pipeline.prepare.config_namespace", True),
-        ("workflow_pipeline.pipeline_run.config_namespace", False),
-    ],
-)
-def test_config_modules_live_in_prepare(module: str, available: bool) -> None:
-    assert (find_spec(module) is not None) is available
 
 
 def test_prepare_config_and_handoffs_use_the_prepare_namespace_rule() -> None:
@@ -156,22 +140,14 @@ def test_worker_result_validates_and_serializes_a_plain_string_route_code() -> N
     assert row.model_dump(mode="json") == payload
 
 
-def test_pipeline_run_has_no_global_route_codes_module(project_root: Path) -> None:
-    package = project_root / "src/workflow_pipeline"
-    assert not (package / "pipeline_run/route_codes.py").exists()
-    assert not (package / "route_codes.py").exists()
-
-
-@pytest.mark.parametrize("name", ["direct", "block"])
-def test_config_callers_supply_only_the_profile_path_and_worker_count(
-    project_root: Path, name: str,
-) -> None:
+def test_config_callers_supply_only_the_profile_path_and_worker_count(project_root: Path) -> None:
     workflows = project_root / ".github/workflows"
     caller = yaml.safe_load((workflows / "pipeline.yml").read_text())
-    job = caller["jobs"][name]
-    assert job["uses"] == "./.github/workflows/_pipeline-run-batch.yml"
-    assert job["with"] == {"config_path": f"config/{name}.yaml", "worker_count": 18}
-    assert job["secrets"] == "inherit"
+    assert set(caller["jobs"]) == {"direct", "block"}
+    for name, job in caller["jobs"].items():
+        assert job["uses"] == "./.github/workflows/_pipeline-run-batch.yml"
+        assert job["with"] == {"config_path": f"config/{name}.yaml", "worker_count": 18}
+        assert job["secrets"] == "inherit"
     reusable = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
     assert set(reusable[True]["workflow_call"]["inputs"]) == {
         "config_path", "worker_count", "worker_log_level", "aggregate_log_level",
@@ -185,8 +161,7 @@ def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_ro
     batch = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
     assert set(caller[True]) == {"schedule", "workflow_dispatch"}
     assert caller[True]["schedule"] == [{"cron": "0 20 * * *"}]
-    assert caller["concurrency"]["queue"] == "max"
-    assert not caller["concurrency"].get("cancel-in-progress")
+    assert caller["concurrency"] == {"group": "worker-cache", "queue": "max"}
     assert caller["jobs"]["block"]["needs"] == "direct"
     assert not caller["jobs"]["block"].get("if")
     assert cleanup["concurrency"] == caller["concurrency"]

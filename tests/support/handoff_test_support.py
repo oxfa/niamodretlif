@@ -23,7 +23,6 @@ from workflow_pipeline.prepare.sources.parser import DomainListParser, ParsedSou
 from workflow_pipeline.worker.runtime.runner import WorkerBatchRunner, WorkerRunRequest
 from workflow_pipeline.worker.worker_to_aggregate_manifest import worker_aggregate_handoff_name
 
-BATCH = "batch-123-attempt-1"
 WORKER = "worker-1"
 
 
@@ -40,7 +39,7 @@ def worker_aggregate_handoff_path(*, state_root: Path, worker_id: str) -> Path:
 
 
 def worker_cache_path(state_root: Path, *, worker_id: str) -> Path:
-    return state_root / "scratch" / worker_id / "check-cache.sqlite3"
+    return state_root / "scratch" / worker_id / "worker-cache.sqlite3"
 
 
 def write_prepared_handoffs(
@@ -65,7 +64,7 @@ def aggregate_fixture(
     handoff = prepare_aggregate_handoff_path(state_root)
     return AggregateBatchRunner().run(
         prepare_handoff=handoff, worker_handoffs_dir=handoff.parent, output_root=output_root,
-        cache_output=state_root / "cache.sqlite3",
+        cache_output=state_root / "worker-cache-merged.sqlite3",
     )
 
 

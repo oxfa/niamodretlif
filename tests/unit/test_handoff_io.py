@@ -1,6 +1,5 @@
 """Exercise the strict JSON encoding used by data handoffs."""
 
-from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -18,18 +17,6 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     load_worker_aggregate_manifest,
     write_worker_aggregate_manifest,
 )
-
-
-@pytest.mark.parametrize(
-    "module",
-    [
-        "workflow_pipeline.pipeline_run.handoff_io",
-        "workflow_pipeline.prepare.handoff_json",
-        "workflow_pipeline.pipeline_run.atomic_file",
-    ],
-)
-def test_handoffs_have_no_central_io_module(module: str) -> None:
-    assert find_spec(module) is None
 
 
 def test_prepare_manifests_roundtrip_through_their_own_readers(tmp_path: Path):

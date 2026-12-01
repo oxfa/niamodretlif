@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections import Counter
-from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -50,22 +49,15 @@ def test_runtime_payload_rejects_a_second_cache_path() -> None:
         validate_worker_runtime_payload(payload)
 
 
-@pytest.mark.parametrize("field", ["sources", "unexpected_extra"])
-def test_runtime_payload_rejects_unknown_fields(field: str) -> None:
-    """Runtime payload rejects unknown fields."""
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("sources", []), ("output_spec", {"filtered": "/state/filtered.txt"})],
+)
+def test_runtime_payload_rejects_source_and_publish_fields(field: str, value: object) -> None:
     payload = _runtime_payload()
-    payload[field] = []
+    payload[field] = value
 
-    with pytest.raises(ValueError, match="worker runtime payload fields mismatch"):
-        validate_worker_runtime_payload(payload)
-
-
-def test_runtime_payload_rejects_unknown_output_path() -> None:
-    """Runtime payload rejects unknown output path."""
-    payload = deepcopy(_runtime_payload())
-    payload["output_spec"] = {"terminal_rows": "/state/terminal.yaml"}
-
-    with pytest.raises(ValueError, match="worker runtime payload fields mismatch"):
+    with pytest.raises(ValueError, match=rf"unknown=\['{field}'\]"):
         validate_worker_runtime_payload(payload)
 
 

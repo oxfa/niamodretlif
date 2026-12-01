@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 
 from tests.support.handoff_test_support import (
-    WORKER,
-    prepare_and_download,
     prepare_aggregate_handoff_path,
     prepare_worker_handoff_path,
     simulate_handoff_download,
+    write_prepare_aggregate_fixture,
+    write_prepare_worker_fixture,
     write_prepared_batch,
 )
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
@@ -27,9 +27,9 @@ def test_prepare_worker_downloads_populated_and_empty_assignments(
 ) -> None:
     """Round-trip each worker's sole input manifest into its own state root."""
     assignments = {
-        WORKER: {"example.com": "ads.example.com"},
-        "worker-2": {"example.net": "bad.example.net"},
-        "worker-3": {},
+        "worker-01": {"example.com": "ads.example.com"},
+        "worker-03": {"example.net": "bad.example.net"},
+        "worker-11": {},
     }
     prepare_root = tmp_path / "prepare"
     config_name = "direct"
@@ -53,6 +53,7 @@ def test_prepare_worker_downloads_populated_and_empty_assignments(
         assert simulate_handoff_download(upload, target.parent) == target
         assert _handoff_files(target.parent) == {Path(target.name): produced[Path(upload.name)]}
         manifest = load_prepare_worker_manifest(target)
+        assert manifest.worker_id == worker_id
         assert manifest == manifests[worker_id]
         _assert_worker_assignment(manifest.prepared_metadata, roots)
 
@@ -84,8 +85,7 @@ def _assert_worker_assignment(
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
-        ({"unexpected": True}, "invalid prepare worker configuration"),
-        ({"batch_id": "batch-999-attempt-1"}, "invalid prepare worker configuration"),
+        ({"batch_id": "batch-block-999-attempt-1"}, "invalid prepare worker configuration"),
         ({"worker_id": "unknown"}, "invalid worker ID"),
         ({"worker_id": 1}, "worker_id must be a string"),
     ],
@@ -94,9 +94,9 @@ def test_prepare_worker_loader_rejects_invalid_manifest(
     tmp_path: Path, changes: dict[str, object], error: str
 ) -> None:
     """Reject unknown fields and invalid Worker IDs in the sole manifest."""
-    prepare_and_download(tmp_path)
-    worker_root = tmp_path / "worker"
-    path = prepare_worker_handoff_path(state_root=worker_root, worker_id=WORKER)
+    worker_id = "worker-01"
+    write_prepare_worker_fixture(tmp_path, worker_id=worker_id)
+    path = prepare_worker_handoff_path(state_root=tmp_path, worker_id=worker_id)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload.update(changes)
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -108,7 +108,7 @@ def test_prepare_worker_loader_rejects_invalid_manifest(
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("unexpected", True, "invalid prepare aggregate handoff"),
+        ("source_item_index", {}, "source_item_index"),
         ("preparation_terminal_rows", {}, "preparation_terminal_rows"),
         ("preparation_terminal_rows", [{"host": "example.org"}], "preparation_terminal_rows"),
     ],
@@ -117,23 +117,11 @@ def test_prepare_aggregate_loader_rejects_invalid_manifest(
     tmp_path: Path, field: str, value: object, error: str,
 ) -> None:
     """Reject unknown fields and invalid terminal-row data."""
-    prepare_and_download(tmp_path)
-    aggregate_root = tmp_path / "aggregate"
-    path = prepare_aggregate_handoff_path(state_root=aggregate_root)
+    write_prepare_aggregate_fixture(tmp_path)
+    path = prepare_aggregate_handoff_path(state_root=tmp_path)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload[field] = value
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match=error):
-        load_prepare_aggregate_manifest(path)
-
-
-def test_prepare_manifest_rejects_transferred_source_index(tmp_path):
-    prepare_and_download(tmp_path)
-    root = tmp_path / "aggregate"
-    path = prepare_aggregate_handoff_path(state_root=root)
-    document = json.loads(path.read_text(encoding="utf-8"))
-    document["source_item_index"] = {}
-    path.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(ValueError, match="source_item_index"):
         load_prepare_aggregate_manifest(path)

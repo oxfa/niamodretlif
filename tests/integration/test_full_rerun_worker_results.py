@@ -17,7 +17,6 @@ from tests.support.handoff_test_support import (
     write_prepare_aggregate_fixture,
 )
 
-BATCH = "batch-123-attempt-2"
 WORKERS = ("worker-01", "worker-02", "worker-03")
 
 
@@ -67,7 +66,7 @@ def _worker_download(
             "conclusion": "failure", "failure_reason": "fixture failure",
         }
     if problem == "retired-batch-field":
-        document["batch_id"] = "batch-123-attempt-1"
+        document["batch_id"] = "batch-direct-123-attempt-1"
     if problem == "invalid-cache":
         document["cache"] = {"sqlite_base64": "invalid!", "sha256": "0" * 64}
     if problem == "schema":

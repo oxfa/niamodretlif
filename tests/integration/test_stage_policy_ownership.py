@@ -33,20 +33,33 @@ def test_prepare_imports_aggregate_output_policy(project_root: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
+CACHE_KEY = "worker-cache-1796126400"
+
+
 @pytest.mark.parametrize(
-    ("cache_hit", "matched_key", "restored", "collision"),
+    ("requested_key", "matched_key", "collision", "error"),
     [
-        ("true", "worker-cache-1796126400", True, None),
-        ("", "", False, None),
-        ("true", "worker-cache-1796126400", True, "worker-cache.sqlite3"),
-        ("", "", False, "worker-cache.sqlite3-wal"),
-        ("true", "worker-cache-1796126400", True, "restored-symlink"),
+        pytest.param(CACHE_KEY, CACHE_KEY, None, None, id="exact"),
+        pytest.param("", "", None, None, id="no-snapshot-selected"),
+        pytest.param(CACHE_KEY, "", None, "Could not restore the selected", id="selected-miss"),
+        pytest.param(
+            CACHE_KEY, "worker-cache-1796126399", None, "Could not restore the selected",
+            id="different-snapshot",
+        ),
+        pytest.param(
+            CACHE_KEY, CACHE_KEY, "worker-cache.sqlite3", "entry already exists",
+            id="runtime-exists",
+        ),
+        pytest.param("", "", "worker-cache.sqlite3-wal", "entry already exists", id="runtime-journal"),
+        pytest.param(
+            CACHE_KEY, CACHE_KEY, "restored-symlink", "must be a regular file",
+            id="restored-symlink",
+        ),
     ],
-    ids=["exact", "miss", "runtime-exists", "runtime-journal", "restored-symlink"],
 )
 def test_prepare_worker_cache_moves_restore_and_logs_the_result(
-    project_root: Path, tmp_path: Path, cache_hit: str, matched_key: str,
-    restored: bool, collision: str | None,
+    project_root: Path, tmp_path: Path, requested_key: str, matched_key: str,
+    collision: str | None, error: str | None,
 ) -> None:
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     config = yaml.safe_load(workflow.read_text(encoding="utf-8"))
@@ -70,7 +83,7 @@ def test_prepare_worker_cache_moves_restore_and_logs_the_result(
         database = tmp_path / "separate.sqlite3"
         source.symlink_to(database)
     original = None
-    if restored:
+    if matched_key:
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute("CREATE TABLE fixture (name TEXT)")
             connection.execute("INSERT INTO fixture VALUES ('restored')")
@@ -86,6 +99,7 @@ def test_prepare_worker_cache_moves_restore_and_logs_the_result(
     }.items():
         script = script.replace("${{ " + expression + " }}", value)
     log = tmp_path / "worker-01-cache.log"
+    cache_hit = "true" if matched_key else ""
     result = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", script],
         cwd=tmp_path,
@@ -96,33 +110,34 @@ def test_prepare_worker_cache_moves_restore_and_logs_the_result(
             "WORKER_CACHE_LOG_PATH": str(log),
             "CONFIG_NAME": "block.preview",
             "CACHE_HIT": cache_hit,
-            "CACHE_RESTORE_KEY": matched_key,
+            "CACHE_RESTORE_KEY": requested_key,
             "CACHE_MATCHED_KEY": matched_key,
         },
         capture_output=True, text=True, check=False,
     )
-    if collision:
+    if error:
         assert result.returncode != 0
-        assert "worker-cache" in result.stderr
+        assert error in result.stderr
         if collision == "restored-symlink":
             assert source.is_symlink()
-            assert not destination.exists()
-        else:
+        elif collision:
             assert occupant.read_bytes() == b"existing cache entry"
-        if restored:
+        if collision != destination.name:
+            assert not destination.exists()
+        if original is not None:
             assert database.read_bytes() == original
     else:
         assert result.returncode == 0, result.stderr
         assert not source.exists()
-        assert destination.exists() is restored
-        if restored:
+        assert destination.exists() is bool(matched_key)
+        if matched_key:
             assert destination.read_bytes() == original
             with closing(sqlite3.connect(destination)) as connection:
                 assert connection.execute("SELECT name FROM fixture").fetchall() == [("restored",)]
         lines = log.read_text(encoding="utf-8").splitlines()
         assert "worker cache restore config=block.preview run_id=123 run_attempt=2" in lines
-        assert f"worker cache requested_key={matched_key or '(none)'}" in lines
+        assert f"worker cache requested_key={requested_key or '(none)'}" in lines
         assert f"worker cache cache-hit={cache_hit}" in lines
         assert f"worker cache cache-matched-key={matched_key or '(none)'}" in lines
-        expected = str(restored).lower()
+        expected = str(bool(matched_key)).lower()
         assert f"worker cache runtime_path=worker-cache.sqlite3 restored={expected}" in lines

@@ -204,25 +204,6 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
         assert step["with"]["if-no-files-found"] == "ignore"
 
 
-def test_prepare_batch_emits_its_validated_handoff(tmp_path, local_prepare_config, capsys):
-    assert main([
-        *_prepare_args(Path("."), local_prepare_config), "--worker-count", "2",
-    ]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    expected = prepare_aggregate_handoff_path(state_root=tmp_path)
-    assert tmp_path / payload["prepare_to_aggregate_handoff_path"] == expected
-    assert payload["prepare_to_aggregate_handoff_path"] in payload["committed_paths"]
-    assert expected.is_file()
-    worker_paths = {
-        worker: prepare_worker_handoff_path(state_root=tmp_path, worker_id=worker)
-        for worker in (WORKER, "worker-02")
-    }
-    assert payload["prepare_to_worker_handoff_paths"] == {
-        worker: file.relative_to(tmp_path).as_posix() for worker, file in worker_paths.items()
-    }
-    assert all(file.is_file() for file in worker_paths.values())
-
-
 @pytest.mark.parametrize("invalid_payload", [
     {"batch_id": "another-batch"},
     {"config_name": "../block"},

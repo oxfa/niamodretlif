@@ -23,6 +23,7 @@ from tests.support.handoff_test_support import (
     simulate_handoff_download,
     worker_aggregate_handoff_path,
     worker_cache_path,
+    write_prepare_aggregate_fixture,
 )
 from tests.support.worker_result_support import actionable_root_row
 from workflow_pipeline.aggregate.review import REVIEW_OUTPUT_COLUMNS
@@ -125,8 +126,6 @@ def _finish_worker(
         prepare_worker_handoff_path(worker_id=WORKER, state_root=worker_root),
     )
     assert set(manifest.prepared_metadata.delegation_roots) == {"example.com", "example.net"}
-    log = worker_root / f"{WORKER}.log"
-    log.write_text("worker fixture log\n")
     cache_path = worker_cache_path(worker_root, worker_id=WORKER)
     cache = CacheRepository.load(cache_path)
     cache.close()
@@ -161,42 +160,13 @@ def _finish_worker(
     )
 
 
-def test_missing_prepare_worker_manifest_fails_closed(tmp_path: Path) -> None:
-    result_path = tmp_path / "outbox" / "terminal.json"
-    result = subprocess.run(
-        [
-            sys.executable, str(PROJECT_ROOT / "src/pipeline_run.py"), "worker",
-            "--prepare-to-worker-handoff", str(tmp_path / "inbox" / "missing.json"),
-            "--worker-to-aggregate-handoff", str(result_path),
-            "--worker-cache", str(tmp_path / "scratch" / "worker.sqlite3"),
-        ],
-        cwd=PROJECT_ROOT, capture_output=True, text=True, check=False,
-    )
-    assert result.returncode == 1
-    outcome = json.loads(result.stdout)
-    assert outcome["overall_conclusion"] == "failure"
-    assert "prepare worker configuration is missing" in outcome["error_reason"]
-    assert outcome["handoff_path"] is None
-    assert outcome["handoff_recording_error"] is None
-    assert not result_path.exists()
-
-
-@pytest.fixture
-def prepared_pipeline(tmp_path: Path) -> Path:
-    prepare_and_download(tmp_path)
-    return tmp_path
-
-
 def _download_worker_result(tmp_path: Path) -> None:
     """Simulate the official download of the Worker result directly into Aggregate's batch."""
     upload = worker_aggregate_handoff_path(
         state_root=tmp_path / "worker", worker_id=WORKER,
     )
-    target = worker_aggregate_handoff_path(
-        state_root=tmp_path / "aggregate", worker_id=WORKER,
-    )
-    assert simulate_handoff_download(upload, target.parent) == target
-    assert target.read_bytes() == upload.read_bytes()
+    destination = prepare_aggregate_handoff_path(state_root=tmp_path / "aggregate").parent
+    simulate_handoff_download(upload, destination)
 
 
 def _assert_aggregate(tmp_path: Path) -> None:
@@ -267,11 +237,10 @@ def _assert_aggregate(tmp_path: Path) -> None:
         ]
 
 
-def test_local_handoffs_reach_aggregate_success(prepared_pipeline: Path) -> None:
-    """Exercise all three handoff directions through aggregate success."""
+def test_aggregate_cli_publishes_from_restored_handoffs(prepared_pipeline: Path) -> None:
+    """Publish the expected files and cache from transferred Prepare and Worker data."""
     _finish_worker(prepared_pipeline)
     _download_worker_result(prepared_pipeline)
-    _assert_worker_results_without_input_manifest(prepared_pipeline / "aggregate")
     _assert_aggregate(prepared_pipeline)
 
 
@@ -319,34 +288,16 @@ def test_duplicate_final_output_still_merges_cache(
         ]
 
 
-def _assert_worker_results_without_input_manifest(aggregate_root: Path) -> None:
-    """Aggregate consumes worker results without restoring worker assignments."""
-    assert not prepare_worker_handoff_path(worker_id=WORKER, state_root=aggregate_root).exists()
-    manifest = load_worker_aggregate_manifest(
-        worker_aggregate_handoff_path(worker_id=WORKER, state_root=aggregate_root),
-        worker_id=WORKER,
-    )
-    assert manifest.conclusion == "success"
-    assert [row.input_domain for row in manifest.input_domain_results] == [
-        "ads.example.com",
-        "bad.example.net",
-    ]
-    payload = manifest.model_dump(mode="json")
-    for field, expected_rows in _domain_results_fixture().items():
-        assert payload[field] == expected_rows
-
-
-def test_aggregate_rejects_overlapping_publish_destinations(prepared_pipeline: Path) -> None:
+def test_aggregate_rejects_overlapping_publish_destinations(tmp_path: Path) -> None:
     """Restored output settings must preserve the config's unique destinations."""
-    _finish_worker(prepared_pipeline)
-    _download_worker_result(prepared_pipeline)
-    aggregate_root = prepared_pipeline / "aggregate"
+    aggregate_root = tmp_path / "aggregate"
+    write_prepare_aggregate_fixture(aggregate_root)
     config_path = prepare_aggregate_handoff_path(state_root=aggregate_root)
     payload = json.loads(config_path.read_text(encoding="utf-8"))
     payload["output"]["review"] = payload["output"]["filtered"][0]["path"]
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    output_root = prepared_pipeline / "rendered"
+    output_root = tmp_path / "rendered"
     with pytest.raises(ValueError, match="output paths must be unique"):
         aggregate_fixture(
             state_root=aggregate_root, output_root=output_root
@@ -398,6 +349,6 @@ def test_worker_ip_evidence_with_unicode_line_separator_survives_download(
 
     assert outcome["state"] == "aggregated"
     handoff = worker_aggregate_handoff_path(worker_id=WORKER, state_root=aggregate_root)
-    rows = json.loads(handoff.read_text(encoding="utf-8"))["input_domain_results"]
-    result = next(row for row in rows if row["input_domain"] == "ads.example.com")
-    assert result["ip_location_results"][0]["region_name"] == region
+    manifest = load_worker_aggregate_manifest(handoff, worker_id=WORKER)
+    result = next(row for row in manifest.input_domain_results if row.input_domain == "ads.example.com")
+    assert result.ip_location_results[0].region_name == region
