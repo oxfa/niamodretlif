@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, call
@@ -9,7 +10,12 @@ from unittest.mock import Mock, call
 import pytest
 from pydantic import BaseModel
 
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader, SourceOverrideConfig
+from workflow_pipeline.aggregate.config import FilteredOutputConfig
+from workflow_pipeline.prepare.pipeline_config import (
+    PipelineConfigLoader,
+    RawPipelineConfig,
+    SourceOverrideConfig,
+)
 from workflow_pipeline.prepare.config import PrepareSourceSettings
 from workflow_pipeline.prepare.sources.jobs import SourceJobFactory
 from workflow_pipeline.worker.config import (
@@ -18,6 +24,20 @@ from workflow_pipeline.worker.config import (
     IPLocationConfig,
     WorkerSourceSettings,
 )
+
+
+@pytest.mark.parametrize(
+    "model", [PrepareSourceSettings, WorkerSourceSettings, FilteredOutputConfig, RawPipelineConfig]
+)
+def test_config_models_declare_extra_field_policy_without_a_shared_base(
+    model: type[BaseModel],
+) -> None:
+    assert model.__bases__ == (BaseModel,)
+    assert model.model_config["extra"] == "forbid"
+
+
+def test_coordinator_has_no_shared_config_schema_module() -> None:
+    assert find_spec("workflow_pipeline.pipeline_run.config_schema") is None
 
 
 @pytest.fixture(name="source_config_payload")

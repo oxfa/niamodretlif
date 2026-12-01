@@ -3,19 +3,12 @@ name: Trusted Pipeline Run Batch
 on:
   workflow_call:
     inputs:
-      config_name:
-        required: true
-        type: string
       config_path:
         required: true
         type: string
       worker_count:
         required: true
         type: number
-      max_parallel_workers_default:
-        required: false
-        type: string
-        default: ""
       worker_log_level:
         required: false
         type: string
@@ -27,6 +20,10 @@ on:
 
 permissions: {}
 
+env:
+  HANDOFFS_DIR: handoffs
+  MERGED_WORKER_CACHE_PATH: worker-cache-merged.sqlite3
+
 jobs:
   prepare_run:
     name: Validate settings and prepare batch
@@ -35,8 +32,9 @@ jobs:
     permissions:
       contents: read
     outputs:
+      config_name: ${{ steps.batch.outputs.config_name }}
       max_parallel_workers: ${{ steps.validate.outputs.max_parallel_workers }}
-      worker_ids_json: ${{ steps.validate.outputs.worker_ids_json }}
+      worker_ids_json: ${{ steps.batch.outputs.worker_ids_json }}
       worker_runtime_budget_seconds: ${{ steps.validate.outputs.worker_runtime_budget_seconds }}
       target_branch: ${{ steps.validate.outputs.target_branch }}
       source_sha: ${{ steps.validate.outputs.source_sha }}
@@ -69,20 +67,86 @@ jobs:
           cache-dependency-glob: src/pipeline_run.py
       - name: Validate settings
         id: validate
+        shell: bash
+        env:
+          WORKER_COUNT: ${{ inputs.worker_count }}
+          LAST_WORKER_SLOT: &last_worker_slot worker-20
         run: |
-          set -eo pipefail
+          read_optional_integer() {
+            local value digits field="$2" maximum="$3" maximum_error="$4"
+            value="$(jq -nr --arg raw "$1" '
+              # Unicode decimal digits occur in ascending blocks of ten.
+              def decimal_offset:
+                if ([. - 1] | implode | test("\\d")) then
+                  (. - 1 | decimal_offset) + 1
+                else 0 end;
+              $raw
+              | gsub("\\A[\\p{White_Space}\u001c-\u001f]+|[\\p{White_Space}\u001c-\u001f]+\\z"; "")
+              | gsub("(?<digit>\\d)";
+                  .digit | if test("[0-9]") then . else
+                    (explode[0] | decimal_offset % 10 | tostring)
+                  end)
+            ')" || return 1
+            if [[ -z "$value" ]]; then return 0; fi
+            if [[ ! "$value" =~ ^[+-]?[0-9]+(_[0-9]+)*$ ]]; then
+              printf '%s must be an integer\n' "$field" >&2
+              return 1
+            fi
+            digits="${value#[-+]}"
+            digits="${digits//_/}"
+            # Preserve the previous Python 3.12 parser's decimal digit limit.
+            if (( ${#digits} > 4300 )); then
+              printf '%s must be an integer with at most 4300 digits\n' "$field" >&2
+              return 1
+            fi
+            digits="${digits#"${digits%%[!0]*}"}"
+            if [[ "$value" == -* || -z "$digits" ]]; then
+              printf '%s must be at least 1\n' "$field" >&2
+              return 1
+            fi
+            # Check length before evaluating a decimal in Bash arithmetic.
+            if (( ${#digits} > ${#maximum} )) || (( digits > maximum )); then
+              printf '%s\n' "$maximum_error" >&2
+              return 1
+            fi
+            printf '%s\n' "$digits"
+          }
+
+          write_settings() {
+            local max_worker_count=$((10#${LAST_WORKER_SLOT#worker-})) default_runtime=19800
+            local worker_count max_parallel_workers worker_runtime_budget_seconds
+
+            worker_count="$(read_optional_integer "$WORKER_COUNT" worker_count "$max_worker_count" \
+              "worker_count must be between 1 and $max_worker_count")" || return 1
+            if [[ -z "$worker_count" ]]; then
+              printf 'worker_count is required\n' >&2
+              return 1
+            fi
+            max_parallel_workers="$(read_optional_integer "$PIPELINE_RUN_MAX_PARALLEL_WORKERS" \
+              PIPELINE_RUN_MAX_PARALLEL_WORKERS "$worker_count" \
+              'PIPELINE_RUN_MAX_PARALLEL_WORKERS must not exceed worker_count')" || return 1
+            max_parallel_workers="${max_parallel_workers:-$worker_count}"
+            worker_runtime_budget_seconds="$(read_optional_integer "$PIPELINE_MAX_RUNTIME_SECONDS" \
+              PIPELINE_MAX_RUNTIME_SECONDS "$default_runtime" \
+              "PIPELINE_MAX_RUNTIME_SECONDS must be less than or equal to $default_runtime")" || return 1
+            worker_runtime_budget_seconds="${worker_runtime_budget_seconds:-$default_runtime}"
+
+            jq -n --argjson worker_count "$worker_count" \
+              --argjson max_parallel_workers "$max_parallel_workers" \
+              --argjson worker_runtime_budget_seconds "$worker_runtime_budget_seconds" \
+              '{worker_count: $worker_count,
+                max_parallel_workers: $max_parallel_workers,
+                worker_runtime_budget_seconds: $worker_runtime_budget_seconds}'
+          }
+
           {
             echo "=== Validate settings ==="
-            ./src/pipeline_run.py validate-run-settings \
-              --worker-count "${{ inputs.worker_count }}" \
-              --max-parallel-workers "${PIPELINE_RUN_MAX_PARALLEL_WORKERS:-}" \
-              --max-parallel-workers-default "${{ inputs.max_parallel_workers_default }}" \
-              --worker-runtime-seconds "${PIPELINE_MAX_RUNTIME_SECONDS:-}" \
-              | tee settings.json
+            write_settings | tee settings.json
           } 2>&1 | tee validate-settings.log
-          echo "max_parallel_workers=$(jq -r '.max_parallel_workers' settings.json)" >> "$GITHUB_OUTPUT"
-          echo "worker_ids_json=$(jq -c '.worker_ids' settings.json)" >> "$GITHUB_OUTPUT"
-          echo "worker_runtime_budget_seconds=$(jq -r '.worker_runtime_budget_seconds' settings.json)" >> "$GITHUB_OUTPUT"
+          jq -r '"worker_count=\(.worker_count)",
+                 "max_parallel_workers=\(.max_parallel_workers)",
+                 "worker_runtime_budget_seconds=\(.worker_runtime_budget_seconds)"' \
+            settings.json >> "$GITHUB_OUTPUT"
           # Default publishes go to main; the repository variable can override it.
           echo "target_branch=${PIPELINE_PUBLISH_TARGET_BRANCH:-main}" >> "$GITHUB_OUTPUT"
           echo "source_sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
@@ -135,67 +199,176 @@ jobs:
               'type == "object" and (.resources.core.limit | type == "number")' || probe_status=1
             exit "$probe_status"
           } 2>&1 | tee -a validate-settings.log
+      - &create_handoff_directory
+        name: Create fresh handoff directory
+        run: mkdir -- "${HANDOFFS_DIR:?Handoff directory is missing}"
       - name: Build committed batch state
         id: batch
         env:
-          BATCH_ID: ${{ steps.identity.outputs.batch_id }}
-          WORKER_IDS_JSON: ${{ steps.validate.outputs.worker_ids_json }}
+          WORKER_COUNT: ${{ steps.validate.outputs.worker_count }}
         run: |
           set -eo pipefail
           {
             echo "=== Build committed batch state ==="
-            ./src/pipeline_run.py prepare-batch \
-              --source-root . \
-              --state-root . \
+            ./src/pipeline_run.py prepare \
               --config "${{ inputs.config_path }}" \
-              --batch-id "$BATCH_ID" \
-              --worker-ids-json "$WORKER_IDS_JSON" \
-              | tee batch.json
-          } 2>&1 | tee prepare-batch.log
-      - name: Stage worker input artifacts
-        run: |
-          set -eo pipefail
-          mkdir -p .tmp
-          ./src/pipeline_run.py handoff-stage-worker-inputs \
-            --state-root . \
-            --batch-id "${{ steps.identity.outputs.batch_id }}" \
-            --worker-ids-json '${{ steps.validate.outputs.worker_ids_json }}' \
-            --destination .tmp/worker-inputs
-      - name: Validate staged worker inputs and generate upload steps
-        run: |
-          ./src/pipeline_run.py handoff-validate-worker-inputs \
-            --state-root . --batch-id "${{ steps.identity.outputs.batch_id }}" \
-            --worker-ids-json '${{ steps.validate.outputs.worker_ids_json }}' \
-            --destination .tmp/worker-inputs \
-            --upload-action .tmp/upload-worker-inputs/action.yml
-      # The runner loads the generated local composite action at this step.
-      - name: Upload worker input artifacts
-        uses: ./.tmp/upload-worker-inputs
-      - name: Stage prepared batch artifact
-        run: |
-          ./src/pipeline_run.py handoff-stage \
-            --state-root . --handoff prepare-aggregate \
-            --batch-id "${{ steps.identity.outputs.batch_id }}" \
-            --destination .tmp/prepared_batch
+              --prepare-to-worker-handoffs-dir "$HANDOFFS_DIR" \
+              --prepare-to-aggregate-handoff "$HANDOFFS_DIR/prepare-to-aggregate.json" \
+              --worker-count "$WORKER_COUNT" \
+              | tee prepare.json
+            if ! handoffs="$(jq -ces --argjson count "$WORKER_COUNT" '
+              select(length == 1) | .[0] | {config_name, prepare_to_aggregate_handoff_path, prepare_to_worker_handoff_paths, expected_workers}
+              | select(.config_name | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z"))
+              | select(.expected_workers == [
+                  range(1; $count + 1) | if . < 10 then "worker-0\(.)" else "worker-\(.)" end
+                ])
+              | select((.prepare_to_worker_handoff_paths | type) == "object")
+              | select((.prepare_to_worker_handoff_paths | keys) == (.expected_workers | sort))
+              | ([.prepare_to_aggregate_handoff_path] + [.prepare_to_worker_handoff_paths[]]) as $paths
+              | select(($paths | length) == ($paths | unique | length))
+              | select(all($paths[]; type == "string" and test("\\A[A-Za-z0-9_./-]+[.]json\\z")))
+            ' prepare.json)"; then
+              echo "Prepare did not report a valid config name, the requested Worker roster, and distinct literal JSON handoff paths" >&2
+              exit 1
+            fi
+            paths="$(jq -r '.prepare_to_aggregate_handoff_path, .prepare_to_worker_handoff_paths[]' <<< "$handoffs")"
+            state_root="$(pwd -P)"
+            while IFS= read -r path; do
+              if [[ ! -f "$path" || "$(realpath "./$path")" != "$state_root/$path" ]]; then
+                echo "Prepare handoff path must be a regular file in the state root: $path" >&2
+                exit 1
+              fi
+            done <<< "$paths"
+            jq -r '"config_name=\(.config_name)",
+                   "prepare_to_aggregate_handoff_path=\(.prepare_to_aggregate_handoff_path)",
+                   "prepare_to_worker_handoff_paths=\(.prepare_to_worker_handoff_paths | tojson)",
+                   "worker_ids_json=\(.expected_workers | tojson)"' \
+              <<< "$handoffs" >> "$GITHUB_OUTPUT"
+          } 2>&1 | tee prepare.log
+      # Each upload creates one artifact. The last slot sets the hosted Worker limit.
+      - if: &worker_assignment_present ${{ fromJSON(steps.batch.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID] }}
+        uses: &upload_worker_assignment actions/upload-artifact@v7
+        env: {UPLOAD_WORKER_ID: worker-01}
+        with: &worker_assignment_artifact
+          name: prepare-to-${{ env.UPLOAD_WORKER_ID }}-${{ steps.identity.outputs.batch_id }}
+          path: ${{ fromJSON(steps.batch.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID] }}
+          archive: true
+          if-no-files-found: error
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-02}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-03}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-04}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-05}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-06}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-07}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-08}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-09}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-10}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-11}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-12}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-13}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-14}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-15}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-16}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-17}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-18}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: worker-19}
+        with: *worker_assignment_artifact
+      - if: *worker_assignment_present
+        uses: *upload_worker_assignment
+        env: {UPLOAD_WORKER_ID: *last_worker_slot}
+        with: *worker_assignment_artifact
       - name: Upload prepared batch artifact
         uses: actions/upload-artifact@v7
         with:
-          name: prepare-to-aggregate_${{ steps.identity.outputs.batch_id }}
-          path: .tmp/prepared_batch
-          include-hidden-files: true
+          name: prepare-to-aggregate-${{ steps.identity.outputs.batch_id }}
+          path: ${{ steps.batch.outputs.prepare_to_aggregate_handoff_path }}
+          archive: true
           if-no-files-found: error
-      - name: Upload Prepare diagnostics
+      - name: Upload run settings
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: diagnostics-prepare-${{ steps.identity.outputs.batch_id }}-attempt-${{ github.run_attempt }}
+          path: settings.json
+          archive: false
           if-no-files-found: ignore
-          path: |
-            settings.json
-            validate-settings.log
-            batch.json
-            prepare-batch.log
+      - name: Upload settings validation log
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: validate-settings.log
+          archive: false
+          if-no-files-found: ignore
+      - name: Upload Prepare batch metadata
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: prepare.json
+          archive: false
+          if-no-files-found: ignore
+      - name: Upload Prepare log
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: prepare.log
+          archive: false
+          if-no-files-found: ignore
 
   run_workers:
     name: Run workers
@@ -212,8 +385,21 @@ jobs:
       matrix:
         worker_id: ${{ fromJSON(needs.prepare_run.outputs.worker_ids_json) }}
     env:
+      CONFIG_NAME: ${{ needs.prepare_run.outputs.config_name }}
       IP_LOCATION_IPINFO_TOKEN: ${{ secrets.IPINFO_API_TOKEN }}
+      WORKER_LOG_PATH: ${{ matrix.worker_id }}.log
+      WORKER_CACHE_PATH: worker-cache.sqlite3
+      WORKER_CACHE_LOG_PATH: ${{ matrix.worker_id }}-cache.log
     steps:
+      - &require_current_prepare
+        name: Require Prepare from the current attempt
+        env:
+          PREPARED_BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
+        run: |
+          if [[ "$PREPARED_BATCH_ID" != "batch-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Prepare did not run in this attempt. Choose Re-run all jobs."
+            exit 1
+          fi
       - uses: actions/checkout@v7
         id: checkout_worker
         with:
@@ -232,109 +418,54 @@ jobs:
           cache-dependency-glob: src/pipeline_run.py
       # Prefer the prior attempt from the same workflow run when a rerun needs
       # to resume DNS-only cache progress, then fall back to the broader
-      # config-wide lineage. Later diagnostics log GitHub restore output,
-      # visible cache candidates, local DB file state, and sqlite usability
-      # separately; visible candidates do not prove restore eligibility.
-      - name: Restore baseline cache
-        id: restore_worker_baseline_cache
+      # config-wide lineage.
+      - name: Restore Worker cache
+        id: restore_worker_cache
         uses: actions/cache/restore@v6
         with:
-          path: |
-            .workflow_state/runtime/cache/check-cache.sqlite3
-            .workflow_state/runtime/cache/check-cache.sqlite3-shm
-            .workflow_state/runtime/cache/check-cache.sqlite3-wal
-          key: domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.MERGED_WORKER_CACHE_PATH }}
+          key: domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-
-            domain-pipeline-runtime-cache-${{ inputs.config_name }}-
-      - name: Log worker baseline cache restore
-        id: log_worker_baseline_cache
+            domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-${{ github.run_id }}-
+            domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-
+      - name: Prepare Worker runtime cache
+        id: prepare_worker_cache
+        env:
+          CACHE_HIT: ${{ steps.restore_worker_cache.outputs.cache-hit }}
+          CACHE_PRIMARY_KEY: ${{ steps.restore_worker_cache.outputs.cache-primary-key }}
+          CACHE_MATCHED_KEY: ${{ steps.restore_worker_cache.outputs.cache-matched-key }}
         run: |
           set -eo pipefail
-          worker_cache_log_path="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind cache-log)"
-          mkdir -p "$(dirname "${worker_cache_log_path}")"
-          cache_hit="${{ steps.restore_worker_baseline_cache.outputs.cache-hit }}"
-          if [ -z "${cache_hit}" ]; then
-            restore_result="miss"
-          elif [ "${cache_hit}" = "true" ]; then
-            restore_result="exact"
-          else
-            restore_result="fallback"
-          fi
-          mkdir -p .workflow_state/runtime/cache
-          cache_paths=(
-            ".workflow_state/runtime/cache/check-cache.sqlite3"
-            ".workflow_state/runtime/cache/check-cache.sqlite3-wal"
-            ".workflow_state/runtime/cache/check-cache.sqlite3-shm"
-          )
-          summary_parts=()
-          for cache_path in "${cache_paths[@]}"; do
-            if [ -f "${cache_path}" ]; then
-              size_bytes="$(wc -c < "${cache_path}")"
-              summary_parts+=("${cache_path}:present:${size_bytes}")
-            else
-              summary_parts+=("${cache_path}:missing:0")
+          for path in "$WORKER_CACHE_PATH" "$WORKER_CACHE_PATH-journal" "$WORKER_CACHE_PATH-wal" "$WORKER_CACHE_PATH-shm"; do
+            if [[ -e "$path" || -L "$path" ]]; then
+              echo "::error::Worker runtime cache entry already exists: $path" >&2
+              exit 1
             fi
           done
-          summary="$(IFS=,; echo "${summary_parts[*]}")"
-          echo "worker baseline cache restore config=${{ inputs.config_name }} run_id=${{ github.run_id }} run_attempt=${{ github.run_attempt }}" | tee -a "${worker_cache_log_path}"
-          echo "worker baseline cache primary_key=domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-${{ github.run_attempt }}" | tee -a "${worker_cache_log_path}"
-          echo "worker baseline cache restore_prefixes=domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-,domain-pipeline-runtime-cache-${{ inputs.config_name }}-" | tee -a "${worker_cache_log_path}"
-          echo "worker baseline cache cache-hit=${cache_hit}" | tee -a "${worker_cache_log_path}"
-          echo "worker baseline cache restore_result=${restore_result}" | tee -a "${worker_cache_log_path}"
-          echo "worker baseline cache restored_paths=${summary}" | tee -a "${worker_cache_log_path}"
-          ls -la .workflow_state/runtime/cache | tee -a "${worker_cache_log_path}"
-      - name: Inspect worker cache candidates
-        id: inspect_worker_cache_candidates
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -eo pipefail
-          worker_cache_log_path="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind cache-log)"
-          mkdir -p "$(dirname "${worker_cache_log_path}")"
-          cache_hit="${{ steps.restore_worker_baseline_cache.outputs.cache-hit }}"
-          api_root="${{ github.api_url }}/repos/${GITHUB_REPOSITORY}/actions/caches"
-          key_prefix="domain-pipeline-runtime-cache-${{ inputs.config_name }}-"
-          response_path="$(mktemp)"
-          trap 'rm -f "${response_path}"' EXIT
-          curl -fsSL \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "${api_root}?per_page=20&key=${key_prefix}" \
-            > "${response_path}"
-          echo "worker baseline cache candidate query prefix=${key_prefix} current_ref=${GITHUB_REF}" | tee -a "${worker_cache_log_path}"
-          echo "worker baseline cache candidate_count=$(jq '.actions_caches | length' "${response_path}")" | tee -a "${worker_cache_log_path}"
-          jq -r '
-            .actions_caches[]? |
-            "worker baseline cache candidate key=\(.key) ref=\(.ref) version=\(.version) created_at=\(.created_at) last_accessed_at=\(.last_accessed_at) size_in_bytes=\(.size_in_bytes)"
-          ' "${response_path}" | tee -a "${worker_cache_log_path}"
-          ./src/pipeline_run.py inspect-cache-lifecycle \
-            --scope worker \
-            --cache-hit "${cache_hit}" \
-            --candidate-response "${response_path}" \
-            --cache-path .workflow_state/runtime/cache/check-cache.sqlite3 \
-            --wal-path .workflow_state/runtime/cache/check-cache.sqlite3-wal \
-            --shm-path .workflow_state/runtime/cache/check-cache.sqlite3-shm \
-            | tee -a "${worker_cache_log_path}"
+          if [[ -L "$MERGED_WORKER_CACHE_PATH" || ( -e "$MERGED_WORKER_CACHE_PATH" && ! -f "$MERGED_WORKER_CACHE_PATH" ) ]]; then
+            echo "::error::Restored Worker cache must be a regular file: $MERGED_WORKER_CACHE_PATH" >&2
+            exit 1
+          fi
+          restored=false
+          if [[ -f "$MERGED_WORKER_CACHE_PATH" ]]; then
+            mv -- "$MERGED_WORKER_CACHE_PATH" "$WORKER_CACHE_PATH"
+            restored=true
+          fi
+          echo "worker cache restore config=$CONFIG_NAME run_id=${{ github.run_id }} run_attempt=${{ github.run_attempt }}" | tee -a "${WORKER_CACHE_LOG_PATH}"
+          echo "worker cache primary_key=${CACHE_PRIMARY_KEY:-(none)}" | tee -a "${WORKER_CACHE_LOG_PATH}"
+          echo "worker cache restore_prefixes=domain-pipeline-runtime-cache-$CONFIG_NAME-${{ github.run_id }}-,domain-pipeline-runtime-cache-$CONFIG_NAME-" | tee -a "${WORKER_CACHE_LOG_PATH}"
+          echo "worker cache cache-hit=${CACHE_HIT}" | tee -a "${WORKER_CACHE_LOG_PATH}"
+          echo "worker cache cache-matched-key=${CACHE_MATCHED_KEY:-(none)}" | tee -a "${WORKER_CACHE_LOG_PATH}"
+          echo "worker cache runtime_path=$WORKER_CACHE_PATH restored=$restored" | tee -a "$WORKER_CACHE_LOG_PATH"
+      - *create_handoff_directory
       - name: Download worker input artifact
         id: download_worker_input
         uses: actions/download-artifact@v8
         with:
-          name: prepare-to-worker_${{ matrix.worker_id }}_${{ needs.prepare_run.outputs.batch_id }}
-          path: .tmp/worker-input
-      - name: Restore worker input state
-        id: restore_worker_input
-        run: |
-          set -eo pipefail
-          ./src/pipeline_run.py handoff-restore \
-            --state-root . --handoff prepare-worker \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-id "${{ matrix.worker_id }}" --config-name "${{ inputs.config_name }}" \
-            --archive .tmp/worker-input
+          name: prepare-to-${{ matrix.worker_id }}-${{ needs.prepare_run.outputs.batch_id }}
+          path: ${{ env.HANDOFFS_DIR }}
       - name: Process worker assignment
         id: process
-        continue-on-error: true
         run: |
           set -eo pipefail
           # The prepare step emits root-atomic worker manifests. Matrix
@@ -345,21 +476,21 @@ jobs:
           # runs an NS query; SOA fallback is used for NS NXDOMAIN or
           # retry-exhausted NS outcomes, and NS NODATA is directly actionable.
           worker_status=0
+          worker_id="${{ matrix.worker_id }}"
           ./src/pipeline_run.py worker \
-            --source-root . \
-            --state-root . \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-id "${{ matrix.worker_id }}" \
+            --prepare-to-worker-handoff "$HANDOFFS_DIR/prepare-to-$worker_id.json" \
+            --worker-to-aggregate-handoff "$HANDOFFS_DIR/$worker_id-to-aggregate.json" \
+            --worker-cache "$WORKER_CACHE_PATH" \
             --log-level "${{ inputs.worker_log_level }}" \
             --max-runtime-seconds "${{ needs.prepare_run.outputs.worker_runtime_budget_seconds }}" \
-            > worker.json 2> worker.stderr || worker_status=$?
+            > worker.json 2> "$WORKER_LOG_PATH" || worker_status=$?
           cat worker.json
-          cat worker.stderr >&2
+          cat "$WORKER_LOG_PATH" >&2
           if [ -s worker.json ] && jq -e 'type == "object" and (.overall_conclusion == "success" or .overall_conclusion == "failure")' worker.json >/dev/null; then
             echo "overall_conclusion=$(jq -r '.overall_conclusion' worker.json)" >> "$GITHUB_OUTPUT"
             error_reason="$(jq -j '[.error_reason, (if (.handoff_recording_error | type) == "string" and .handoff_recording_error != "" then "terminal result could not be recorded: " + .handoff_recording_error else empty end)] | map(select(type == "string" and length > 0)) | join("; " )' worker.json | tr '\r\n' '  ')"
             if [ "${worker_status}" -ne 0 ] && [ -z "${error_reason}" ]; then
-              worker_detail="$(tail -n 10 worker.stderr | tr '\r\n' '  ')"
+              worker_detail="$(tail -n 10 "$WORKER_LOG_PATH" | tr '\r\n' '  ')"
               error_reason="worker command failed (exit status ${worker_status})${worker_detail:+: ${worker_detail}}"
             fi
           else
@@ -368,128 +499,90 @@ jobs:
             worker_status=1
             echo "overall_conclusion=failure" >> "$GITHUB_OUTPUT"
             error_reason="worker command failed before returning a valid result (exit status ${worker_exit_status})"
-            worker_detail="$( { tail -n 10 worker.stderr; tail -n 10 worker.json; } | tr '\r\n' ' ' )"
+            worker_detail="$( { tail -n 10 "$WORKER_LOG_PATH"; tail -n 10 worker.json; } | tr '\r\n' ' ' )"
             if [ -n "${worker_detail}" ]; then error_reason="${error_reason}: ${worker_detail}"; fi
           fi
           printf 'error_reason=%s\n' "$error_reason" >> "$GITHUB_OUTPUT"
           if [ "$worker_status" -ne 0 ]; then exit "$worker_status"; fi
-      - name: Stage worker artifact
-        id: stage_worker_bundle
+      - name: Validate worker result upload path
+        id: handoff_upload_path
         if: ${{ !cancelled() && (steps.process.outcome == 'success' || steps.process.outcome == 'failure') }}
         run: |
-          set -eo pipefail
-          ./src/pipeline_run.py handoff-stage \
-            --state-root . --handoff worker-aggregate \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-id "${{ matrix.worker_id }}" \
-            --destination .tmp/worker_artifact_bundle
-      - name: Upload worker bundle
-        id: upload_worker_bundle
-        if: ${{ !cancelled() && steps.stage_worker_bundle.outcome == 'success' }}
+          set -euo pipefail
+          if ! handoff_path="$(jq -ers '
+            select(length == 1) | .[0].handoff_path
+            | strings | select(test("\\A[A-Za-z0-9_./-]+[.]json\\z"))
+          ' worker.json)"; then
+            echo "Worker did not report a literal JSON handoff path" >&2
+            exit 1
+          fi
+          if [[ ! -f "$handoff_path" || "$(realpath "./$handoff_path")" != "$(pwd -P)/$handoff_path" ]]; then
+            echo "Worker handoff path must be a regular file in the state root: $handoff_path" >&2
+            exit 1
+          fi
+          printf 'path=%s\n' "$handoff_path" >> "$GITHUB_OUTPUT"
+      - name: Upload Worker result
+        id: upload_worker_result
+        if: ${{ !cancelled() && steps.handoff_upload_path.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: worker-to-aggregate_${{ matrix.worker_id }}_${{ needs.prepare_run.outputs.batch_id }}-attempt-${{ github.run_attempt }}
-          path: .tmp/worker_artifact_bundle
-          include-hidden-files: true
+          name: ${{ matrix.worker_id }}-to-aggregate-${{ needs.prepare_run.outputs.batch_id }}
+          path: ${{ steps.handoff_upload_path.outputs.path }}
+          archive: true
           if-no-files-found: error
-      - name: Record worker artifact receipt
-        id: record_worker_artifact_receipt
-        if: ${{ !cancelled() && steps.upload_worker_bundle.outcome == 'success' }}
+      - name: Report worker failure
+        id: report_worker_failure
+        if: ${{ failure() && !cancelled() }}
         env:
-          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
+          WORKER_FAILURE_REASON: ${{ steps.process.outputs.error_reason }}
           WORKER_ID: ${{ matrix.worker_id }}
-          ARTIFACT_ID: ${{ steps.upload_worker_bundle.outputs.artifact-id }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
-            echo "::error::worker artifact upload did not return a valid artifact ID"
-            exit 1
-          fi
-          printf 'ARTIFACT_RECEIPT %s %s %s %s\n' "$GITHUB_RUN_ID" "$BATCH_ID" "$WORKER_ID" "$ARTIFACT_ID"
-      - name: Fail worker when processing reported failure
-        id: fail_worker
-        if: ${{ always() }}
-        env:
-          WORKER_FAILURE_REASON: ${{ steps.process.outputs.error_reason || 'worker execution or artifact delivery failed' }}
-          WORKER_ID: ${{ matrix.worker_id }}
-          STEPS_JSON: ${{ toJSON(steps) }}
         run: |
           set -eo pipefail
-          failed_steps="$(jq -r 'to_entries | map(select(.value.outcome == "failure") | .key) | join(", ")' <<< "${STEPS_JSON}")"
-          if [ -n "${failed_steps}" ] || [ "${{ steps.process.outcome }}" != "success" ] ||
-             [ "${{ steps.upload_worker_bundle.outcome }}" != "success" ] ||
-             [ "${{ steps.record_worker_artifact_receipt.outcome }}" != "success" ]; then
-            reason="${WORKER_FAILURE_REASON:-worker processing or handoff finalization failed}"
-            if [ -n "${failed_steps}" ]; then reason="${reason}; failed worker step(s): ${failed_steps}"; fi
-            escaped_reason="${reason//%/%25}"
-            escaped_reason="${escaped_reason//$'\r'/%0D}"
-            escaped_reason="${escaped_reason//$'\n'/%0A}"
-            echo "::error title=Worker ${WORKER_ID} failed::${escaped_reason}"
-            echo "${WORKER_ID} failed: ${reason}"
-            exit 1
-          fi
+          reason="${WORKER_FAILURE_REASON:-worker execution or artifact delivery failed}"
+          escaped_reason="${reason//%/%25}"
+          escaped_reason="${escaped_reason//$'\r'/%0D}"
+          escaped_reason="${escaped_reason//$'\n'/%0A}"
+          printf '::error title=Worker %s failed::%s\n' "$WORKER_ID" "$escaped_reason"
 
       - name: Log runner public network addresses
         id: log_worker_network_addresses
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: |
-          set -eo pipefail
-          mkdir -p .tmp
-          address_log_path=".tmp/runner-public-addresses.log"
-          : > "${address_log_path}"
-
-          capture_public_address() {
-            label="$1"
-            shift
-            if address="$(curl "$@" -fsS --max-time 10)"; then
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ${label}=${address}" | tee -a "${address_log_path}"
-            else
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ${label}=unavailable" | tee -a "${address_log_path}"
-            fi
-          }
-
-          capture_public_address "ipv4" -4 "https://api.ipify.org"
-          capture_public_address "ipv6" -6 "https://api6.ipify.org"
-      - name: Append runner public network addresses to worker log
-        id: append_worker_network_addresses
         if: ${{ !cancelled() && (steps.process.outcome == 'success' || steps.process.outcome == 'failure') }}
         continue-on-error: true
+        env:
+          WORKER_ID: ${{ matrix.worker_id }}
+          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
         run: |
           set -eo pipefail
-          worker_log_path="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "${{ needs.prepare_run.outputs.batch_id }}" --worker-id "${{ matrix.worker_id }}" --kind worker-log)"
-          mkdir -p "$(dirname "${worker_log_path}")"
+          capture_public_address() {
+            local label="$1" address
+            shift
+            if ! address="$(curl "$@" -fsS --max-time 10)"; then
+              address=unavailable
+            fi
+            printf 'worker runner public address worker_id=%s batch_id=%s %s=%s\n' \
+              "$WORKER_ID" "$BATCH_ID" "$label" "$address"
+          }
+
           {
             echo "=== Runner public network addresses ==="
-            if [ -f ".tmp/runner-public-addresses.log" ]; then
-              cat ".tmp/runner-public-addresses.log"
-            else
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ipv4=unavailable"
-              echo "worker runner public address worker_id=${{ matrix.worker_id }} batch_id=${{ needs.prepare_run.outputs.batch_id }} ipv6=unavailable"
-            fi
-          } >> "${worker_log_path}"
-      - name: Locate Worker diagnostics
-        id: worker_diagnostics
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        env:
-          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
-          WORKER_ID: ${{ matrix.worker_id }}
-        run: |
-          set -euo pipefail
-          worker_log="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "$BATCH_ID" --worker-id "$WORKER_ID" --kind worker-log)"
-          cache_log="$(./src/pipeline_run.py worker-diagnostic-path --state-root . --batch-id "$BATCH_ID" --worker-id "$WORKER_ID" --kind cache-log)"
-          printf 'worker_log=%s\ncache_log=%s\n' "$worker_log" "$cache_log" >> "$GITHUB_OUTPUT"
-      - name: Upload Worker diagnostics
+            capture_public_address "ipv4" -4 "https://api.ipify.org"
+            capture_public_address "ipv6" -6 "https://api6.ipify.org"
+          } | tee -a "$WORKER_LOG_PATH"
+      - name: Upload Worker log
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: diagnostics-${{ matrix.worker_id }}-${{ needs.prepare_run.outputs.batch_id }}-attempt-${{ github.run_attempt }}
-          path: |
-            ${{ steps.worker_diagnostics.outputs.worker_log }}
-            ${{ steps.worker_diagnostics.outputs.cache_log }}
-          include-hidden-files: true
+          path: ${{ env.WORKER_LOG_PATH }}
+          archive: false
+          if-no-files-found: ignore
+      - name: Upload Worker cache log
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.WORKER_CACHE_LOG_PATH }}
+          archive: false
           if-no-files-found: ignore
 
   aggregate_and_publish:
@@ -497,24 +590,23 @@ jobs:
     needs:
       - prepare_run
       - run_workers
+    concurrency:
+      group: pipeline-publish-${{ needs.prepare_run.outputs.target_branch }}
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
       contents: write
       actions: read
     env:
-      PIPELINE_PUBLISH_TOKEN: ${{ secrets.PIPELINE_PUBLISH_TOKEN }}
-      AGGREGATE_LOG_PATH: .debug_artifacts/runtime/logs/${{ inputs.config_name }}--aggregate.log
-      CACHE_LOG_PATH: .debug_artifacts/runtime/logs/${{ inputs.config_name }}--cache.log
+      CONFIG_NAME: ${{ needs.prepare_run.outputs.config_name }}
+      AGGREGATE_LOG_PATH: aggregate.log
     steps:
+      - *require_current_prepare
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Set privileged remote when configured
-        if: ${{ env.PIPELINE_PUBLISH_TOKEN != '' }}
-        run: |
-          git remote set-url origin \
-            "https://x-access-token:${PIPELINE_PUBLISH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          token: ${{ secrets.PIPELINE_PUBLISH_TOKEN || github.token }}
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -531,158 +623,74 @@ jobs:
           enable-cache: true
           cache-dependency-glob: src/pipeline_run.py
       - name: Prepare publish worktree
-        run: |
-          set -eo pipefail
-          # This is a local temporary worktree path, not the Git branch name.
-          ./src/pipeline_run.py prepare-publish-worktree \
-            --source-root . \
-            --state-root . \
-            --target-branch "${{ needs.prepare_run.outputs.target_branch }}" \
-            --base-ref "${{ needs.prepare_run.outputs.source_sha }}"
-      # Keep aggregate reruns on the same DNS-only per-run cache lineage before
-      # falling back to any newer config-wide cache generation. Restore output,
-      # visible candidates, local DB file state, and sqlite usability are logged
-      # as separate layers because candidate visibility is not restore
-      # eligibility.
-      - name: Restore aggregate baseline cache
-        id: restore_aggregate_baseline_cache
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            .workflow_state/runtime/cache/check-cache.sqlite3
-            .workflow_state/runtime/cache/check-cache.sqlite3-shm
-            .workflow_state/runtime/cache/check-cache.sqlite3-wal
-          key: domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-
-            domain-pipeline-runtime-cache-${{ inputs.config_name }}-
-      - name: Log aggregate baseline cache restore
-        run: |
-          set -eo pipefail
-          mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
-          cache_hit="${{ steps.restore_aggregate_baseline_cache.outputs.cache-hit }}"
-          if [ -z "${cache_hit}" ]; then
-            restore_result="miss"
-          elif [ "${cache_hit}" = "true" ]; then
-            restore_result="exact"
-          else
-            restore_result="fallback"
-          fi
-          mkdir -p .workflow_state/runtime/cache
-          cache_paths=(
-            ".workflow_state/runtime/cache/check-cache.sqlite3"
-            ".workflow_state/runtime/cache/check-cache.sqlite3-wal"
-            ".workflow_state/runtime/cache/check-cache.sqlite3-shm"
-          )
-          summary_parts=()
-          for cache_path in "${cache_paths[@]}"; do
-            if [ -f "${cache_path}" ]; then
-              size_bytes="$(wc -c < "${cache_path}")"
-              summary_parts+=("${cache_path}:present:${size_bytes}")
-            else
-              summary_parts+=("${cache_path}:missing:0")
-            fi
-          done
-          summary="$(IFS=,; echo "${summary_parts[*]}")"
-          echo "aggregate baseline cache restore config=${{ inputs.config_name }} run_id=${{ github.run_id }} run_attempt=${{ github.run_attempt }}" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache primary_key=domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-${{ github.run_attempt }}" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache restore_prefixes=domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-,domain-pipeline-runtime-cache-${{ inputs.config_name }}-" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache cache-hit=${cache_hit}" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache restore_result=${restore_result}" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache restored_paths=${summary}" | tee -a "${CACHE_LOG_PATH}"
-          ls -la .workflow_state/runtime/cache | tee -a "${CACHE_LOG_PATH}"
-      - name: Inspect aggregate cache candidates
+        id: prepare_publish_worktree
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          PUBLISH_TARGET_BRANCH: ${{ needs.prepare_run.outputs.target_branch }}
+          PUBLISH_BASE_REF: ${{ needs.prepare_run.outputs.source_sha }}
         run: |
-          set -eo pipefail
-          mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
-          cache_hit="${{ steps.restore_aggregate_baseline_cache.outputs.cache-hit }}"
-          api_root="${{ github.api_url }}/repos/${GITHUB_REPOSITORY}/actions/caches"
-          key_prefix="domain-pipeline-runtime-cache-${{ inputs.config_name }}-"
-          response_path="$(mktemp)"
-          trap 'rm -f "${response_path}"' EXIT
-          curl -fsSL \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "${api_root}?per_page=20&key=${key_prefix}" \
-            > "${response_path}"
-          echo "aggregate baseline cache candidate query prefix=${key_prefix} current_ref=${GITHUB_REF}" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache candidate_count=$(jq '.actions_caches | length' "${response_path}")" | tee -a "${CACHE_LOG_PATH}"
-          jq -r '
-            .actions_caches[]? |
-            "aggregate baseline cache candidate key=\(.key) ref=\(.ref) version=\(.version) created_at=\(.created_at) last_accessed_at=\(.last_accessed_at) size_in_bytes=\(.size_in_bytes)"
-          ' "${response_path}" | tee -a "${CACHE_LOG_PATH}"
-          ./src/pipeline_run.py inspect-cache-lifecycle \
-            --scope aggregate \
-            --cache-hit "${cache_hit}" \
-            --candidate-response "${response_path}" \
-            --cache-path .workflow_state/runtime/cache/check-cache.sqlite3 \
-            --wal-path .workflow_state/runtime/cache/check-cache.sqlite3-wal \
-            --shm-path .workflow_state/runtime/cache/check-cache.sqlite3-shm \
-            | tee -a "${CACHE_LOG_PATH}"
+          set -euo pipefail
+          publish_worktree="$(pwd -P)/.publish_worktree"
+          if [[ -e "$publish_worktree" || -L "$publish_worktree" ]]; then
+            echo "::error::Publish worktree path already exists."
+            exit 1
+          fi
+          git fetch --prune origin
+
+          start_point="$PUBLISH_BASE_REF"
+          target_ref="refs/remotes/origin/$PUBLISH_TARGET_BRANCH"
+          if ref_error="$(git show-ref --exists "$target_ref" 2>&1)"; then
+            start_point="$target_ref"
+          elif (( $? != 2 )); then
+            printf '%s\n' "$ref_error" >&2
+            exit 1
+          fi
+          git worktree add --detach "$publish_worktree" "$start_point"
+          printf 'path=%s\n' "$publish_worktree" >> "$GITHUB_OUTPUT"
       - name: Configure git actor
+        working-directory: ${{ steps.prepare_publish_worktree.outputs.path }}
         run: |
-          ./src/pipeline_run.py configure-git \
-            --source-root . \
-            --state-root .
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - *create_handoff_directory
       - name: Download prepared batch artifact
         uses: actions/download-artifact@v8
         with:
-          name: prepare-to-aggregate_${{ needs.prepare_run.outputs.batch_id }}
-          path: .tmp/downloads/prepared
-      - name: Select and download worker bundles
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKER_IDS_JSON: ${{ needs.prepare_run.outputs.worker_ids_json }}
-        run: |
-          ./src/pipeline_run.py collect-worker-results \
-            --api-url "${{ github.api_url }}" \
-            --repository "$GITHUB_REPOSITORY" \
-            --run-id "$GITHUB_RUN_ID" \
-            --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
-            --worker-ids-json "$WORKER_IDS_JSON" \
-            --destination .tmp/downloads
-      - name: Restore prepared and worker state
-        run: |
-          set -eo pipefail
-          batch_id="${{ needs.prepare_run.outputs.batch_id }}"
-          ./src/pipeline_run.py handoff-restore --state-root . --handoff prepare-aggregate \
-            --batch-id "$batch_id" --config-name "${{ inputs.config_name }}" --archive .tmp/downloads/prepared
-          for worker_dir in .tmp/downloads/worker-to-aggregate_*_"${batch_id}"; do
-            [ -d "${worker_dir}" ] || continue
-            artifact_name="${worker_dir##*/}"
-            worker_id="${artifact_name#worker-to-aggregate_}"
-            worker_id="${worker_id%_"${batch_id}"}"
-            ./src/pipeline_run.py handoff-restore --state-root . --handoff worker-aggregate \
-              --batch-id "$batch_id" --worker-id "$worker_id" --archive "$worker_dir"
-          done
+          name: prepare-to-aggregate-${{ needs.prepare_run.outputs.batch_id }}
+          path: ${{ env.HANDOFFS_DIR }}
+      - name: Download Worker results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: worker-*-to-aggregate-${{ needs.prepare_run.outputs.batch_id }}
+          path: ${{ env.HANDOFFS_DIR }}
+          merge-multiple: true
+          digest-mismatch: error
       - name: Initialize aggregate job log
         run: |
           set -eo pipefail
-          mkdir -p "$(dirname "${AGGREGATE_LOG_PATH}")"
           : > "${AGGREGATE_LOG_PATH}"
           {
-            echo "aggregate job log initialized for config=${{ inputs.config_name }}"
+            echo "aggregate job log initialized for config=$CONFIG_NAME"
             echo "batch_id=${{ needs.prepare_run.outputs.batch_id }}"
             echo "target_branch=${{ needs.prepare_run.outputs.target_branch }}"
           } | tee -a "${AGGREGATE_LOG_PATH}"
       - name: Aggregate batch outputs
         id: aggregate_state
+        env:
+          PUBLISH_WORKTREE: ${{ steps.prepare_publish_worktree.outputs.path }}
         run: |
           set -eo pipefail
           aggregate_status=0
           {
             echo "=== Aggregate batch outputs ==="
             ./src/pipeline_run.py aggregate \
-              --source-root . \
-              --state-root . \
-              --batch-id "${{ needs.prepare_run.outputs.batch_id }}" \
+              --prepare-to-aggregate-handoff "$HANDOFFS_DIR/prepare-to-aggregate.json" \
+              --worker-handoffs-dir "${HANDOFFS_DIR:?Batch directory path is missing}" \
+              --publish-output-dir "${PUBLISH_WORKTREE:?Publish worktree path is missing}" \
+              --merged-worker-cache-path "$MERGED_WORKER_CACHE_PATH" \
               --log-level "${{ inputs.aggregate_log_level }}" \
               | tee aggregate.json
           } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}" || aggregate_status=$?
-          if state="$(jq -ers 'select(length == 1) | .[0] | select(type == "object") | .state | select(. == "aggregated" or . == "failed" or . == "not_ready")' aggregate.json)"; then
+          if state="$(jq -ers 'select(length == 1) | .[0] | select(type == "object") | .state | select(. == "aggregated" or . == "failed")' aggregate.json)"; then
             printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
           fi
           if [ "$aggregate_status" -ne 0 ]; then exit "$aggregate_status"; fi
@@ -690,180 +698,137 @@ jobs:
             echo "::error::aggregate exited successfully without an aggregated result"
             exit 1
           fi
-      - name: Stage aggregate log artifact
-        if: ${{ always() }}
-        run: |
-          set -eo pipefail
-          mkdir -p "$(dirname "${AGGREGATE_LOG_PATH}")"
-          mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
-          : >> "${AGGREGATE_LOG_PATH}"
-          : >> "${CACHE_LOG_PATH}"
-          artifact_root=".debug_artifacts/upload_bundle/debug-pipeline-run-log-${{ inputs.config_name }}-${{ needs.prepare_run.outputs.batch_id }}"
-          copy_if_present() {
-            source_path="$1"
-            target_path="$2"
-            if [ -f "${source_path}" ]; then
-              cp "${source_path}" "${target_path}"
-            else
-              echo "aggregate artifact optional file missing: ${source_path}" | tee -a "${AGGREGATE_LOG_PATH}"
-            fi
-          }
-          rm -rf .debug_artifacts/upload_bundle
-          mkdir -p "${artifact_root}/jsonl-log"
-          mkdir -p "${artifact_root}/runtime-logs"
-          failed_marker_path=".workflow_state/aggregate/${{ needs.prepare_run.outputs.batch_id }}/failed.json"
-          if [ "${{ steps.aggregate_state.outputs.state }}" = "failed" ] && [ -f "$failed_marker_path" ]; then
-            mkdir -p "${artifact_root}/aggregate"
-            cp "${failed_marker_path}" "${artifact_root}/aggregate/failed.json"
-          fi
-          copy_if_present \
-            ".debug_artifacts/runtime/raw/${{ inputs.config_name }}.jsonl" \
-            "${artifact_root}/jsonl-log/${{ inputs.config_name }}.jsonl"
-          copy_if_present \
-            ".debug_artifacts/runtime/logs/${{ inputs.config_name }}--aggregate.log" \
-            "${artifact_root}/runtime-logs/${{ inputs.config_name }}--aggregate.log"
-          copy_if_present \
-            "${CACHE_LOG_PATH}" \
-            "${artifact_root}/runtime-logs/${{ inputs.config_name }}--cache.log"
-          batch_id="${{ needs.prepare_run.outputs.batch_id }}"
-          cp "${AGGREGATE_LOG_PATH}" "${artifact_root}/runtime-logs/${{ inputs.config_name }}--aggregate.log"
-          cp "${CACHE_LOG_PATH}" "${artifact_root}/runtime-logs/${{ inputs.config_name }}--cache.log"
-          echo "=== Aggregate artifact staging complete ===" | tee -a "${AGGREGATE_LOG_PATH}"
-      - name: Inspect aggregate cache bundle
-        id: inspect_aggregate_cache_bundle
+          rm -r -- "$HANDOFFS_DIR"
+      - name: Inspect merged Worker cache
+        id: inspect_merged_worker_cache
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
         run: |
           set -eo pipefail
-          mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
-          cache_paths=(
-            ".workflow_state/runtime/cache/check-cache.sqlite3"
-            ".workflow_state/runtime/cache/check-cache.sqlite3-wal"
-            ".workflow_state/runtime/cache/check-cache.sqlite3-shm"
-          )
+          merged_count="$(jq -er '.cache_merge_summary.merged_cache_count | numbers' aggregate.json)"
           should_save=false
-          summary_parts=()
-          # Save eligibility must inspect the full SQLite WAL bundle because
-          # the main database alone is not a safe proxy for reusable state.
-          for cache_path in "${cache_paths[@]}"; do
-            if [ -f "${cache_path}" ]; then
-              should_save=true
-              size_bytes="$(wc -c < "${cache_path}")"
-              summary_parts+=("${cache_path}:present:${size_bytes}")
-            else
-              summary_parts+=("${cache_path}:missing:0")
-            fi
-          done
-          summary="$(IFS=,; echo "${summary_parts[*]}")"
-          echo "aggregate cache bundle summary=${summary} should_save=${should_save}" | tee -a "${CACHE_LOG_PATH}"
-          echo "should_save=${should_save}" >> "$GITHUB_OUTPUT"
-          echo "bundle_summary=${summary}" >> "$GITHUB_OUTPUT"
-      - name: Log aggregate baseline cache save intent
-        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
-        run: |
-          set -eo pipefail
-          mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
-          echo "aggregate baseline cache save primary_key=domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-${{ github.run_attempt }}" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache save should_save=${{ steps.inspect_aggregate_cache_bundle.outputs.should_save }}" | tee -a "${CACHE_LOG_PATH}"
-          echo "aggregate baseline cache save bundle_summary=${{ steps.inspect_aggregate_cache_bundle.outputs.bundle_summary }}" | tee -a "${CACHE_LOG_PATH}"
-      - name: Save aggregate baseline cache
-        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' && steps.inspect_aggregate_cache_bundle.outputs.should_save == 'true' }}
+          if [[ -s "$MERGED_WORKER_CACHE_PATH" && "$merged_count" != 0 ]]; then
+            should_save=true
+          fi
+          echo "merged Worker cache: merged_cache_count=$merged_count should_save=$should_save" | tee -a "${AGGREGATE_LOG_PATH}"
+          echo "should_save=$should_save" >> "$GITHUB_OUTPUT"
+      - name: Save merged Worker cache
+        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}
         uses: actions/cache/save@v6
         with:
-          path: |
-            .workflow_state/runtime/cache/check-cache.sqlite3
-            .workflow_state/runtime/cache/check-cache.sqlite3-shm
-            .workflow_state/runtime/cache/check-cache.sqlite3-wal
-          key: domain-pipeline-runtime-cache-${{ inputs.config_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.MERGED_WORKER_CACHE_PATH }}
+          key: domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Validate publish candidate sizes
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
+        env:
+          PUBLISH_WORKTREE: ${{ steps.prepare_publish_worktree.outputs.path }}
         run: |
-          set -eo pipefail
+          set -euo pipefail
           {
             echo "=== Validate publish candidate sizes ==="
-            mapfile -t filtered_paths < <(
-              jq -r '.final_output_paths.filtered[]?' aggregate.json
-            )
-            filtered_args=()
-            for filtered_path in "${filtered_paths[@]}"; do
-              filtered_args+=(--path "${filtered_path}")
-            done
-            ./src/pipeline_run.py validate-publish-candidate-sizes \
-              --source-root . \
-              --state-root . \
-              --log-level "${{ inputs.aggregate_log_level }}" \
-              "${filtered_args[@]}" \
-              --path "$(jq -r '.final_output_paths.unactionable' aggregate.json)" \
-              --path "$(jq -r '.final_output_paths.review' aggregate.json)" \
+            worktree="${PUBLISH_WORKTREE:?Publish worktree path is missing}"
+            jq -j '.final_output_paths | (.filtered[]?, .unactionable, .review) + "\u0000"' aggregate.json \
+              | while IFS= read -r -d '' path; do
+                  candidate="$worktree/$path"
+                  [[ -f "$candidate" ]] || continue
+                  size="$(wc -c < "$candidate")"
+                  jq -cn --arg path "$path" --argjson size "$size" '{path: $path, size_bytes: $size}'
+                done \
+              | jq -s --argjson warning_limit "$((50 * 1024 * 1024))" \
+                  --argjson error_limit "$((100 * 1024 * 1024))" '
+                    map(select(.size_bytes > $error_limit)) as $oversized
+                    | if ($oversized | length) > 0 then
+                        error("publish candidates exceed the GitHub hard file-size limit: "
+                              + ($oversized | map("\(.path) (\(.size_bytes) bytes)") | join(", ")))
+                      else
+                        {
+                          checked_files: .,
+                          warnings: map(select(.size_bytes > $warning_limit)),
+                          warning_limit_bytes: $warning_limit,
+                          error_limit_bytes: $error_limit
+                        }
+                      end
+                  ' \
               | tee publish-size-check.json
           } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}"
           echo "=== Publish-size validation complete ===" | tee -a "${AGGREGATE_LOG_PATH}"
       - name: Commit aggregate outputs
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
-        id: aggregate_commit
+        working-directory: ${{ steps.prepare_publish_worktree.outputs.path }}
+        env:
+          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
         run: |
-          set -eo pipefail
+          set -euo pipefail
+          commit_report="$GITHUB_WORKSPACE/aggregate-commit.json"
+          aggregate_log="$GITHUB_WORKSPACE/$AGGREGATE_LOG_PATH"
           {
             echo "=== Commit aggregate outputs ==="
-            mapfile -t filtered_paths < <(
-              jq -r '.final_output_paths.filtered[]?' aggregate.json
+            mapfile -d '' -t requested_paths < <(
+              jq -j '.final_output_paths | (.filtered[]?, .unactionable, .review) + "\u0000"' \
+                "$GITHUB_WORKSPACE/aggregate.json"
             )
-            filtered_args=()
-            for filtered_path in "${filtered_paths[@]}"; do
-              filtered_args+=(--path "${filtered_path}")
+            wait "$!"  # Check jq's exit status before staging anything.
+            stageable_paths=()
+            for path in "${requested_paths[@]}"; do
+              if [[ ! -e "$path" ]]; then
+                tracked_path="$(git ls-files -- "$path")"
+                [[ -n "$tracked_path" ]] || continue
+              fi
+              stageable_paths+=("$path")
             done
-            ./src/pipeline_run.py commit-paths \
-              --source-root . \
-              --state-root . \
-              --message "pipeline-run(${{ needs.prepare_run.outputs.batch_id }}): aggregate outputs" \
-              --log-level "${{ inputs.aggregate_log_level }}" \
-              "${filtered_args[@]}" \
-              --path "$(jq -r '.final_output_paths.unactionable' aggregate.json)" \
-              --path "$(jq -r '.final_output_paths.review' aggregate.json)" \
-              | tee aggregate-commit.json
-          } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}"
-          echo "commit_sha=$(jq -r '.commit_sha // empty' aggregate-commit.json)" >> "$GITHUB_OUTPUT"
-          echo "=== Aggregate commit metadata captured ===" | tee -a "${AGGREGATE_LOG_PATH}"
+            commit_sha=""
+            if (( ${#stageable_paths[@]} == 0 )); then
+              echo "Skipping commit because no requested publish paths were present"
+            else
+              git add -A -- "${stageable_paths[@]}"
+              if git diff --cached --quiet; then
+                echo "Skipping commit because staged publish paths produced no diff"
+              else
+                diff_status=$?
+                if (( diff_status != 1 )); then exit "$diff_status"; fi
+                git commit -m "pipeline-run($BATCH_ID): aggregate outputs"
+                commit_sha="$(git rev-parse HEAD)"
+              fi
+            fi
+            jq -cn --arg sha "$commit_sha" '{commit_sha: (if $sha == "" then null else $sha end)}' \
+              | tee "$commit_report"
+          } 2>&1 | tee -a "$aggregate_log"
+          echo "=== Aggregate commit metadata captured ===" | tee -a "$aggregate_log"
       - name: Push published state
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
+        working-directory: ${{ steps.prepare_publish_worktree.outputs.path }}
+        env:
+          PUBLISH_TARGET_BRANCH: ${{ needs.prepare_run.outputs.target_branch }}
         run: |
-          set -eo pipefail
+          set -euo pipefail
+          aggregate_log="$GITHUB_WORKSPACE/$AGGREGATE_LOG_PATH"
           {
             echo "=== Push published state ==="
-            ./src/pipeline_run.py push-branch \
-              --source-root . \
-              --state-root . \
-              --log-level "${{ inputs.aggregate_log_level }}" \
-              --branch "${{ needs.prepare_run.outputs.target_branch }}" \
-              --max-retries 2
-          } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}"
-          echo "=== Push published state complete ===" | tee -a "${AGGREGATE_LOG_PATH}"
+            retries_used=0
+            while ! git push origin "HEAD:refs/heads/$PUBLISH_TARGET_BRANCH"; do
+              if (( retries_used == 2 )); then
+                echo "push failed after 2 retries" >&2
+                exit 1
+              fi
+              retries_used=$((retries_used + 1))
+              git fetch origin "$PUBLISH_TARGET_BRANCH"
+              if ! git rebase "origin/$PUBLISH_TARGET_BRANCH"; then
+                git rebase --abort || true
+                echo "rebase failed while retrying push" >&2
+                exit 1
+              fi
+            done
+            jq -cn --argjson retries "$retries_used" '{retries_used: $retries}'
+          } 2>&1 | tee -a "$aggregate_log"
+          echo "=== Push published state complete ===" | tee -a "$aggregate_log"
       - name: Log aggregate artifact upload intent
         if: ${{ always() }}
         run: |
           set -eo pipefail
           echo "=== Upload aggregate log artifact ===" | tee -a "${AGGREGATE_LOG_PATH}"
-      - name: Refresh staged aggregate job log
-        if: ${{ always() }}
-        run: |
-          set -eo pipefail
-          mkdir -p "$(dirname "${AGGREGATE_LOG_PATH}")"
-          mkdir -p "$(dirname "${CACHE_LOG_PATH}")"
-          : >> "${AGGREGATE_LOG_PATH}"
-          : >> "${CACHE_LOG_PATH}"
-          # Refresh the staged artifact from the final aggregate log after the
-          # later publish/upload-intent steps have appended to AGGREGATE_LOG_PATH.
-          staged_aggregate_log_path=".debug_artifacts/upload_bundle/debug-pipeline-run-log-${{ inputs.config_name }}-${{ needs.prepare_run.outputs.batch_id }}/runtime-logs/${{ inputs.config_name }}--aggregate.log"
-          staged_cache_log_path=".debug_artifacts/upload_bundle/debug-pipeline-run-log-${{ inputs.config_name }}-${{ needs.prepare_run.outputs.batch_id }}/runtime-logs/${{ inputs.config_name }}--cache.log"
-          mkdir -p "$(dirname "${staged_aggregate_log_path}")"
-          echo "refreshing staged aggregate job log source=${AGGREGATE_LOG_PATH} target=${staged_aggregate_log_path}" | tee -a "${AGGREGATE_LOG_PATH}"
-          echo "refreshing staged cache lifecycle log source=${CACHE_LOG_PATH} target=${staged_cache_log_path}" | tee -a "${AGGREGATE_LOG_PATH}"
-          cp "${AGGREGATE_LOG_PATH}" "${staged_aggregate_log_path}"
-          cp "${CACHE_LOG_PATH}" "${staged_cache_log_path}"
       - name: Upload aggregate log artifact
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: debug-pipeline-run-log-${{ inputs.config_name }}-${{ needs.prepare_run.outputs.batch_id }}
-          path: .debug_artifacts/upload_bundle/debug-pipeline-run-log-${{ inputs.config_name }}-${{ needs.prepare_run.outputs.batch_id }}
-          include-hidden-files: true
+          path: ${{ env.AGGREGATE_LOG_PATH }}
+          archive: false
           if-no-files-found: error

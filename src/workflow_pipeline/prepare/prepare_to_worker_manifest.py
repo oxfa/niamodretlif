@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -16,12 +19,8 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.pipeline_run.handoff_io import (
-    read_strict_json,
-    write_compact_json,
-)
-from workflow_pipeline.pipeline_run.paths import PathLayout, require_path_component
+from workflow_pipeline.pipeline_run.settings import require_numbered_worker_id
+from workflow_pipeline.prepare.config_namespace import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.prepare.sources.parser import DomainListParser
 from workflow_pipeline.worker.config import (
     DelegationTTLConfig,
@@ -327,80 +326,97 @@ class WorkerRuntimeSpec(PrepareWorkerModel):
 class PrepareWorkerManifest(PrepareWorkerModel):
     """Persisted prepare-to-worker runtime manifest."""
 
-    batch_id: str
     worker_id: str
     runtime_spec: WorkerRuntimeSpec
     prepared_metadata: PreparedRuntimeMetadata
 
 
-def prepare_worker_handoff_path(
-    *, batch_id: str, worker_id: str, state_root: Path
-) -> Path:
-    """Return the canonical JSON assignment for a worker."""
-    require_path_component(batch_id)
-    require_path_component(worker_id)
-    return (
-        PathLayout(state_root).workflow_state.batch_root(batch_id=batch_id)
-        / "workers"
-        / worker_id
-        / f"prepare-to-{worker_id}-handoff.json"
-    )
+def prepare_worker_handoff_name(worker_id: str) -> str:
+    require_numbered_worker_id(worker_id)
+    return f"prepare-to-{worker_id}.json"
 
 
 def write_prepare_worker_handoff(
-    manifest: PrepareWorkerManifest, *, state_root: Path
+    manifest: PrepareWorkerManifest, config_path: Path
 ) -> Path:
-    """Write the designated worker's source-blind work manifest."""
-    config_path = prepare_worker_handoff_path(
-        batch_id=manifest.batch_id,
-        worker_id=manifest.worker_id,
-        state_root=state_root,
-    )
-    write_compact_json(
-        config_path,
-        {
-            "batch_id": manifest.batch_id,
-            "worker_id": manifest.worker_id,
-            "config_name": manifest.runtime_spec.config_name,
-            "runtime_spec": {
-                "runtime": manifest.runtime_spec.runtime.model_dump(mode="json")
-            },
-            "prepared_metadata": manifest.prepared_metadata.to_manifest_payload(),
+    """Publish a source-blind assignment to the supplied file."""
+    payload = {
+        "worker_id": manifest.worker_id,
+        "config_name": manifest.runtime_spec.config_name,
+        "runtime_spec": {
+            "runtime": manifest.runtime_spec.runtime.model_dump(mode="json")
         },
+        "prepared_metadata": manifest.prepared_metadata.to_manifest_payload(),
+    }
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=config_path.parent, delete=False
     )
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            json.dump(
+                payload,
+                handle,
+                ensure_ascii=False,
+                allow_nan=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            handle.write("\n")
+        os.replace(temporary, config_path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return config_path
 
 
-def load_prepare_worker_manifest_for_worker(
-    *,
-    batch_id: str,
-    worker_id: str,
-    state_root: Path,
-    config_name: str | None = None,
-) -> PrepareWorkerManifest:
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        result[key] = value
+    return result
+
+
+def _finite_json_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"nonfinite JSON number {value}")
+    return number
+
+
+def load_prepare_worker_manifest(config_path: Path) -> PrepareWorkerManifest:
     """Load the designated worker's source-blind JSON work manifest."""
-    config_path = prepare_worker_handoff_path(
-        batch_id=batch_id,
-        worker_id=worker_id,
-        state_root=state_root,
-    )
     if not config_path.is_file():
         raise FileNotFoundError(
             f"prepare worker configuration is missing: {config_path}"
         )
-    payload = read_strict_json(config_path)
+    try:
+        with config_path.open(encoding="utf-8") as handle:
+            payload = json.load(
+                handle,
+                object_pairs_hook=_unique_json_object,
+                parse_float=_finite_json_float,
+                parse_constant=_reject_json_constant,
+            )
+    except (OSError, RecursionError, ValueError) as exc:
+        raise ValueError(f"unable to read JSON handoff {config_path}: {exc}") from exc
     if not isinstance(payload, dict) or set(payload) != {
-        "batch_id",
         "worker_id",
         "config_name",
         "runtime_spec",
         "prepared_metadata",
     }:
         raise ValueError(f"invalid prepare worker configuration {config_path}")
-    if payload["batch_id"] != batch_id or payload["worker_id"] != worker_id:
-        raise ValueError("prepare worker configuration identity mismatch")
-    if config_name is not None and config_name != payload["config_name"]:
-        raise ValueError("prepare worker configuration identity mismatch")
+    worker_id = payload["worker_id"]
+    if not isinstance(worker_id, str):
+        raise ValueError("prepare worker worker_id must be a string")
+    require_numbered_worker_id(worker_id)
     config_name = payload["config_name"]
     if not isinstance(config_name, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
         config_name
@@ -412,7 +428,6 @@ def load_prepare_worker_manifest_for_worker(
     try:
         manifest = PrepareWorkerManifest.model_validate(
             {
-                "batch_id": batch_id,
                 "worker_id": worker_id,
                 "runtime_spec": {**runtime, "config_name": config_name},
                 "prepared_metadata": payload["prepared_metadata"],

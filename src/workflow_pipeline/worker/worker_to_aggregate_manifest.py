@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import math
+import os
 from collections.abc import Sequence
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Literal
 
 from pydantic import (
@@ -15,17 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.pipeline_run.handoff_io import (
-    parse_strict_json,
-    read_strict_json,
-    write_compact_json,
-)
-from workflow_pipeline.pipeline_run.paths import PathLayout, require_path_component
-from workflow_pipeline.pipeline_run.route_codes import (
-    ROUTE_REASON_TEXT,
-    RouteCode,
-    TerminalRouteTransition,
-)
+from workflow_pipeline.pipeline_run.settings import require_numbered_worker_id
 from workflow_pipeline.worker.cache.repository import CacheSnapshot
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
@@ -42,7 +36,11 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
-from workflow_pipeline.worker.routing import DelegationRoutingPolicy
+from workflow_pipeline.worker.outcomes import WORKER_TERMINAL_OUTCOMES, ResultRoute
+from workflow_pipeline.worker.routing import (
+    DelegationRoutingPolicy,
+    TerminalRouteTransition,
+)
 from workflow_pipeline.worker.runtime.contracts import (
     AssignedDomain,
     CompletedResultEvidence,
@@ -185,8 +183,8 @@ class InputDomainResultRow(WorkerAggregateModel):
 
     input_domain: StrictStr
     registrable_domain: StrictStr
-    route: Literal["filtered", "review", "unactionable"]
-    route_code: RouteCode
+    route: ResultRoute
+    route_code: StrictStr
     route_reason: StrictStr
     host_resolution_results: list[HostResolutionResultRow]
     ip_location_results: list[IPLocationResultRow]
@@ -194,35 +192,12 @@ class InputDomainResultRow(WorkerAggregateModel):
 
     @model_validator(mode="after")
     def _validate_route(self) -> "InputDomainResultRow":
-        route_by_code = {
-            RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED: "filtered",
-            RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED_PUBLIC_SUFFIX: "filtered",
-            RouteCode.MANUALLY_ADDED_TO_FILTERED_ACTIONABLE: "filtered",
-            RouteCode.HOST_RESOLUTION_TO_FILTERED_SKIPPED: "filtered",
-            RouteCode.HOST_RESOLUTION_TO_FILTERED_RESOLVES: "filtered",
-            RouteCode.IP_LOCATION_TO_FILTERED_POLICY_ACCEPTED: "filtered",
-            RouteCode.DELEGATION_TO_UNACTIONABLE_NS_NXDOMAIN_SOA_ABSENT: "unactionable",
-            RouteCode.DELEGATION_TO_UNACTIONABLE_NS_EMPTY_ANSWER: "unactionable",
-            RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES: "review",
-            RouteCode.DELEGATION_TO_REVIEW_NS_NXDOMAIN_SOA_RETRY_EXHAUSTED: "review",
-            RouteCode.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_ABSENT: "review",
-            RouteCode.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_RETRY_EXHAUSTED: "review",
-            RouteCode.DELEGATION_TO_REVIEW_NS_LOOKUP_ERROR: "review",
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_RESOLVED_WITHOUT_IP_ADDRESSES: "review",
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_TIMEOUT: "review",
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_SERVFAIL: "review",
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_NXDOMAIN: "review",
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_NODATA: "review",
-            RouteCode.IP_LOCATION_TO_REVIEW_LOOKUP_FAILED: "review",
-            RouteCode.IP_LOCATION_TO_REVIEW_POLICY_REJECTED: "review",
-            RouteCode.IP_LOCATION_TO_REVIEW_REGION_NAME_UNAVAILABLE: "review",
-        }
-        expected_route = route_by_code.get(self.route_code)
-        if expected_route is None or self.route != expected_route:
+        outcome = WORKER_TERMINAL_OUTCOMES.get(self.route_code)
+        if outcome is None or self.route != outcome[0]:
             raise ValueError(
                 "input-domain route does not match its terminal route code"
             )
-        if self.route_reason != ROUTE_REASON_TEXT[self.route_code]:
+        if self.route_reason != outcome[1]:
             raise ValueError("input-domain route reason does not match its route code")
         return self
 
@@ -237,7 +212,6 @@ class WorkerDomainResultsEnvelope(WorkerAggregateModel):
 class WorkerAggregateManifest(WorkerAggregateModel):
     """One terminal Worker result, with an optional cache on success."""
 
-    batch_id: StrictStr
     worker_id: StrictStr
     conclusion: Literal["success", "failure"]
     registrable_domain_results: list[RegistrableDomainResultRow] = Field(
@@ -249,7 +223,7 @@ class WorkerAggregateManifest(WorkerAggregateModel):
 
     @model_validator(mode="after")
     def _validate_conclusion(self) -> "WorkerAggregateManifest":
-        identity = {"batch_id", "worker_id", "conclusion"}
+        identity = {"worker_id", "conclusion"}
         if self.conclusion == "failure":
             if self.model_fields_set != identity | {"failure_reason"} or not (
                 self.failure_reason and self.failure_reason.strip()
@@ -351,7 +325,7 @@ def validate_worker_result_bundle(
         ):
             raise ValueError(
                 "worker input-domain route does not follow its terminal root outcome: "
-                f"{result.input_domain!r} expected {transition.route_code.value!r}"
+                f"{result.input_domain!r} expected {transition.route_code!r}"
             )
         if (
             result.host_resolution_results
@@ -371,78 +345,84 @@ def validate_worker_result_bundle(
         )
 
 
-def worker_aggregate_handoff_path(
-    *, batch_id: str, worker_id: str, state_root: Path
-) -> Path:
-    """Return this worker's canonical result document path."""
-    require_path_component(batch_id)
-    require_path_component(worker_id)
-    return (
-        PathLayout(state_root).workflow_state.worker_result_batch_root(
-            batch_id=batch_id
-        )
-        / worker_id
-        / f"{worker_id}-to-aggregate-handoff.json"
-    )
+def worker_aggregate_handoff_name(worker_id: str) -> str:
+    require_numbered_worker_id(worker_id)
+    return f"{worker_id}-to-aggregate.json"
 
 
 def _validate_worker_document(
     payload: Any,
     *,
-    batch_id: str,
     worker_id: str,
 ) -> WorkerAggregateManifest:
-    if not isinstance(payload, dict) or (
-        payload.get("batch_id"),
-        payload.get("worker_id"),
-    ) != (
-        batch_id,
-        worker_id,
-    ):
+    if not isinstance(payload, dict) or payload.get("worker_id") != worker_id:
         raise ValueError("worker result identity mismatch")
     return WorkerAggregateManifest.model_validate(payload)
 
 
-def parse_worker_aggregate_manifest(
-    document: bytes,
-    *,
-    batch_id: str,
-    worker_id: str,
-) -> WorkerAggregateManifest:
-    return _validate_worker_document(
-        parse_strict_json(document.decode("utf-8")),
-        batch_id=batch_id,
-        worker_id=worker_id,
-    )
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        result[key] = value
+    return result
+
+
+def _finite_json_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"nonfinite JSON number {value}")
+    return number
 
 
 def load_worker_aggregate_manifest(
     path: Path,
     *,
-    batch_id: str,
     worker_id: str,
 ) -> WorkerAggregateManifest:
+    try:
+        with path.open(encoding="utf-8") as handle:
+            payload = json.load(
+                handle,
+                object_pairs_hook=_unique_json_object,
+                parse_float=_finite_json_float,
+                parse_constant=_reject_json_constant,
+            )
+    except (OSError, RecursionError, ValueError) as exc:
+        raise ValueError(f"unable to read JSON handoff {path}: {exc}") from exc
     return _validate_worker_document(
-        read_strict_json(path),
-        batch_id=batch_id,
+        payload,
         worker_id=worker_id,
     )
 
 
-def worker_aggregate_manifest_paths(*, batch_id: str, state_root: Path) -> list[Path]:
-    root = PathLayout(state_root).workflow_state.worker_result_batch_root(
-        batch_id=batch_id
-    )
-    return sorted(root.glob("*/*-to-aggregate-handoff.json"))
-
-
 def write_worker_aggregate_manifest(
-    manifest: WorkerAggregateManifest, *, state_root: Path
+    manifest: WorkerAggregateManifest, path: Path
 ) -> Path:
-    path = worker_aggregate_handoff_path(
-        batch_id=manifest.batch_id,
-        worker_id=manifest.worker_id,
-        state_root=state_root,
+    """Publish the terminal result to the supplied file."""
+    payload = manifest.model_dump(mode="json", exclude_unset=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
     )
-    write_compact_json(path, manifest.model_dump(mode="json", exclude_unset=True))
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            json.dump(
+                payload,
+                handle,
+                ensure_ascii=False,
+                allow_nan=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            handle.write("\n")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return path

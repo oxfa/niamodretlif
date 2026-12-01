@@ -269,41 +269,27 @@ class AggregateOutputMerger:
             encoding="utf-8",
         )
 
-    def merge_audit_payloads(
+    def validate_unique_result_rows(
         self,
         source_payloads: Iterable[tuple[str, Iterable[Mapping[str, Any] | BaseModel]]],
-        target_path: Path,
     ) -> None:
-        """Merge embedded audit rows and reject duplicate canonical rows."""
-        seen_rows: dict[str, tuple[dict[str, Any], str]] = {}
+        """Reject duplicate terminal rows across Prepare and Worker handoffs."""
+        seen_rows: dict[str, str] = {}
         for source_label, rows in source_payloads:
             for source_row in rows:
                 row = self._result_row(source_row)
                 signature = self._canonical_row_signature(row)
-                existing = seen_rows.get(signature)
-                if existing is not None:
+                if signature in seen_rows:
                     raise DuplicateOutputInvariantError(
-                        "aggregate_audit_row",
+                        "aggregate_result_row",
                         str(row.get("host", "")),
                         context={
                             "signature": signature,
-                            "first_source": existing[1],
+                            "first_source": seen_rows[signature],
                             "duplicate_source": source_label,
                         },
                     )
-                seen_rows[signature] = (row, source_label)
-        ordered_rows = sorted(
-            [item[0] for item in seen_rows.values()],
-            key=lambda current: (
-                str(current.get("host", "")),
-                self._canonical_row_signature(current),
-            ),
-        )
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        with target_path.open("w", encoding="utf-8") as handle:
-            for row in ordered_rows:
-                json.dump(row, handle, sort_keys=True)
-                handle.write("\n")
+                seen_rows[signature] = source_label
 
     def merge_review_payloads(
         self,

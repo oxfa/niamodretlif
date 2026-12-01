@@ -6,9 +6,8 @@ import ipaddress
 import math
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
-from workflow_pipeline.pipeline_run.config_schema import StrictModel
 from workflow_pipeline.worker.dns_query.policy import DNSConfigPolicy
 from workflow_pipeline.worker.ip_location.policy import IPLocationConfigPolicy
 from workflow_pipeline.worker.runtime.constants import (
@@ -19,7 +18,7 @@ from workflow_pipeline.worker.runtime.constants import (
 from workflow_pipeline.worker.runtime.stage_concurrency import RuntimeStageConcurrencyAdaptiveConfig
 
 
-class IpLocationMatchList(StrictModel):
+class IpLocationMatchList(BaseModel, extra="forbid"):
     """Normalized include/exclude country and region lists."""
 
     countries: list[str] = Field(default_factory=list)
@@ -44,7 +43,7 @@ class IpLocationMatchList(StrictModel):
         return normalized
 
 
-class LocationPolicyConfig(StrictModel):
+class LocationPolicyConfig(BaseModel, extra="forbid"):
     """IP-location policy settings."""
 
     enabled: bool = False
@@ -53,7 +52,7 @@ class LocationPolicyConfig(StrictModel):
     exclude: IpLocationMatchList = Field(default_factory=IpLocationMatchList)
 
 
-class IPLocationConfig(StrictModel):
+class IPLocationConfig(BaseModel, extra="forbid"):
     """Source or default IP-location configuration."""
 
     enabled: bool = False
@@ -79,7 +78,7 @@ class IPLocationConfig(StrictModel):
         return value
 
 
-class DNSProviderRateLimitConfig(StrictModel):
+class DNSProviderRateLimitConfig(BaseModel, extra="forbid"):
     """DNS query limit for one resolver provider."""
 
     qps_per_worker: float
@@ -101,7 +100,7 @@ class DNSProviderRateLimitConfig(StrictModel):
         return value
 
 
-class DNSRateLimitProvidersConfig(StrictModel):
+class DNSRateLimitProvidersConfig(BaseModel, extra="forbid"):
     """Provider-specific project safety defaults for DNS rate limiting."""
 
     # These worker-local caps are project safety defaults, not provider-published
@@ -164,7 +163,7 @@ class DNSRateLimitProvidersConfig(StrictModel):
     )
 
 
-class DNSQueryRateLimitConfig(StrictModel):
+class DNSQueryRateLimitConfig(BaseModel, extra="forbid"):
     """DNS query rate limiting settings."""
 
     enabled: bool = True
@@ -173,7 +172,7 @@ class DNSQueryRateLimitConfig(StrictModel):
     )
 
 
-class DNSResolverConfig(StrictModel):
+class DNSResolverConfig(BaseModel, extra="forbid"):
     """One recursive DNS resolver endpoint and optional traffic weight."""
 
     resolver: str
@@ -198,7 +197,7 @@ class DNSResolverConfig(StrictModel):
         return value
 
 
-class DNSECSConfig(StrictModel):
+class DNSECSConfig(BaseModel, extra="forbid"):
     """EDNS Client Subnet settings."""
 
     enabled: bool = False
@@ -237,7 +236,7 @@ class DNSECSConfig(StrictModel):
         return self
 
 
-class DNSStageResolverConfig(StrictModel):
+class DNSStageResolverConfig(BaseModel, extra="forbid"):
     """Optional resolver overrides for one DNS stage."""
 
     resolvers: list[DNSResolverConfig] | None = None
@@ -263,7 +262,7 @@ class DNSStageResolverConfig(StrictModel):
         )
 
 
-class DelegationTTLConfig(StrictModel):
+class DelegationTTLConfig(BaseModel, extra="forbid"):
     """Delegation cache TTLs."""
 
     actionable: int = 7
@@ -277,7 +276,7 @@ class DelegationTTLConfig(StrictModel):
         return value
 
 
-class HostResolutionTTLConfig(StrictModel):
+class HostResolutionTTLConfig(BaseModel, extra="forbid"):
     """Cache TTLs for stable exact-host resolution outcomes."""
 
     resolved: int = 1
@@ -341,7 +340,7 @@ class HostResolutionConfig(DNSStageResolverConfig):
         return value
 
 
-class DNSQueryConfig(StrictModel):
+class DNSQueryConfig(BaseModel, extra="forbid"):
     """Shared DNS query resolver pool settings."""
 
     default_resolvers: list[DNSResolverConfig] = Field(default_factory=list)
@@ -371,7 +370,7 @@ class DNSQueryConfig(StrictModel):
         return DNSConfigPolicy().validate_retry_backoff_base_seconds(value)
 
 
-class RuntimeStageConcurrencyMinimumsConfig(StrictModel):
+class RuntimeStageConcurrencyMinimumsConfig(BaseModel, extra="forbid"):
     """Minimum worker-local async stage concurrency counts."""
 
     delegation: int = DELEGATION_STAGE_CONCURRENCY
@@ -386,7 +385,7 @@ class RuntimeStageConcurrencyMinimumsConfig(StrictModel):
         return value
 
 
-class RuntimeStageConcurrencyConfig(StrictModel):
+class RuntimeStageConcurrencyConfig(BaseModel, extra="forbid"):
     """Worker-local async stage concurrency counts and adaptive settings."""
 
     minimums: RuntimeStageConcurrencyMinimumsConfig = Field(
@@ -397,7 +396,7 @@ class RuntimeStageConcurrencyConfig(StrictModel):
     )
 
 
-class WorkerRuntimeConfig(StrictModel):
+class WorkerRuntimeConfig(BaseModel, extra="forbid"):
     """Worker concurrency settings."""
 
     stage_concurrency: RuntimeStageConcurrencyConfig = Field(
@@ -405,7 +404,7 @@ class WorkerRuntimeConfig(StrictModel):
     )
 
 
-class WorkerSourceSettings(StrictModel):
+class WorkerSourceSettings(BaseModel, extra="forbid"):
     """Worker processing settings that can vary per source."""
 
     dns_query: DNSQueryConfig = Field(default_factory=DNSQueryConfig)
@@ -428,7 +427,7 @@ class WorkerSourceSettings(StrictModel):
         return settings
 
 
-class WorkerConfig(StrictModel):
+class WorkerConfig(BaseModel, extra="forbid"):
     """Worker-local runtime settings and per-source processing defaults."""
 
     defaults: WorkerSourceSettings = Field(default_factory=WorkerSourceSettings)

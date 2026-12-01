@@ -14,8 +14,6 @@ if TYPE_CHECKING:
     from workflow_pipeline.prepare.batch_writer import (
         PreparedBatch,
         PreparedBatchWriter,
-        prepare_batch,
-        write_prepared_batch,
     )
     from workflow_pipeline.prepare.models import (
         MANUALLY_ADDED_SOURCE_ID,
@@ -38,8 +36,6 @@ _EXPORT_MODULES = {
     "PreparedManualRouting": "workflow_pipeline.prepare.models",
     "PreparedRootPlan": "workflow_pipeline.prepare.models",
     "WorkerAssignmentPlanner": "workflow_pipeline.prepare.assignment",
-    "prepare_batch": "workflow_pipeline.prepare.batch_writer",
-    "write_prepared_batch": "workflow_pipeline.prepare.batch_writer",
 }
 
 __all__ = [
@@ -54,8 +50,6 @@ __all__ = [
     "PreparedManualRouting",
     "PreparedRootPlan",
     "WorkerAssignmentPlanner",
-    "prepare_batch",
-    "write_prepared_batch",
 ]
 
 

@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from workflow_pipeline.worker.cache.constants import (
     DELEGATION_WRITER_QUEUE_SIZE,
@@ -34,7 +34,6 @@ from workflow_pipeline.worker.cache.repository import (
 )
 
 logger = logging.getLogger(__name__)
-CacheHitSource = Literal["overlay", "baseline"]
 
 
 @dataclass(frozen=True)
@@ -62,90 +61,48 @@ def _open_read_connection(path: Path) -> sqlite3.Connection:
 
 
 class AsyncCacheService:
-    """Own overlay/baseline read-through cache behavior."""
+    """Read fresh entries from the Worker's SQLite cache."""
 
-    def __init__(self, path: Path, baseline_path: Path | None = None) -> None:
+    def __init__(self, path: Path) -> None:
         self.path = path
-        if baseline_path is not None and baseline_path.resolve(
-            strict=False
-        ) == path.resolve(strict=False):
-            baseline_path = None
-        self.baseline_path = baseline_path
 
-    def _candidate_paths(self) -> list[tuple[CacheHitSource, Path]]:
-        """Return overlay and optional baseline cache paths in lookup order."""
-        candidates: list[tuple[CacheHitSource, Path]] = [("overlay", self.path)]
-        if self.baseline_path is not None:
-            candidates.append(("baseline", self.baseline_path))
-        return candidates
-
-    async def get_fresh_delegation_with_source(
-        self, domain: str, resolver_key: str, now: datetime
-    ) -> tuple[DelegationHistoryRecord | None, CacheHitSource | None]:
-        """Return a fresh delegation record and whether it came from overlay or baseline."""
-        return await asyncio.to_thread(
-            self._get_fresh_delegation_sync_with_source, domain, resolver_key, now
-        )
-
-    async def get_fresh_host_resolution_with_source(
-        self, host: str, resolver_key: str, now: datetime
-    ) -> tuple[HostResolutionHistoryRecord | None, CacheHitSource | None]:
-        """Return a fresh host-resolution record and cache-hit source."""
-        return await asyncio.to_thread(
-            self._get_fresh_host_resolution_sync_with_source, host, resolver_key, now
-        )
-
-    async def get_fresh_ip_location_with_source(
-        self, provider: str, ip: str, now: datetime
-    ) -> tuple[IpLocationHistoryRecord | None, CacheHitSource | None]:
-        """Return a fresh IP-location record and cache-hit source."""
-        return await asyncio.to_thread(
-            self._get_fresh_ip_location_sync_with_source, provider, ip, now
-        )
-
-    def _fetch_one(
-        self, request: CacheFetchRequest
-    ) -> tuple[Any | None, CacheHitSource | None]:
-        for source, path in self._candidate_paths():
-            if not path.is_file():
-                continue
-            try:
-                with contextlib.closing(_open_read_connection(path)) as connection:
-                    # Keep schema validation and the lookup on one read snapshot.
-                    connection.execute("BEGIN")
-                    validate_cache_schema(connection)
-                    rows = connection.execute(
-                        (
-                            f"SELECT {request.columns} FROM {request.table_name} "
-                            f"WHERE {request.where_sql}"
-                        ),
-                        request.values,
-                    )
-                    for row in rows:
-                        try:
-                            record = request.record_factory(row)
-                        except ValueError as exc:
-                            logger.warning(
-                                "Skipping %s cache row with invalid timestamp at %s: %s",
-                                source,
-                                path,
-                                exc,
-                            )
-                            continue
-                        if record.is_expired(request.now):
-                            continue
-                        return record, source
-            except sqlite3.DatabaseError as exc:
-                logger.warning(
-                    "Skipping unreadable %s cache at %s: %s", source, path, exc
+    def _fetch_one(self, request: CacheFetchRequest) -> Any | None:
+        if not self.path.is_file():
+            return None
+        try:
+            with contextlib.closing(_open_read_connection(self.path)) as connection:
+                # Keep schema validation and the lookup on one read snapshot.
+                connection.execute("BEGIN")
+                validate_cache_schema(connection)
+                rows = connection.execute(
+                    (
+                        f"SELECT {request.columns} FROM {request.table_name} "
+                        f"WHERE {request.where_sql}"
+                    ),
+                    request.values,
                 )
-                continue
-        return None, None
+                for row in rows:
+                    try:
+                        record = request.record_factory(row)
+                    except ValueError as exc:
+                        logger.warning(
+                            "Skipping cache row with invalid timestamp at %s: %s",
+                            self.path,
+                            exc,
+                        )
+                        continue
+                    if not record.is_expired(request.now):
+                        return record
+        except sqlite3.DatabaseError as exc:
+            logger.warning("Skipping unreadable cache at %s: %s", self.path, exc)
+        return None
 
-    def _get_fresh_delegation_sync_with_source(
+    async def get_fresh_delegation(
         self, domain: str, resolver_key: str, now: datetime
-    ) -> tuple[DelegationHistoryRecord | None, CacheHitSource | None]:
-        return self._fetch_one(
+    ) -> DelegationHistoryRecord | None:
+        """Return a fresh delegation record."""
+        return await asyncio.to_thread(
+            self._fetch_one,
             CacheFetchRequest(
                 table_name=DELEGATION_TABLE,
                 columns="*",
@@ -156,10 +113,12 @@ class AsyncCacheService:
             )
         )
 
-    def _get_fresh_host_resolution_sync_with_source(
+    async def get_fresh_host_resolution(
         self, host: str, resolver_key: str, now: datetime
-    ) -> tuple[HostResolutionHistoryRecord | None, CacheHitSource | None]:
-        return self._fetch_one(
+    ) -> HostResolutionHistoryRecord | None:
+        """Return a fresh host-resolution record."""
+        return await asyncio.to_thread(
+            self._fetch_one,
             CacheFetchRequest(
                 table_name=HOST_RESOLUTION_TABLE,
                 columns="*",
@@ -170,10 +129,12 @@ class AsyncCacheService:
             )
         )
 
-    def _get_fresh_ip_location_sync_with_source(
+    async def get_fresh_ip_location(
         self, provider: str, ip: str, now: datetime
-    ) -> tuple[IpLocationHistoryRecord | None, CacheHitSource | None]:
-        return self._fetch_one(
+    ) -> IpLocationHistoryRecord | None:
+        """Return a fresh IP-location record."""
+        return await asyncio.to_thread(
+            self._fetch_one,
             CacheFetchRequest(
                 table_name=IP_LOCATION_TABLE,
                 columns="*",
@@ -260,11 +221,9 @@ def build_ip_location_cache_writer(path: Path) -> CacheWriteDispatcher:
     return CacheWriteDispatcher(path, _write_ip_location)
 
 
-def build_cache_bundle(
-    cache_path: Path, *, baseline_cache_path: Path | None = None
-) -> CacheBundle:
+def build_cache_bundle(cache_path: Path) -> CacheBundle:
     """Create the worker cache reader and dedicated writer dispatchers."""
-    reader = AsyncCacheService(cache_path, baseline_path=baseline_cache_path)
+    reader = AsyncCacheService(cache_path)
     delegation_writer = build_delegation_cache_writer(cache_path)
     delegation_writer.queue = asyncio.Queue(maxsize=DELEGATION_WRITER_QUEUE_SIZE)
     host_resolution_writer = build_host_resolution_cache_writer(cache_path)

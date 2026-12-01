@@ -24,15 +24,8 @@ STAGE_CONCURRENCY_ADAPTIVE_KEYS = frozenset(
         "scale_down_step",
     }
 )
-CACHE_KEYS = frozenset(
-    {
-        "cache_file",
-        "baseline_cache_file",
-    }
-)
-WORKER_RUNTIME_PAYLOAD_KEYS = frozenset(
-    {"config_name", "cache", "runtime", "debug_log_path"}
-)
+CACHE_KEYS = frozenset({"cache_file"})
+WORKER_RUNTIME_PAYLOAD_KEYS = frozenset({"config_name", "cache", "runtime"})
 
 
 def mapping_payload(value: Any, *, path: str) -> dict[str, Any]:
@@ -70,10 +63,9 @@ def validate_worker_runtime_payload(
             "worker runtime payload fields mismatch: "
             f"missing={missing} unknown={unknown}"
         )
-    for key in ("config_name", "debug_log_path"):
-        value = config[key]
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"worker runtime payload {key} must be a nonempty string")
+    config_name = config["config_name"]
+    if not isinstance(config_name, str) or not config_name.strip():
+        raise ValueError("worker runtime payload config_name must be a nonempty string")
 
     cache = mapping_payload(config["cache"], path="cache")
     require_exact_keys(cache, expected_keys=CACHE_KEYS, path="cache")

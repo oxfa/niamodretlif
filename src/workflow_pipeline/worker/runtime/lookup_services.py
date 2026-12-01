@@ -10,7 +10,6 @@ from typing import Any
 
 import requests
 
-from workflow_pipeline.pipeline_run.route_codes import TerminalRouteTransition
 from workflow_pipeline.worker.cache.repository import utc_now
 from workflow_pipeline.worker.cache.requests import (
     CacheIdentity,
@@ -21,7 +20,6 @@ from workflow_pipeline.worker.cache.requests import (
     IpLocationCacheIdentity,
     IpLocationCacheWriteRequest,
 )
-from workflow_pipeline.worker.cache.service import CacheHitSource
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.ip_location.providers import (
@@ -30,7 +28,7 @@ from workflow_pipeline.worker.ip_location.providers import (
     build_ip_location_provider,
     evaluate_ip_location_policy,
 )
-from workflow_pipeline.worker.routing import IpLocationRoutingPolicy
+from workflow_pipeline.worker.routing import IpLocationRoutingPolicy, TerminalRouteTransition
 from workflow_pipeline.worker.runtime.busy_state import BusyReason, BusyStateRecorder
 from workflow_pipeline.worker.runtime.results import (
     delegation_result_from_cache_record,
@@ -102,15 +100,12 @@ class RuntimeDNSCacheLookupService:
         """Run or cache-read one root-level delegation lookup."""
         now = utc_now()
         async with self.busy_state.track(BusyReason.CACHE_READ):
-            (
-                cached,
-                source,
-            ) = await self.cache_resources.reader.get_fresh_delegation_with_source(
+            cached = await self.cache_resources.reader.get_fresh_delegation(
                 registrable_domain, resolver_key, now
             )
         if cached is not None:
             cached_result = delegation_result_from_cache_record(cached)
-            self._record_cache_hit("delegation", source)
+            self.cache_resources.stats["delegation_cache_hits"] += 1
             return cached_result
         self._record_cache_miss("delegation")
         async with self.busy_state.track(BusyReason.LIVE_DNS):
@@ -149,16 +144,13 @@ class RuntimeDNSCacheLookupService:
         """Run or cache-read one host-resolution lookup."""
         now = utc_now()
         async with self.busy_state.track(BusyReason.CACHE_READ):
-            (
-                cached,
-                source,
-            ) = await self.cache_resources.reader.get_fresh_host_resolution_with_source(
+            cached = await self.cache_resources.reader.get_fresh_host_resolution(
                 host, resolver_key, now
             )
         if cached is not None:
             cached_result = host_resolution_result_from_cache_record(cached)
             if cached_result.status != "unknown":
-                self._record_cache_hit("host_resolution", source)
+                self.cache_resources.stats["host_resolution_cache_hits"] += 1
                 return cached_result
             logger.debug(
                 "Ignoring host-resolution cache row for %s with unknown status",
@@ -189,12 +181,6 @@ class RuntimeDNSCacheLookupService:
                 )
             )
         return result
-
-    def _record_cache_hit(self, prefix: str, source: CacheHitSource | None) -> None:
-        """Record cache hit counters, including overlay/baseline source."""
-        self.cache_resources.stats[f"{prefix}_cache_hits"] += 1
-        if source is not None:
-            self.cache_resources.stats[f"{prefix}_{source}_cache_hits"] += 1
 
     def _record_cache_miss(self, prefix: str) -> None:
         """Record cache misses for one cache family."""
@@ -277,14 +263,11 @@ class RuntimeIpLocationService:
         missing_ips: list[str] = []
         seen_missing_ips: set[str] = set()
         for ip in ips:
-            (
-                cached,
-                source,
-            ) = await self.cache_resources.reader.get_fresh_ip_location_with_source(
+            cached = await self.cache_resources.reader.get_fresh_ip_location(
                 provider_name, ip, checked_at
             )
             if cached is not None:
-                self._record_cache_hit("ip_location", source)
+                self.cache_resources.stats["ip_location_cache_hits"] += 1
                 cached_results[ip] = ip_location_result_from_cache_record(cached)
                 continue
             if ip not in seen_missing_ips:
@@ -342,8 +325,3 @@ class RuntimeIpLocationService:
                 )
             )
 
-    def _record_cache_hit(self, prefix: str, source: CacheHitSource | None) -> None:
-        """Record cache hit counters, including overlay/baseline source."""
-        self.cache_resources.stats[f"{prefix}_cache_hits"] += 1
-        if source is not None:
-            self.cache_resources.stats[f"{prefix}_{source}_cache_hits"] += 1

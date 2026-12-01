@@ -6,17 +6,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from workflow_pipeline.pipeline_run.route_codes import (
-    ResultRoute,
-    RouteCode,
-    StageRouteTransition,
-)
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
+from workflow_pipeline.worker.outcomes import ResultRoute
+from workflow_pipeline.worker.routing import StageRouteTransition
 
 
 @dataclass(frozen=True)
@@ -109,6 +106,6 @@ class CompletedInputDomainResult:
 
     entry: AssignedDomain
     route: ResultRoute
-    route_code: RouteCode
+    route_code: str
     route_reason: str
     evidence: CompletedResultEvidence = field(default_factory=CompletedResultEvidence)

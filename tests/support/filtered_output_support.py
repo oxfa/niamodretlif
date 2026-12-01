@@ -46,7 +46,7 @@ def source_item_handoff(
         excluded_hosts=set(excluded_hosts or ()),
     )
     return SourceItemHandoff.build(
-        batch_id="batch", prepared_inputs=prepared_inputs
+        prepared_inputs=prepared_inputs
     )
 
 

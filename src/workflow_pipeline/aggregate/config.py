@@ -2,19 +2,37 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import re
+from pathlib import PurePath
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
-
-from workflow_pipeline.pipeline_run.config_schema import (
-    StrictModel,
-    is_safe_relative_path,
-    validate_unique_output_paths,
-)
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
-class FilteredOutputConfig(StrictModel):
+def _normalize_output_path(value: str, *, field: str) -> str:
+    text = value.strip()
+    path = PurePath(text)
+    if (
+        not re.fullmatch(r"[A-Za-z0-9._/-]+", text)
+        or text == "."
+        or text.endswith("/")
+        or path.is_absolute()
+        or ".." in path.parts
+    ):
+        raise ValueError(
+            f"{field} must be a safe relative path using "
+            "letters, digits, dots, underscores, hyphens, and slashes"
+        )
+    return path.as_posix()
+
+
+def validate_unique_output_paths(paths: list[str]) -> None:
+    """Require a separate destination for each published output."""
+    if len(set(paths)) != len(paths):
+        raise ValueError("output paths must be unique")
+
+
+class FilteredOutputConfig(BaseModel, extra="forbid"):
     """One filtered output path and its line format."""
 
     path: str
@@ -23,16 +41,10 @@ class FilteredOutputConfig(StrictModel):
     @field_validator("path", mode="after")
     @classmethod
     def _validate_path(cls, value: str) -> str:
-        path = value.strip()
-        if not is_safe_relative_path(path, validate_characters=True):
-            raise ValueError(
-                "output.filtered[].path must be a safe relative path using "
-                "letters, digits, dots, underscores, hyphens, and slashes"
-            )
-        return Path(path).as_posix()
+        return _normalize_output_path(value, field="output.filtered[].path")
 
 
-class OutputConfig(StrictModel):
+class OutputConfig(BaseModel, extra="forbid"):
     """Config-wide publish output settings."""
 
     filtered: list[FilteredOutputConfig] = Field(min_length=1)
@@ -42,13 +54,7 @@ class OutputConfig(StrictModel):
     @field_validator("review", "unactionable", mode="after")
     @classmethod
     def _validate_output_path(cls, value: str, info: Any) -> str:
-        path = value.strip()
-        if not is_safe_relative_path(path, validate_characters=True):
-            raise ValueError(
-                f"output.{info.field_name} must be a safe relative path using "
-                "letters, digits, dots, underscores, hyphens, and slashes"
-            )
-        return Path(path).as_posix()
+        return _normalize_output_path(value, field=f"output.{info.field_name}")
 
     @model_validator(mode="after")
     def _validate_output_paths(self) -> "OutputConfig":
@@ -58,7 +64,7 @@ class OutputConfig(StrictModel):
         return self
 
 
-class AggregateConfig(StrictModel):
+class AggregateConfig(BaseModel, extra="forbid"):
     """Config-wide settings for aggregating and publishing results."""
 
     output: OutputConfig

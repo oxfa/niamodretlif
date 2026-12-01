@@ -8,30 +8,77 @@ from typing import Any
 
 from tests.support import PROJECT_ROOT
 from tests.support.runtime_stage_support import runtime_stage_settings
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
-from workflow_pipeline.pipeline_run.handoff_io import write_compact_json
-from workflow_pipeline.pipeline_run.handoffs import (
-    HandoffRequest,
-    restore_handoff,
-    stage_handoff,
-    stage_worker_inputs,
-    validate_worker_inputs,
-)
+from workflow_pipeline.aggregate.readiness import AggregateReadinessChecker, VerifiedAggregateInputs
+from workflow_pipeline.aggregate.runner import AggregateBatchRunner
 from workflow_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
 from workflow_pipeline.prepare.models import PreparedInputSet, PreparedSources
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
-from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
-    prepare_aggregate_handoff_path,
-)
 from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     WorkerRuntimeStageConcurrencyAdaptiveSpec,
-    prepare_worker_handoff_path,
+    prepare_worker_handoff_name,
 )
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainListParser, ParsedSourceFile
+from workflow_pipeline.worker.runtime.runner import WorkerBatchRunner, WorkerRunRequest
+from workflow_pipeline.worker.worker_to_aggregate_manifest import worker_aggregate_handoff_name
 
 BATCH = "batch-123-attempt-1"
 WORKER = "worker-1"
+
+
+def prepare_aggregate_handoff_path(state_root: Path) -> Path:
+    return state_root / "handoffs" / "prepare-to-aggregate.json"
+
+
+def prepare_worker_handoff_path(*, state_root: Path, worker_id: str) -> Path:
+    return state_root / "handoffs" / prepare_worker_handoff_name(worker_id)
+
+
+def worker_aggregate_handoff_path(*, state_root: Path, worker_id: str) -> Path:
+    return state_root / "handoffs" / worker_aggregate_handoff_name(worker_id)
+
+
+def worker_cache_path(state_root: Path, *, worker_id: str) -> Path:
+    return state_root / "scratch" / worker_id / "check-cache.sqlite3"
+
+
+def write_prepared_handoffs(
+    writer: PreparedBatchWriter, prepared: PreparedBatch, *, state_root: Path,
+) -> list[str]:
+    handoff = prepare_aggregate_handoff_path(state_root)
+    return writer.write(prepared, handoff_output=handoff, assignments_dir=handoff.parent)
+
+
+def check_fixture_handoffs(
+    state_root: Path,
+) -> tuple[dict[str, Any], VerifiedAggregateInputs | None]:
+    handoff = prepare_aggregate_handoff_path(state_root)
+    return AggregateReadinessChecker().check(
+        prepare_path=handoff, worker_handoffs_dir=handoff.parent,
+    )
+
+
+def aggregate_fixture(
+    *, state_root: Path, output_root: Path,
+) -> dict[str, Any]:
+    handoff = prepare_aggregate_handoff_path(state_root)
+    return AggregateBatchRunner().run(
+        prepare_handoff=handoff, worker_handoffs_dir=handoff.parent, output_root=output_root,
+        cache_output=state_root / "cache.sqlite3",
+    )
+
+
+def run_fixture_worker(
+    *, worker_id: str, state_root: Path,
+    max_runtime_seconds: float | None = None,
+) -> dict[str, Any]:
+    return WorkerBatchRunner().run(WorkerRunRequest(
+        assignment=prepare_worker_handoff_path(state_root=state_root, worker_id=worker_id),
+        result_output=worker_aggregate_handoff_path(state_root=state_root, worker_id=worker_id),
+        worker_cache=worker_cache_path(state_root, worker_id=worker_id),
+        max_runtime_seconds=max_runtime_seconds,
+    ))
 
 
 def write_prepared_batch(
@@ -85,117 +132,78 @@ def write_prepared_batch(
     )
     writer = PreparedBatchWriter()
     prepared = writer.from_prepared_inputs(
-        prepared_inputs=prepared_inputs, worker_ids=worker_ids, batch_id=BATCH
+        prepared_inputs=prepared_inputs, worker_ids=worker_ids
     )
-    writer.write(prepared, state_root=prepare_root)
+    write_prepared_handoffs(writer, prepared, state_root=prepare_root)
     return prepared
 
 
-def assert_json_artifacts_match_declared_members(
-    root: Path, declared_members: set[Path]
-) -> None:
-    """Check that JSON artifacts follow the declared handoff archive layout."""
-    actual = {
-        path.relative_to(root)
-        for path in root.rglob("*")
-        if path.is_file() and path.suffix in {".json", ".jsonl"}
-    }
-    expected = {
-        path for path in declared_members if path.suffix in {".json", ".jsonl"}
-    }
-    assert actual == expected
+def simulate_handoff_download(upload: Path, destination: Path) -> Path:
+    """Materialize the single uploaded file at the download destination."""
+    destination.mkdir(parents=True, exist_ok=True)
+    member = destination / upload.name
+    member.write_bytes(upload.read_bytes())
+    return member
 
 
-def prepare_and_restore(tmp_path: Path) -> None:
-    """Write and stage actual preparation outputs."""
+def prepare_and_download(tmp_path: Path) -> None:
+    """Download actual Prepare outputs into separate Worker and Aggregate batch directories."""
     prepare_root = tmp_path / "prepare"
     worker_root = tmp_path / "worker"
     aggregate_root = tmp_path / "aggregate"
     write_prepared_batch(prepare_root, config_name="block", worker_ids=[WORKER])
 
-    worker_staging = tmp_path / "worker-stage"
-    worker_ids = json.dumps([WORKER])
-    stage_worker_inputs(
-        state_root=prepare_root,
-        batch_id=BATCH,
-        worker_ids_json=worker_ids,
-        destination=worker_staging,
+    assignment = prepare_worker_handoff_path(
+        state_root=prepare_root, worker_id=WORKER,
     )
-    assert_json_artifacts_match_declared_members(worker_staging, {
-        Path(WORKER) / prepare_worker_handoff_path(batch_id=BATCH, worker_id=WORKER, state_root=Path("."))
-    })
-    validate_worker_inputs(
-        state_root=prepare_root,
-        batch_id=BATCH,
-        worker_ids_json=worker_ids,
-        destination=worker_staging,
+    assignment_target = prepare_worker_handoff_path(
+        state_root=worker_root, worker_id=WORKER,
     )
-    aggregate_staging = tmp_path / "aggregate-stage"
-    aggregate_request = HandoffRequest(
-        "prepare-aggregate", BATCH, config_name="block"
-    )
-    stage_handoff(
-        state_root=prepare_root,
-        destination=aggregate_staging,
-        request=aggregate_request,
-    )
-    assert_json_artifacts_match_declared_members(
-        aggregate_staging, {prepare_aggregate_handoff_path(batch_id=BATCH, state_root=Path("."))}
-    )
-    restore_handoff(
-        state_root=worker_root,
-        source=worker_staging / WORKER,
-        request=HandoffRequest(
-            "prepare-worker", BATCH, worker_id=WORKER, config_name="block"
-        ),
-    )
-    restore_handoff(
-        state_root=aggregate_root, source=aggregate_staging, request=aggregate_request
-    )
+    simulate_handoff_download(assignment, assignment_target.parent)
+    preparation = prepare_aggregate_handoff_path(state_root=prepare_root)
+    preparation_target = prepare_aggregate_handoff_path(state_root=aggregate_root)
+    simulate_handoff_download(preparation, preparation_target.parent)
 
 
-
-def write_prepare_aggregate_fixture(archive: Path, batch_id: str) -> None:
+def write_prepare_aggregate_fixture(archive: Path) -> None:
     """Write a minimal valid prepare-to-aggregate archive."""
-    write_compact_json(
-        prepare_aggregate_handoff_path(batch_id=batch_id, state_root=archive),
-        {
-            "batch_id": batch_id,
-            "config_name": "block",
-            "excluded_source_hosts": [],
-            "preparation_terminal_rows": [],
-            "worker_ids": [], "manually_added_domains": [],
-            "source_metadata": [], "source_records": [], "source_diagnostics": [],
-            "output": {
-                "filtered": [
-                    {"path": "output/filtered/block.txt", "format": "plain"}
-                ],
-                "unactionable": "output/unactionable/block.txt",
-                "review": "output/review/block.csv",
-            },
+    path = prepare_aggregate_handoff_path(state_root=archive)
+    payload = {
+        "config_name": "block",
+        "excluded_source_hosts": [],
+        "preparation_terminal_rows": [],
+        "worker_ids": [], "manually_added_domains": [],
+        "source_metadata": [], "source_records": [], "source_diagnostics": [],
+        "output": {
+            "filtered": [
+                {"path": "output/filtered/block.txt", "format": "plain"}
+            ],
+            "unactionable": "output/unactionable/block.txt",
+            "review": "output/review/block.csv",
         },
-    )
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def write_prepare_worker_fixture(
-    archive: Path, *, batch_id: str, worker_id: str
+    archive: Path, *, worker_id: str
 ) -> None:
     """Write a minimal prepare-to-worker archive with a known config name."""
-    write_compact_json(
-        prepare_worker_handoff_path(batch_id=batch_id, worker_id=worker_id, state_root=archive),
-        {
-            "batch_id": batch_id,
-            "worker_id": worker_id,
-            "config_name": "block",
-            "runtime_spec": {"runtime": runtime_stage_settings(
-                WorkerRuntimeStageConcurrencyAdaptiveSpec().model_dump(mode="json")
-            )},
-            "prepared_metadata": {
-                "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
-                "delegation_roots": {},
-            },
+    path = prepare_worker_handoff_path(worker_id=worker_id, state_root=archive)
+    payload = {
+        "worker_id": worker_id,
+        "config_name": "block",
+        "runtime_spec": {"runtime": runtime_stage_settings(
+            WorkerRuntimeStageConcurrencyAdaptiveSpec().model_dump(mode="json")
+        )},
+        "prepared_metadata": {
+            "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
+            "delegation_roots": {},
         },
-    )
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
 
 
 def prepared_source_fixture(

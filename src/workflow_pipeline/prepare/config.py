@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Iterable
+from pathlib import PurePath
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
-
-from workflow_pipeline.pipeline_run.config_schema import StrictModel, is_safe_relative_path
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
-class FetchConfig(StrictModel):
+class FetchConfig(BaseModel, extra="forbid"):
     """Fetch timeout settings."""
 
     request_timeout: float = 30.0
 
 
-class ManualInputsConfig(StrictModel):
+class ManualInputsConfig(BaseModel, extra="forbid"):
     """Config-scoped directories for each operator-managed input category."""
 
     manually_selected_for_filtered: str = "manual_inputs/manually_selected_for_filtered"
@@ -32,12 +31,19 @@ class ManualInputsConfig(StrictModel):
     @classmethod
     def _validate_directory(cls, value: str, info: Any) -> str:
         directory = value.strip()
-        if not is_safe_relative_path(directory, validate_characters=False):
+        path = PurePath(directory)
+        if (
+            directory in {"", "."}
+            or directory.endswith("/")
+            or "\\" in directory
+            or path.is_absolute()
+            or ".." in path.parts
+        ):
             raise ValueError(
                 f"manual_inputs.{info.field_name} must be a relative directory "
                 "inside the repository"
             )
-        return Path(directory).as_posix()
+        return path.as_posix()
 
     @model_validator(mode="after")
     def _validate_distinct_directories(self) -> "ManualInputsConfig":
@@ -51,7 +57,7 @@ class ManualInputsConfig(StrictModel):
         return self
 
 
-class InputConfig(StrictModel):
+class InputConfig(BaseModel, extra="forbid"):
     """Input source settings."""
 
     type: Literal["file", "url"]
@@ -84,14 +90,43 @@ class InputConfig(StrictModel):
         return value.strip()
 
 
-class PrepareSourceSettings(StrictModel):
+class PrepareSourceSettings(BaseModel, extra="forbid"):
     """Source-reading settings that can vary per source."""
 
     fetch: FetchConfig = Field(default_factory=FetchConfig)
 
 
-class PrepareConfig(StrictModel):
+class PrepareConfig(BaseModel, extra="forbid"):
     """Operator input paths and defaults for reading sources."""
 
     manual_inputs: ManualInputsConfig = Field(default_factory=ManualInputsConfig)
     defaults: PrepareSourceSettings = Field(default_factory=PrepareSourceSettings)
+
+
+class SourceConfig(BaseModel, extra="forbid"):
+    """Source identity and input fields owned by Prepare."""
+
+    id: str
+    enabled: bool = True
+    input: InputConfig
+
+    @field_validator("id", mode="after")
+    @classmethod
+    def _validate_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("source id must be a non-empty string")
+        return stripped
+
+
+def register_source_id(source_id: str, seen_ids: set[str]) -> None:
+    """Register a source ID, including IDs from disabled sources."""
+    if source_id in seen_ids:
+        raise ValueError(f"duplicate source id {source_id!r}")
+    seen_ids.add(source_id)
+
+
+def validate_enabled_sources(sources: Iterable[SourceConfig]) -> None:
+    """Require at least one configured source that Prepare can read."""
+    if not any(source.enabled for source in sources):
+        raise ValueError("config must include at least one enabled source")

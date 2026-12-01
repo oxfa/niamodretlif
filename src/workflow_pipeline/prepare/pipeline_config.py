@@ -6,16 +6,17 @@ import copy
 from pathlib import Path
 from typing import Any
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError
 
 from workflow_pipeline.aggregate.config import AggregateConfig
-from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.pipeline_run.config_schema import StrictModel
 from workflow_pipeline.prepare.config import (
-    InputConfig,
     PrepareConfig,
     PrepareSourceSettings,
+    SourceConfig,
+    register_source_id,
+    validate_enabled_sources,
 )
+from workflow_pipeline.prepare.config_namespace import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.worker.config import WorkerConfig, WorkerSourceSettings
 
 try:
@@ -53,31 +54,20 @@ def _load_yaml_payload(path: Path) -> dict[str, Any]:
     return payload
 
 
-class SourceSettings(StrictModel):
+class SourceSettings(BaseModel, extra="forbid"):
     """Partial per-source overrides grouped by the stage that applies them."""
 
     prepare: PrepareSourceSettings = Field(default_factory=PrepareSourceSettings)
     worker: WorkerSourceSettings = Field(default_factory=WorkerSourceSettings)
 
 
-class SourceOverrideConfig(StrictModel):
+class SourceOverrideConfig(SourceConfig):
     """One ordered source entry and its stage overrides."""
 
-    id: str
-    enabled: bool = True
-    input: InputConfig
     settings: SourceSettings = Field(default_factory=SourceSettings)
 
-    @field_validator("id", mode="after")
-    @classmethod
-    def _validate_id(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("source id must be a non-empty string")
-        return stripped
 
-
-class RawPipelineConfig(StrictModel):
+class RawPipelineConfig(BaseModel, extra="forbid"):
     """Stage sections and source declarations as supplied in YAML."""
 
     sources: list[SourceOverrideConfig] = Field(min_length=1)
@@ -149,9 +139,7 @@ class PipelineConfigLoader:
                     )
                 ) from exc
 
-            if source.id in seen_ids:
-                raise ValueError(f"duplicate source id {source.id!r}")
-            seen_ids.add(source.id)
+            register_source_id(source.id, seen_ids)
 
             sources.append(
                 {
@@ -163,8 +151,7 @@ class PipelineConfigLoader:
                 }
             )
 
-        if not any(source["enabled"] for source in sources):
-            raise ValueError("config must include at least one enabled source")
+        validate_enabled_sources(config.sources)
         return {
             "config_name": config_namespace,
             "config_path": str(config_path),

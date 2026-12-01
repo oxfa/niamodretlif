@@ -3,57 +3,144 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
-from workflow_pipeline.pipeline_run.route_codes import (
-    PipelineStage,
-    RouteCode,
-    RouteDestination,
-    StageRouteTransition,
-    TerminalRouteTransition,
-    stage_transition,
-    terminal_transition,
+from workflow_pipeline.worker import outcomes
+
+
+class PipelineStage(StrEnum):
+    """Pipeline stage that owns the routing decision."""
+
+    MANUALLY_SELECTED_FOR_FILTERED = "manually_selected_for_filtered"
+    MANUALLY_ADDED = "manually_added"
+    DELEGATION = "delegation"
+    HOST_RESOLUTION = "host_resolution"
+    IP_LOCATION = "ip_location"
+
+
+class RouteDestination(StrEnum):
+    """Next stage or terminal output bucket for one route transition."""
+
+    HOST_RESOLUTION = "host_resolution"
+    IP_LOCATION = "ip_location"
+    FILTERED = "filtered"
+    REVIEW = "review"
+    UNACTIONABLE = "unactionable"
+
+
+_TERMINAL_ROUTE_BY_DESTINATION: Mapping[RouteDestination, outcomes.ResultRoute] = (
+    MappingProxyType(
+        {
+            RouteDestination.FILTERED: "filtered",
+            RouteDestination.REVIEW: "review",
+            RouteDestination.UNACTIONABLE: "unactionable",
+        }
+    )
 )
 
-_DELEGATION_STAGE_ROUTE_CODES: Mapping[str, RouteCode] = MappingProxyType(
+
+@dataclass(frozen=True)
+class RouteTransition:
+    """Base route transition from one source stage to a next stage or terminal bucket."""
+
+    source_stage: PipelineStage
+    destination: RouteDestination
+    route_code: str
+    route_reason: str
+
+
+@dataclass(frozen=True)
+class TerminalRouteTransition(RouteTransition):
+    """Terminal transition into a public output route."""
+
+    route: outcomes.ResultRoute
+
+    def __post_init__(self) -> None:
+        expected_route = _TERMINAL_ROUTE_BY_DESTINATION.get(self.destination)
+        if expected_route is None:
+            raise ValueError(
+                f"terminal transition cannot target stage destination: {self.destination}"
+            )
+        if self.route != expected_route:
+            raise ValueError(
+                f"terminal route {self.route!r} does not match destination "
+                f"{self.destination.value!r}"
+            )
+
+
+def _terminal_transition(
+    *, source_stage: PipelineStage, route_code: str
+) -> TerminalRouteTransition:
+    route, reason = outcomes.WORKER_TERMINAL_OUTCOMES[route_code]
+    return TerminalRouteTransition(
+        source_stage=source_stage,
+        destination=RouteDestination(route),
+        route_code=route_code,
+        route_reason=reason,
+        route=route,
+    )
+
+
+@dataclass(frozen=True)
+class StageRouteTransition(RouteTransition):
+    """Non-terminal transition to another worker stage."""
+
+    def __post_init__(self) -> None:
+        if self.destination in _TERMINAL_ROUTE_BY_DESTINATION:
+            raise ValueError(
+                f"stage transition cannot target terminal destination: {self.destination}"
+            )
+
+
+def stage_transition(
+    *,
+    source_stage: PipelineStage,
+    destination: RouteDestination,
+    route_code: str,
+) -> StageRouteTransition:
+    reason = outcomes.worker_route_reason(route_code)
+    if reason is None:
+        raise KeyError(route_code)
+    return StageRouteTransition(
+        source_stage=source_stage,
+        destination=destination,
+        route_code=route_code,
+        route_reason=reason,
+    )
+
+
+_DELEGATION_STAGE_ROUTE_CODES: Mapping[str, str] = MappingProxyType(
     {
-        "ns_records_exist": RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_RECORDS_EXIST,
-        "ns_nodata": RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_NODATA,
+        "ns_records_exist": outcomes.DELEGATION_TO_HOST_RESOLUTION_NS_RECORDS_EXIST,
+        "ns_nodata": outcomes.DELEGATION_TO_HOST_RESOLUTION_NS_NODATA,
         "ns_nxdomain_soa_exists": (
-            RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_NXDOMAIN_SOA_EXISTS
+            outcomes.DELEGATION_TO_HOST_RESOLUTION_NS_NXDOMAIN_SOA_EXISTS
         ),
         "ns_retry_exhausted_soa_exists": (
-            RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_RETRY_EXHAUSTED_SOA_EXISTS
+            outcomes.DELEGATION_TO_HOST_RESOLUTION_NS_RETRY_EXHAUSTED_SOA_EXISTS
         ),
     }
 )
 
-_DELEGATION_TERMINAL_ROUTE_CODES: Mapping[str, tuple[RouteDestination, RouteCode]] = (
-    MappingProxyType(
-        {
-            "ns_nxdomain_soa_absent": (
-                RouteDestination.UNACTIONABLE,
-                RouteCode.DELEGATION_TO_UNACTIONABLE_NS_NXDOMAIN_SOA_ABSENT,
-            ),
-            "ns_empty_answer": (
-                RouteDestination.UNACTIONABLE,
-                RouteCode.DELEGATION_TO_UNACTIONABLE_NS_EMPTY_ANSWER,
-            ),
-            "ns_nxdomain_soa_retry_exhausted": (
-                RouteDestination.REVIEW,
-                RouteCode.DELEGATION_TO_REVIEW_NS_NXDOMAIN_SOA_RETRY_EXHAUSTED,
-            ),
-            "ns_retry_exhausted_soa_absent": (
-                RouteDestination.REVIEW,
-                RouteCode.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_ABSENT,
-            ),
-            "ns_retry_exhausted_soa_retry_exhausted": (
-                RouteDestination.REVIEW,
-                RouteCode.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_RETRY_EXHAUSTED,
-            ),
-        }
-    )
+_DELEGATION_TERMINAL_ROUTE_CODES: Mapping[str, str] = MappingProxyType(
+    {
+        "ns_nxdomain_soa_absent": (
+            outcomes.DELEGATION_TO_UNACTIONABLE_NS_NXDOMAIN_SOA_ABSENT
+        ),
+        "ns_empty_answer": outcomes.DELEGATION_TO_UNACTIONABLE_NS_EMPTY_ANSWER,
+        "ns_nxdomain_soa_retry_exhausted": (
+            outcomes.DELEGATION_TO_REVIEW_NS_NXDOMAIN_SOA_RETRY_EXHAUSTED
+        ),
+        "ns_retry_exhausted_soa_absent": (
+            outcomes.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_ABSENT
+        ),
+        "ns_retry_exhausted_soa_retry_exhausted": (
+            outcomes.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_RETRY_EXHAUSTED
+        ),
+    }
 )
 
 
@@ -69,18 +156,16 @@ class ManualRoutingPolicy:
 
     def selected_for_filtered(self) -> TerminalRouteTransition:
         """Route a manually selected entry to filtered output."""
-        return terminal_transition(
+        return _terminal_transition(
             source_stage=PipelineStage.MANUALLY_SELECTED_FOR_FILTERED,
-            destination=RouteDestination.FILTERED,
-            route_code=RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED,
+            route_code=outcomes.MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED,
         )
 
     def manually_added_actionable(self) -> TerminalRouteTransition:
         """Route a manually added entry to filtered output."""
-        return terminal_transition(
+        return _terminal_transition(
             source_stage=PipelineStage.MANUALLY_ADDED,
-            destination=RouteDestination.FILTERED,
-            route_code=RouteCode.MANUALLY_ADDED_TO_FILTERED_ACTIONABLE,
+            route_code=outcomes.MANUALLY_ADDED_TO_FILTERED_ACTIONABLE,
         )
 
 
@@ -101,13 +186,12 @@ class DelegationRoutingPolicy:
                 destination=RouteDestination.HOST_RESOLUTION,
                 route_code=stage_route_code,
             )
-        destination, route_code = _DELEGATION_TERMINAL_ROUTE_CODES.get(
+        route_code = _DELEGATION_TERMINAL_ROUTE_CODES.get(
             status,
-            (RouteDestination.REVIEW, RouteCode.DELEGATION_TO_REVIEW_NS_LOOKUP_ERROR),
+            outcomes.DELEGATION_TO_REVIEW_NS_LOOKUP_ERROR,
         )
-        return terminal_transition(
+        return _terminal_transition(
             source_stage=PipelineStage.DELEGATION,
-            destination=destination,
             route_code=route_code,
         )
 
@@ -121,10 +205,9 @@ class HostResolutionRoutingPolicy:
 
     def skipped(self) -> TerminalRouteTransition:
         """Route a skipped host-resolution stage to filtered output."""
-        return terminal_transition(
+        return _terminal_transition(
             source_stage=PipelineStage.HOST_RESOLUTION,
-            destination=RouteDestination.FILTERED,
-            route_code=RouteCode.HOST_RESOLUTION_TO_FILTERED_SKIPPED,
+            route_code=outcomes.HOST_RESOLUTION_TO_FILTERED_SKIPPED,
         )
 
     def for_result(
@@ -140,28 +223,26 @@ class HostResolutionRoutingPolicy:
                 return stage_transition(
                     source_stage=PipelineStage.HOST_RESOLUTION,
                     destination=RouteDestination.IP_LOCATION,
-                    route_code=RouteCode.HOST_RESOLUTION_TO_IP_LOCATION_RESOLVES,
+                    route_code=outcomes.HOST_RESOLUTION_TO_IP_LOCATION_RESOLVES,
                 )
-            return terminal_transition(
+            return _terminal_transition(
                 source_stage=PipelineStage.HOST_RESOLUTION,
-                destination=RouteDestination.FILTERED,
-                route_code=RouteCode.HOST_RESOLUTION_TO_FILTERED_RESOLVES,
+                route_code=outcomes.HOST_RESOLUTION_TO_FILTERED_RESOLVES,
             )
         if status == "nxdomain":
-            route_code = RouteCode.HOST_RESOLUTION_TO_REVIEW_NXDOMAIN
+            route_code = outcomes.HOST_RESOLUTION_TO_REVIEW_NXDOMAIN
         elif status == "nodata":
-            route_code = RouteCode.HOST_RESOLUTION_TO_REVIEW_NODATA
+            route_code = outcomes.HOST_RESOLUTION_TO_REVIEW_NODATA
         elif status == "timeout":
-            route_code = RouteCode.HOST_RESOLUTION_TO_REVIEW_TIMEOUT
+            route_code = outcomes.HOST_RESOLUTION_TO_REVIEW_TIMEOUT
         elif status == "servfail":
-            route_code = RouteCode.HOST_RESOLUTION_TO_REVIEW_SERVFAIL
+            route_code = outcomes.HOST_RESOLUTION_TO_REVIEW_SERVFAIL
         else:
             route_code = (
-                RouteCode.HOST_RESOLUTION_TO_REVIEW_RESOLVED_WITHOUT_IP_ADDRESSES
+                outcomes.HOST_RESOLUTION_TO_REVIEW_RESOLVED_WITHOUT_IP_ADDRESSES
             )
-        return terminal_transition(
+        return _terminal_transition(
             source_stage=PipelineStage.HOST_RESOLUTION,
-            destination=RouteDestination.REVIEW,
             route_code=route_code,
         )
 
@@ -175,10 +256,9 @@ class IpLocationRoutingPolicy:
 
     def lookup_failed(self) -> TerminalRouteTransition:
         """Route an IP-location lookup failure to review."""
-        return terminal_transition(
+        return _terminal_transition(
             source_stage=PipelineStage.IP_LOCATION,
-            destination=RouteDestination.REVIEW,
-            route_code=RouteCode.IP_LOCATION_TO_REVIEW_LOOKUP_FAILED,
+            route_code=outcomes.IP_LOCATION_TO_REVIEW_LOOKUP_FAILED,
         )
 
     def for_policy(
@@ -191,10 +271,9 @@ class IpLocationRoutingPolicy:
         if policy is None:
             return self.lookup_failed()
         if str(getattr(policy, "status", "")) == "accepted":
-            return terminal_transition(
+            return _terminal_transition(
                 source_stage=PipelineStage.IP_LOCATION,
-                destination=RouteDestination.FILTERED,
-                route_code=RouteCode.IP_LOCATION_TO_FILTERED_POLICY_ACCEPTED,
+                route_code=outcomes.IP_LOCATION_TO_FILTERED_POLICY_ACCEPTED,
             )
         include = policy_payload.get("include", {})
         exclude = policy_payload.get("exclude", {})
@@ -206,13 +285,11 @@ class IpLocationRoutingPolicy:
             and not str(getattr(result, "region_name", "")).strip()
             for result in results
         ):
-            return terminal_transition(
+            return _terminal_transition(
                 source_stage=PipelineStage.IP_LOCATION,
-                destination=RouteDestination.REVIEW,
-                route_code=RouteCode.IP_LOCATION_TO_REVIEW_REGION_NAME_UNAVAILABLE,
+                route_code=outcomes.IP_LOCATION_TO_REVIEW_REGION_NAME_UNAVAILABLE,
             )
-        return terminal_transition(
+        return _terminal_transition(
             source_stage=PipelineStage.IP_LOCATION,
-            destination=RouteDestination.REVIEW,
-            route_code=RouteCode.IP_LOCATION_TO_REVIEW_POLICY_REJECTED,
+            route_code=outcomes.IP_LOCATION_TO_REVIEW_POLICY_REJECTED,
         )

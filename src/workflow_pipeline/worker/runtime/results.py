@@ -5,11 +5,6 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from workflow_pipeline.pipeline_run.route_codes import (
-    ResultRoute,
-    RouteCode,
-    TerminalRouteTransition,
-)
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationResult,
     DelegationSoaEvidence,
@@ -26,6 +21,8 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
+from workflow_pipeline.worker.outcomes import ResultRoute
+from workflow_pipeline.worker.routing import TerminalRouteTransition
 from workflow_pipeline.worker.runtime.contracts import (
     AssignedDomain,
     CompletedInputDomainResult,
@@ -81,7 +78,7 @@ def build_worker_result_row(
     *,
     entry: AssignedDomain,
     route: ResultRoute,
-    route_code: RouteCode,
+    route_code: str,
     route_reason: str,
     evidence: CompletedResultEvidence,
 ) -> dict[str, Any]:
@@ -95,7 +92,7 @@ def build_worker_result_row(
         "host": entry.host,
         "registrable_domain": entry.registrable_domain or "",
         "route": route,
-        "route_code": route_code.value,
+        "route_code": route_code,
         "route_reason": route_reason,
         **delegation_display_fields(evidence.delegation_result),
         "host_resolution_status": (
@@ -140,11 +137,10 @@ def build_completed_result(
 ) -> CompletedInputDomainResult:
     """Build one final source-blind result for the assigned input domain."""
     transition = request.route_transition
-    route_code = RouteCode(transition.route_code)
     return CompletedInputDomainResult(
         entry=request.entry,
         route=transition.route,
-        route_code=route_code,
+        route_code=transition.route_code,
         route_reason=transition.route_reason,
         evidence=request.evidence,
     )

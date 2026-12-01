@@ -18,10 +18,7 @@ from workflow_pipeline.worker.runtime.config_validation import (
 def _runtime_payload() -> dict[str, object]:
     return {
         "config_name": "worker",
-        "cache": {
-            "cache_file": "/state/cache.sqlite",
-            "baseline_cache_file": "",
-        },
+        "cache": {"cache_file": "/state/cache.sqlite"},
         "runtime": runtime_stage_settings({
             "enabled": True,
             "delegation_enabled": True,
@@ -35,13 +32,22 @@ def _runtime_payload() -> dict[str, object]:
             "scale_up_step": 1,
             "scale_down_step": 1,
         }),
-        "debug_log_path": "/state/worker.log",
     }
 
 
 def test_runtime_payload_accepts_exact_canonical_shape() -> None:
     """Runtime payload accepts exact canonical shape."""
     validate_worker_runtime_payload(_runtime_payload())
+
+
+def test_runtime_payload_rejects_a_second_cache_path() -> None:
+    payload = _runtime_payload()
+    payload["cache"] = {
+        "cache_file": "/state/cache.sqlite",
+        "baseline_cache_file": "/state/previous.sqlite",
+    }
+    with pytest.raises(ValueError, match="unknown=.*baseline_cache_file"):
+        validate_worker_runtime_payload(payload)
 
 
 @pytest.mark.parametrize("field", ["sources", "unexpected_extra"])
@@ -81,7 +87,7 @@ def test_executor_reads_validated_runtime_sections_once(
 
     monkeypatch.setattr(config_validation, "mapping_payload", observe_mapping)
     payload = _runtime_payload()
-    payload["cache"] = {"cache_file": str(tmp_path / "cache.sqlite"), "baseline_cache_file": ""}
+    payload["cache"] = {"cache_file": str(tmp_path / "cache.sqlite")}
     metadata = PreparedRuntimeMetadata.model_validate({
         "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
         "delegation_roots": {},

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
@@ -27,14 +27,16 @@ from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PrepareWorkerManifest,
     WorkerRuntimeHostResolutionProfile,
     WorkerRuntimeIpLocationProfile,
-    load_prepare_worker_manifest_for_worker,
-    prepare_worker_handoff_path,
+    load_prepare_worker_manifest,
     write_prepare_worker_handoff,
 )
 from workflow_pipeline.worker.profiles import (
     effective_delegation_profile,
     effective_host_resolution_profile,
     effective_ip_location_profile,
+)
+from tests.support.handoff_test_support import (
+    prepare_worker_handoff_path,
 )
 
 PROFILE_MODELS = {
@@ -89,14 +91,12 @@ def test_projection_and_json_round_trip(
         "worker-02": {"example.org": plan("example.org", reversed_host)},
         "worker-03": {},
     }
-    batch = "batch-123-attempt-1"
     planner = WorkerAssignmentPlanner()
 
     def build(mapping):
         request = WorkerManifestBuildRequest(
             config_name=config["config_name"],
             runtime=config["worker_runtime"],
-            batch_id=batch,
             worker_ids=list(roots),
             worker_root_plans=mapping,
         )
@@ -110,6 +110,10 @@ def test_projection_and_json_round_trip(
     )
     for worker in workers:
         _assert_manifest_round_trip(tmp_path, worker.manifest, roots[worker.worker_id])
+    batch_dir = tmp_path / "handoffs"
+    assert {path.name for path in batch_dir.iterdir()} == {
+        f"prepare-to-{worker.worker_id}.json" for worker in workers
+    }
 
 
 def _assert_profile_table_layout(
@@ -144,12 +148,10 @@ def _assert_manifest_round_trip(
 ) -> None:
     path = prepare_worker_handoff_path(
         state_root=tmp_path,
-        batch_id=manifest.batch_id,
         worker_id=manifest.worker_id,
     )
-    assert write_prepare_worker_handoff(manifest, state_root=tmp_path) == path
-    assert path.name == f"prepare-to-{manifest.worker_id}-handoff.json"
-    assert set(path.parent.iterdir()) == {path}
+    assert write_prepare_worker_handoff(manifest, path) == path
+    assert path.name == f"prepare-to-{manifest.worker_id}.json"
     text = path.read_text(encoding="utf-8")
     payload = json.loads(text)
     assert (
@@ -160,25 +162,16 @@ def _assert_manifest_round_trip(
         + "\n"
     )
     assert set(payload) == {
-        "batch_id",
         "worker_id",
         "config_name",
         "runtime_spec",
         "prepared_metadata",
     }
-    assert payload["batch_id"] == manifest.batch_id
     assert payload["worker_id"] == manifest.worker_id
     metadata = payload["prepared_metadata"]
     assert set(metadata["delegation_roots"]) == set(expected_roots)
     _assert_projected_metadata(metadata, expected_roots)
-    assert (
-        load_prepare_worker_manifest_for_worker(
-            batch_id=manifest.batch_id,
-            worker_id=manifest.worker_id,
-            state_root=tmp_path,
-        )
-        == manifest
-    )
+    assert load_prepare_worker_manifest(path) == manifest
 
 
 def _assert_projected_metadata(
@@ -302,27 +295,24 @@ def test_loader_rejects_missing_effective_settings(
             )
         },
     )
-    batch_id = "batch-123-attempt-1"
     worker_id = "worker-01"
     request = WorkerManifestBuildRequest(
         config_name=config["config_name"],
         runtime=config["worker_runtime"],
-        batch_id=batch_id,
         worker_ids=[worker_id],
         worker_root_plans={worker_id: {root: plan}},
     )
     prepared = WorkerAssignmentPlanner().build_worker_manifests(request)[0].manifest
-    path = write_prepare_worker_handoff(prepared, state_root=tmp_path)
+    path = write_prepare_worker_handoff(prepared, prepare_worker_handoff_path(state_root=tmp_path, worker_id=prepared.worker_id))
     assert json.loads(path.read_bytes())["runtime_spec"] == {
         "runtime": config["worker_runtime"]
     }
-    load_args = {"state_root": tmp_path, "batch_id": batch_id, "worker_id": worker_id}
-    assert load_prepare_worker_manifest_for_worker(**load_args) == prepared
+    assert load_prepare_worker_manifest(path) == prepared
 
     _remove_manifest_field(path, field)
 
     with pytest.raises(ValueError, match=rf"{re.escape(field)}: field is required"):
-        load_prepare_worker_manifest_for_worker(**load_args)
+        load_prepare_worker_manifest(path)
 
 
 def _remove_manifest_field(path: Path, field: str) -> None:

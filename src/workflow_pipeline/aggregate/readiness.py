@@ -9,13 +9,12 @@ from typing import Any
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     PrepareAggregateManifest,
     SourceItemHandoff,
-    load_prepare_aggregate_manifest_for_batch,
+    load_prepare_aggregate_manifest,
 )
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
     load_worker_aggregate_manifest,
-    worker_aggregate_handoff_path,
-    worker_aggregate_manifest_paths,
+    worker_aggregate_handoff_name,
 )
 
 
@@ -32,53 +31,49 @@ class AggregateReadinessChecker:
     """Validate whether one batch is ready for aggregate processing."""
 
     def check(
-        self, batch_id: str, *, state_root: Path
+        self,
+        *,
+        prepare_path: Path,
+        worker_handoffs_dir: Path,
     ) -> tuple[dict[str, Any], VerifiedAggregateInputs | None]:
-        """Load the terminal results and replay source records when ready."""
-        prepare = load_prepare_aggregate_manifest_for_batch(
-            batch_id=batch_id, state_root=state_root
-        )
+        """Validate the supplied Prepare file and Worker results directory."""
+        if prepare_path.is_symlink():
+            raise ValueError(f"symlink in Prepare handoff: {prepare_path}")
+        if not prepare_path.is_file():
+            raise ValueError(f"unable to read JSON handoff: {prepare_path} is not a regular file")
+        prepare = load_prepare_aggregate_manifest(prepare_path)
         worker_ids = prepare.worker_ids
-        manifests: dict[str, WorkerAggregateManifest] = {}
-        for path in worker_aggregate_manifest_paths(
-            batch_id=batch_id, state_root=state_root
-        ):
-            worker_id = path.parent.name
-            if worker_id not in worker_ids or path != worker_aggregate_handoff_path(
-                batch_id=batch_id,
-                worker_id=worker_id,
-                state_root=state_root,
-            ):
-                raise ValueError(f"unexpected worker result: {path}")
-            manifests[worker_id] = load_worker_aggregate_manifest(
-                path,
-                batch_id=batch_id,
-                worker_id=worker_id,
+        expected_paths = {
+            worker_handoffs_dir / worker_aggregate_handoff_name(worker_id): worker_id
+            for worker_id in worker_ids
+        }
+        expected = set(expected_paths)
+        if prepare_path.parent.resolve() == worker_handoffs_dir.resolve():
+            expected.add(worker_handoffs_dir / prepare_path.name)
+        actual = set(worker_handoffs_dir.iterdir())
+        if actual != expected:
+            missing = sorted(path.name for path in expected - actual)
+            unexpected = sorted(path.name for path in actual - expected)
+            raise ValueError(f"handoff file set mismatch: {missing=} {unexpected=}")
+        manifests = []
+        for path, worker_id in expected_paths.items():
+            if path.is_symlink():
+                raise ValueError(f"symlink in Worker result: {path}")
+            if not path.is_file():
+                raise ValueError(f"Worker result is not a regular file: {path}")
+            manifests.append(
+                load_worker_aggregate_manifest(path, worker_id=worker_id)
             )
-        missing = [worker_id for worker_id in worker_ids if worker_id not in manifests]
-        if missing:
-            return {
-                "state": "not_ready",
-                "batch_id": batch_id,
-                "missing_worker_ids": missing,
-            }, None
-        ordered = [manifests[worker_id] for worker_id in worker_ids]
         failed = [
             {"worker_id": manifest.worker_id, "failure_reason": manifest.failure_reason}
-            for manifest in ordered
+            for manifest in manifests
             if manifest.conclusion == "failure"
         ]
-        result = {"batch_id": batch_id, "worker_ids": worker_ids}
+        result = {"worker_ids": worker_ids}
         if failed:
             return {**result, "state": "ready_failed", "failed_workers": failed}, None
         return {**result, "state": "ready_success"}, VerifiedAggregateInputs(
             prepare,
             prepare.replay_sources(),
-            ordered,
+            manifests,
         )
-
-
-def validate_aggregate_readiness(batch_id: str, *, state_root: Path) -> dict[str, Any]:
-    """Validate whether a batch is ready for aggregate execution."""
-    status, _ = AggregateReadinessChecker().check(batch_id, state_root=state_root)
-    return status

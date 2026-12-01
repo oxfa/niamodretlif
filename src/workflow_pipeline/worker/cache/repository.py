@@ -513,46 +513,48 @@ class CacheMergeCounts:
 
 
 class CacheMerger:
-    """Merge deterministic worker cache fragments into the shared cache path."""
+    """Merge Worker cache snapshots into a new SQLite database."""
 
     def merge(
         self, *, source_paths: Iterable[Path], target_path: Path
     ) -> dict[str, Any]:
-        """Merge worker cache files into the target SQLite cache."""
+        """Publish a new cache containing only rows from the supplied databases."""
         candidate_source_paths = list(source_paths)
-        logger.debug(
-            "Merging cache databases into %s from %d candidate worker caches",
-            target_path,
-            len(candidate_source_paths),
-        )
-        target_cache = CacheRepository.load(target_path)
         rows = CacheMergeRows()
         counts = CacheMergeCounts(candidate_cache_count=len(candidate_source_paths))
-        try:
-            self.merge_source_cache_rows(rows=rows, cache_path=target_path)
-            for cache_path in candidate_source_paths:
-                self.merge_candidate_cache(
-                    rows=rows, counts=counts, cache_path=cache_path
+        for cache_path in candidate_source_paths:
+            self.merge_candidate_cache(rows=rows, counts=counts, cache_path=cache_path)
+
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=target_path.parent) as temporary:
+            merged_path = Path(temporary) / target_path.name
+            with closing(CacheRepository.load(merged_path)) as merged_cache:
+                merged_cache.replace_cache_table_rows(
+                    delegation_rows=rows.delegation.values(),
+                    host_resolution_rows=rows.host_resolution.values(),
+                    ip_location_rows=rows.ip_location.values(),
                 )
-            target_cache.replace_cache_table_rows(
-                delegation_rows=rows.delegation.values(),
-                host_resolution_rows=rows.host_resolution.values(),
-                ip_location_rows=rows.ip_location.values(),
+            # An existing SQLite journal belongs to the previous database.
+            journals = (
+                target_path.with_name(target_path.name + suffix)
+                for suffix in ("-journal", "-wal", "-shm")
             )
-            logger.debug(
-                "Finished cache merge into %s with delegation_rows=%d "
-                "host_resolution_rows=%d ip_location_rows=%d "
-                "merged_cache_count=%d missing_cache_count=%d invalid_cache_count=%d",
-                target_path,
-                len(rows.delegation),
-                len(rows.host_resolution),
-                len(rows.ip_location),
-                counts.merged_cache_count,
-                counts.missing_cache_count,
-                counts.invalid_cache_count,
-            )
-        finally:
-            target_cache.close()
+            if any(path.exists() or path.is_symlink() for path in journals):
+                raise ValueError(f"Cannot replace merged cache with an SQLite journal: {target_path}")
+            merged_path.replace(target_path)
+
+        logger.debug(
+            "Finished cache merge into %s with delegation_rows=%d "
+            "host_resolution_rows=%d ip_location_rows=%d "
+            "merged_cache_count=%d missing_cache_count=%d invalid_cache_count=%d",
+            target_path,
+            len(rows.delegation),
+            len(rows.host_resolution),
+            len(rows.ip_location),
+            counts.merged_cache_count,
+            counts.missing_cache_count,
+            counts.invalid_cache_count,
+        )
         return {
             "candidate_cache_count": counts.candidate_cache_count,
             "merged_cache_count": counts.merged_cache_count,

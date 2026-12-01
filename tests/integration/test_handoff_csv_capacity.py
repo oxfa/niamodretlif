@@ -5,12 +5,14 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.prepare.config import InputConfig
 from workflow_pipeline.prepare.planner import PreparationPlanner
-from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
-    load_prepare_aggregate_manifest_for_batch,
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
+from tests.support.handoff_test_support import (
+    prepare_aggregate_handoff_path,
+    write_prepared_handoffs,
 )
 
 
@@ -32,11 +34,11 @@ def test_public_suffix_item_preserves_provenance_without_review(
         prepared = PreparationPlanner(source_root=project_root).prepare_config(config)
         writer = PreparedBatchWriter()
         batch = writer.from_prepared_inputs(
-            prepared_inputs=prepared, worker_ids=["worker-1"], batch_id="batch"
+            prepared_inputs=prepared, worker_ids=["worker-1"]
         )
-        writer.write(batch, state_root=tmp_path)
-        result = load_prepare_aggregate_manifest_for_batch(
-            batch_id="batch", state_root=tmp_path
+        write_prepared_handoffs(writer, batch, state_root=tmp_path)
+        result = load_prepare_aggregate_manifest(
+            prepare_aggregate_handoff_path(state_root=tmp_path),
         )
         assert result.preparation_terminal_rows == []
 

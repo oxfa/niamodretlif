@@ -11,7 +11,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from workflow_pipeline.pipeline_run.route_codes import TerminalRouteTransition
 from workflow_pipeline.worker.cache.repository import CacheRepository
 from workflow_pipeline.worker.cache.service import (
     CacheBundle,
@@ -30,6 +29,7 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     build_ip_location_provider,
 )
+from workflow_pipeline.worker.routing import TerminalRouteTransition
 from workflow_pipeline.worker.runtime.adaptive import (
     AdaptiveDNSPressureState,
     AdaptiveStageDecisionEngine,
@@ -325,14 +325,9 @@ class PipelineExecutor:
         self._loader = RuntimeItemLoader(prepared_metadata=prepared_metadata)
         cache_file = str(cache_payload.get("cache_file", "")).strip()
         cache_path = Path(cache_file)
-        baseline_cache_file = str(cache_payload.get("baseline_cache_file", "")).strip()
-        baseline_cache_path = Path(baseline_cache_file) if baseline_cache_file else None
         cache = CacheRepository.load(cache_path)
         cache.close()
-        cache_bundle = build_cache_bundle(
-            cache_path,
-            baseline_cache_path=baseline_cache_path,
-        )
+        cache_bundle = build_cache_bundle(cache_path)
         self._resources = RuntimeWorkerResources(
             cache=RuntimeCacheResources(bundle=cache_bundle),
             writer=WorkerResultCollector(assignment=prepared_metadata),

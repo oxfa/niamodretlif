@@ -10,7 +10,6 @@ from tests.support.runtime_stage_support import (
     actionable_delegation,
     capture_completed_runtime,
 )
-from workflow_pipeline.pipeline_run.route_codes import RouteCode, StageRouteTransition
 from workflow_pipeline.prepare.sources.parser import DomainEntry
 from workflow_pipeline.worker.host_resolution.lookup import (
     HostResolutionAddressEvidence,
@@ -19,7 +18,7 @@ from workflow_pipeline.worker.host_resolution.lookup import (
     combine_host_resolution_results,
     selected_host_resolution_names,
 )
-from workflow_pipeline.worker.routing import DelegationRoutingPolicy
+from workflow_pipeline.worker.routing import DelegationRoutingPolicy, StageRouteTransition
 from workflow_pipeline.worker.runtime.contracts import (
     HostResolutionWorkItem,
     ParsedInputDomain,
@@ -147,13 +146,13 @@ def test_no_address_combination_preserves_failure_precedence(
 @pytest.mark.parametrize(
     ("ip_location_enabled", "expected_route_code"),
     [
-        (False, RouteCode.HOST_RESOLUTION_TO_FILTERED_RESOLVES),
-        (True, RouteCode.HOST_RESOLUTION_TO_IP_LOCATION_RESOLVES),
+        (False, "host_resolution_to_filtered_resolves"),
+        (True, "host_resolution_to_ip_location_resolves"),
     ],
 )
 def test_resolved_host_routes_according_to_ip_location_setting(
     ip_location_enabled: bool,
-    expected_route_code: RouteCode,
+    expected_route_code: str,
 ) -> None:
     """Resolved host routes according to IP location setting."""
     runtime = capture_completed_runtime()

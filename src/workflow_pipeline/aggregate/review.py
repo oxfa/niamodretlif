@@ -7,7 +7,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
-from workflow_pipeline.pipeline_run.route_codes import ROUTE_REASON_TEXT, RouteCode
+from workflow_pipeline.prepare.outcomes import PREPARE_ROUTE_REASONS
+from workflow_pipeline.worker import outcomes
 
 REVIEW_OUTPUT_COLUMNS = (
     "host",
@@ -68,27 +69,28 @@ def review_reason_for_row(row: dict[str, Any]) -> str:
     if (
         route_code
         in {
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_NXDOMAIN.value,
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_NODATA.value,
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_TIMEOUT.value,
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_SERVFAIL.value,
-            RouteCode.HOST_RESOLUTION_TO_REVIEW_RESOLVED_WITHOUT_IP_ADDRESSES.value,
+            outcomes.HOST_RESOLUTION_TO_REVIEW_NXDOMAIN,
+            outcomes.HOST_RESOLUTION_TO_REVIEW_NODATA,
+            outcomes.HOST_RESOLUTION_TO_REVIEW_TIMEOUT,
+            outcomes.HOST_RESOLUTION_TO_REVIEW_SERVFAIL,
+            outcomes.HOST_RESOLUTION_TO_REVIEW_RESOLVED_WITHOUT_IP_ADDRESSES,
         }
         and host_resolution_reason
         and host_resolution_reason != host_resolution_status
     ):
         return host_resolution_reason
-    if route_code == RouteCode.IP_LOCATION_TO_REVIEW_LOOKUP_FAILED.value:
+    if route_code == outcomes.IP_LOCATION_TO_REVIEW_LOOKUP_FAILED:
         ip_location_reason = str(row.get("ip_location_reason", ""))
         specific_reason = _IP_LOCATION_LOOKUP_FAILURE_REVIEW_REASON.get(
             ip_location_reason
         )
         if specific_reason is not None:
             return specific_reason
-    try:
-        return ROUTE_REASON_TEXT[RouteCode(route_code)]
-    except ValueError:
-        return route_code
+    return (
+        PREPARE_ROUTE_REASONS.get(route_code)
+        or outcomes.worker_route_reason(route_code)
+        or route_code
+    )
 
 
 class ReviewRowProjector:

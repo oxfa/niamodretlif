@@ -14,12 +14,6 @@ import dns.resolver
 import dns.rrset
 import pytest
 
-from workflow_pipeline.pipeline_run.route_codes import (
-    RouteCode,
-    RouteDestination,
-    StageRouteTransition,
-    TerminalRouteTransition,
-)
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationChecker,
     DelegationDnsEvidence,
@@ -29,7 +23,12 @@ from workflow_pipeline.worker.delegation.lookup import (
 from workflow_pipeline.worker.dns_query.lookup import (
     RetryableDNSLookupError,
 )
-from workflow_pipeline.worker.routing import DelegationRoutingPolicy
+from workflow_pipeline.worker.routing import (
+    DelegationRoutingPolicy,
+    RouteDestination,
+    StageRouteTransition,
+    TerminalRouteTransition,
+)
 
 DOMAIN = "example.com"
 
@@ -186,7 +185,7 @@ def test_ns_nxdomain_reuses_same_owner_authority_soa(
     assert isinstance(transition, StageRouteTransition)
     assert transition.destination == RouteDestination.HOST_RESOLUTION
     assert transition.route_code == (
-        RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_NXDOMAIN_SOA_EXISTS
+        "delegation_to_host_resolution_ns_nxdomain_soa_exists"
     )
 
 
@@ -212,7 +211,7 @@ def test_ns_nxdomain_with_parent_soa_uses_fallback_and_can_be_unactionable(
     assert transition.destination == RouteDestination.UNACTIONABLE
     assert transition.route == "unactionable"
     assert transition.route_code == (
-        RouteCode.DELEGATION_TO_UNACTIONABLE_NS_NXDOMAIN_SOA_ABSENT
+        "delegation_to_unactionable_ns_nxdomain_soa_absent"
     )
 
 
@@ -238,7 +237,7 @@ def test_retry_exhausted_soa_fallback_maps_to_review(
     assert transition.destination == RouteDestination.REVIEW
     assert transition.route == "review"
     assert transition.route_code == (
-        RouteCode.DELEGATION_TO_REVIEW_NS_NXDOMAIN_SOA_RETRY_EXHAUSTED
+        "delegation_to_review_ns_nxdomain_soa_retry_exhausted"
     )
 
 
@@ -272,7 +271,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             StageRouteTransition,
             RouteDestination.HOST_RESOLUTION,
-            RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_RECORDS_EXIST,
+            "delegation_to_host_resolution_ns_records_exist",
             None,
         ),
         (
@@ -282,7 +281,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             StageRouteTransition,
             RouteDestination.HOST_RESOLUTION,
-            RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_NODATA,
+            "delegation_to_host_resolution_ns_nodata",
             None,
         ),
         (
@@ -293,7 +292,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             StageRouteTransition,
             RouteDestination.HOST_RESOLUTION,
-            RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_NXDOMAIN_SOA_EXISTS,
+            "delegation_to_host_resolution_ns_nxdomain_soa_exists",
             None,
         ),
         (
@@ -304,7 +303,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             StageRouteTransition,
             RouteDestination.HOST_RESOLUTION,
-            RouteCode.DELEGATION_TO_HOST_RESOLUTION_NS_RETRY_EXHAUSTED_SOA_EXISTS,
+            "delegation_to_host_resolution_ns_retry_exhausted_soa_exists",
             None,
         ),
         (
@@ -315,14 +314,14 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             TerminalRouteTransition,
             RouteDestination.UNACTIONABLE,
-            RouteCode.DELEGATION_TO_UNACTIONABLE_NS_NXDOMAIN_SOA_ABSENT,
+            "delegation_to_unactionable_ns_nxdomain_soa_absent",
             "unactionable",
         ),
         (
             DelegationResult(domain=DOMAIN, no_nameservers=True),
             TerminalRouteTransition,
             RouteDestination.UNACTIONABLE,
-            RouteCode.DELEGATION_TO_UNACTIONABLE_NS_EMPTY_ANSWER,
+            "delegation_to_unactionable_ns_empty_answer",
             "unactionable",
         ),
         (
@@ -333,7 +332,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             TerminalRouteTransition,
             RouteDestination.REVIEW,
-            RouteCode.DELEGATION_TO_REVIEW_NS_NXDOMAIN_SOA_RETRY_EXHAUSTED,
+            "delegation_to_review_ns_nxdomain_soa_retry_exhausted",
             "review",
         ),
         (
@@ -344,7 +343,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             TerminalRouteTransition,
             RouteDestination.REVIEW,
-            RouteCode.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_ABSENT,
+            "delegation_to_review_ns_retry_exhausted_soa_absent",
             "review",
         ),
         (
@@ -355,7 +354,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             TerminalRouteTransition,
             RouteDestination.REVIEW,
-            RouteCode.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_RETRY_EXHAUSTED,
+            "delegation_to_review_ns_retry_exhausted_soa_retry_exhausted",
             "review",
         ),
         (
@@ -365,7 +364,7 @@ def test_unexpected_soa_fallback_error_propagates(
             ),
             TerminalRouteTransition,
             RouteDestination.REVIEW,
-            RouteCode.DELEGATION_TO_REVIEW_NS_LOOKUP_ERROR,
+            "delegation_to_review_ns_lookup_error",
             "review",
         ),
     ],
@@ -374,7 +373,7 @@ def test_delegation_evidence_maps_to_baseline_dispositions(
     result: DelegationResult,
     transition_type: type[StageRouteTransition] | type[TerminalRouteTransition],
     destination: RouteDestination,
-    route_code: RouteCode,
+    route_code: str,
     route: str | None,
 ) -> None:
     """Delegation evidence maps to baseline dispositions."""

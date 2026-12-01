@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import math
+import os
 from collections.abc import Iterable
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Literal
 
 from pydantic import (
@@ -19,13 +23,8 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from workflow_pipeline.pipeline_run.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.pipeline_run.config_schema import validate_unique_output_paths
-from workflow_pipeline.pipeline_run.handoff_io import (
-    read_strict_json,
-    write_compact_json,
-)
-from workflow_pipeline.pipeline_run.paths import PathLayout, require_path_component
+from workflow_pipeline.aggregate.config import validate_unique_output_paths
+from workflow_pipeline.prepare.config_namespace import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.prepare.source_items import (
     SourceItemHandoff,
     validate_source_records,
@@ -137,7 +136,6 @@ _PREPARATION_TERMINAL_ROW = TypeAdapter(PreparationTerminalRow)
 class PrepareAggregateManifest(PrepareAggregateModel):
     """Persisted prepare-to-aggregate JSON data handoff."""
 
-    batch_id: str
     config_name: str
     aggregate_output_spec: AggregateOutputSpec
     worker_ids: list[StrictStr]
@@ -160,7 +158,6 @@ class PrepareAggregateManifest(PrepareAggregateModel):
     def replay_sources(self) -> SourceItemHandoff:
         """Reparse the validated records and check standalone additions."""
         result = SourceItemHandoff.from_records(
-            batch_id=self.batch_id,
             sources=self.source_metadata,
             records=self.source_records,
             diagnostics=self.source_diagnostics,
@@ -192,46 +189,74 @@ class PrepareAggregateManifest(PrepareAggregateModel):
         ]
 
 
-def prepare_aggregate_handoff_path(*, batch_id: str, state_root: Path) -> Path:
-    """Return the canonical Prepare result for Aggregate."""
-    require_path_component(batch_id)
-    return (
-        PathLayout(state_root).workflow_state.batch_root(batch_id=batch_id)
-        / "prepare-to-aggregate-handoff.json"
-    )
-
-
 def write_prepare_aggregate_handoff(
-    manifest: PrepareAggregateManifest, *, state_root: Path
+    manifest: PrepareAggregateManifest, path: Path
 ) -> Path:
-    path = prepare_aggregate_handoff_path(
-        batch_id=manifest.batch_id, state_root=state_root
-    )
-    path.unlink(missing_ok=True)
+    """Publish a validated Prepare handoff to the supplied file."""
     payload = manifest.model_dump(mode="json", exclude={"aggregate_output_spec"})
     payload["output"] = manifest.aggregate_output_spec.model_dump(mode="json")
-    write_compact_json(path, payload)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
+    )
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            json.dump(
+                payload,
+                handle,
+                ensure_ascii=False,
+                allow_nan=False,
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            handle.write("\n")
+        load_prepare_aggregate_manifest(temporary)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return path
 
 
-def load_prepare_aggregate_manifest_for_batch(
-    *,
-    batch_id: str,
-    state_root: Path,
-    config_name: str | None = None,
-) -> PrepareAggregateManifest:
-    """Read the required handoff and validate its identity and structure."""
-    path = prepare_aggregate_handoff_path(batch_id=batch_id, state_root=state_root)
-    payload = read_strict_json(path)
-    if not isinstance(payload, dict) or payload.get("batch_id") != batch_id:
-        raise ValueError("prepare aggregate manifest batch_id mismatch")
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant {value}")
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON object key {key!r}")
+        result[key] = value
+    return result
+
+
+def _finite_json_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"nonfinite JSON number {value}")
+    return number
+
+
+def load_prepare_aggregate_manifest(path: Path) -> PrepareAggregateManifest:
+    """Read and validate the contents of the Prepare handoff."""
+    try:
+        with path.open(encoding="utf-8") as handle:
+            payload = json.load(
+                handle,
+                object_pairs_hook=_unique_json_object,
+                parse_float=_finite_json_float,
+                parse_constant=_reject_json_constant,
+            )
+    except (OSError, RecursionError, ValueError) as exc:
+        raise ValueError(f"unable to read JSON handoff {path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("prepare aggregate manifest must be a JSON object")
     namespace = payload.get("config_name")
     if not isinstance(namespace, str) or not CONFIG_NAMESPACE_PATTERN.fullmatch(
         namespace
     ):
         raise ValueError("prepare aggregate config_name is required")
-    if config_name is not None and config_name != namespace:
-        raise ValueError("prepare aggregate config_name mismatch")
     output = payload.pop("output", None)
     if not isinstance(output, dict) or set(output) != {
         "filtered",
@@ -255,7 +280,6 @@ def load_prepare_aggregate_manifest_for_batch(
     except ValidationError as exc:
         raise ValueError(f"invalid prepare aggregate handoff {path}: {exc}") from exc
     validate_source_records(
-        batch_id,
         result.source_metadata,
         result.source_records,
         result.source_diagnostics,

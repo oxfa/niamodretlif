@@ -1,99 +1,267 @@
 """Check independent diagnostics and failed Prepare staging behavior."""
 
 import json
-import subprocess
-import sys
-from argparse import Namespace
 from pathlib import Path
 
 import pytest
 import yaml
 
-from tests.support.handoff_test_support import BATCH, write_prepared_batch
-from workflow_pipeline.pipeline_run.commands import _handle_prepare_batch
-from workflow_pipeline.pipeline_run.handoffs import (
-    HandoffRequest,
-    stage_handoff,
-    stage_worker_inputs,
+from workflow_pipeline.pipeline_run.commands import main
+from workflow_pipeline.worker.delegation.lookup import DelegationDnsEvidence, DelegationResult
+from workflow_pipeline.worker.runtime import lookup_services
+from workflow_pipeline.worker.worker_to_aggregate_manifest import (
+    WorkerAggregateManifest,
+    write_worker_aggregate_manifest,
 )
-from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
+from tests.support.handoff_test_support import (
+    check_fixture_handoffs,
     prepare_aggregate_handoff_path,
-)
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     prepare_worker_handoff_path,
+    simulate_handoff_download,
+    worker_aggregate_handoff_path,
+    write_prepared_batch,
 )
 
 WORKER = "worker-01"
 
 
-@pytest.mark.parametrize(("kind", "filename"), [("worker-log", "worker-01.log"), ("cache-log", "cache.log")])
-def test_worker_log_producer_path_cli(tmp_path, project_root, kind, filename):
-    result = subprocess.run(
-        [sys.executable, str(project_root / "src/pipeline_run.py"), "worker-diagnostic-path",
-         "--state-root", str(tmp_path), "--batch-id", BATCH, "--worker-id", WORKER, "--kind", kind],
-        cwd=project_root, capture_output=True, text=True,
+@pytest.fixture
+def local_prepare_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "fixture.txt").write_text("ads.example.com\n", encoding="utf-8")
+    config = tmp_path / "fixture.yaml"
+    config.write_text(
+        json.dumps({
+            "sources": [{
+                "id": "fixture",
+                "input": {"type": "file", "location": "fixture.txt", "format": "plain"},
+            }],
+            "worker": {"defaults": {"host_resolution": {"enabled": False}}},
+            "aggregate": {"output": {
+                "filtered": [{"path": "output/filtered.txt"}],
+                "review": "output/review.csv",
+                "unactionable": "output/unactionable.txt",
+            }},
+        }),
+        encoding="utf-8",
     )
-    assert result.returncode == 0, result.stderr
-    assert Path(result.stdout.strip()) == (
-        tmp_path.resolve() / ".debug_artifacts/workers" / BATCH / WORKER / "logs" / filename
+    return config
+
+
+def _prepare_args(root: Path, config: Path) -> list[str]:
+    handoff = prepare_aggregate_handoff_path(state_root=root)
+    return [
+        "prepare", "--config", str(config),
+        "--prepare-to-aggregate-handoff", str(handoff), "--prepare-to-worker-handoffs-dir", str(handoff.parent),
+    ]
+
+
+def _worker_args(root: Path, worker_id: str) -> list[str]:
+    prepared = prepare_worker_handoff_path(state_root=root, worker_id=worker_id)
+    inbox = root / "worker-inboxes" / worker_id
+    assignment = inbox / prepared.name
+    if prepared.is_file():
+        simulate_handoff_download(prepared, inbox)
+    result = worker_aggregate_handoff_path(state_root=root, worker_id=worker_id)
+    return [
+        "worker",
+        "--prepare-to-worker-handoff", str(assignment), "--worker-to-aggregate-handoff", str(result),
+        "--worker-cache", str(root / "scratch" / f"{worker_id}.sqlite3"),
+    ]
+
+
+def _check_downloaded_handoffs(source: Path, aggregate: Path) -> dict:
+    handoff = prepare_aggregate_handoff_path(state_root=source)
+    destination = prepare_aggregate_handoff_path(state_root=aggregate).parent
+    simulate_handoff_download(handoff, destination)
+    for result in handoff.parent.glob("worker-*-to-aggregate.json"):
+        simulate_handoff_download(result, destination)
+    return check_fixture_handoffs(aggregate)[0]
+
+
+def test_prepare_invalidates_each_prepare_manifest_once(tmp_path, local_prepare_config, monkeypatch):
+    write_prepared_batch(tmp_path, config_name="block", worker_ids=[WORKER])
+    completion = prepare_aggregate_handoff_path(state_root=tmp_path)
+    assignment = prepare_worker_handoff_path(
+        worker_id=WORKER, state_root=tmp_path
     )
+    observed = []
+    unlink = Path.unlink
+
+    def trace_unlink(path, *args, **kwargs):
+        if path in {completion, assignment}:
+            observed.append(path)
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", trace_unlink)
+    assert main([
+        *_prepare_args(tmp_path, local_prepare_config), "--worker-count", "1",
+    ]) == 0
+    assert observed == [completion, assignment]
+    assert completion.is_file()
+    assert assignment.is_file()
+
+
+@pytest.mark.parametrize("next_workers", [[WORKER, "worker-02"], [WORKER]])
+def test_reprepare_requires_worker_results_for_the_new_assignments(
+    tmp_path, local_prepare_config, monkeypatch, next_workers
+):
+    async def lookup_delegation(_checker, domain, **_kwargs):
+        return DelegationResult(
+            domain=domain,
+            dns=DelegationDnsEvidence(ns_records_exist=True),
+            nameservers=["ns.example.com"],
+        )
+
+    monkeypatch.setattr(lookup_services, "lookup_delegation_async", lookup_delegation)
+    prepare = _prepare_args(tmp_path, local_prepare_config)
+    assert main([*prepare, "--worker-count", "2"]) == 0
+    assignment = prepare_worker_handoff_path(
+        worker_id=WORKER, state_root=tmp_path
+    )
+    initial = json.loads(assignment.read_text(encoding="utf-8"))
+    assert initial["prepared_metadata"]["profiles"]["host_resolution"] == []
+    for worker_id in (WORKER, "worker-02"):
+        assert main(_worker_args(tmp_path, worker_id)) == 0
+    assert _check_downloaded_handoffs(tmp_path, tmp_path / "first-aggregate")["state"] == "ready_success"
+
+    other_batch = write_worker_aggregate_manifest(
+        WorkerAggregateManifest(
+            worker_id=WORKER,
+            conclusion="failure",
+            failure_reason="fixture",
+        ),
+        worker_aggregate_handoff_path(state_root=tmp_path / "other-attempt", worker_id=WORKER),
+    )
+    previous = other_batch.read_bytes()
+    config = json.loads(local_prepare_config.read_text(encoding="utf-8"))
+    config["worker"]["defaults"]["host_resolution"]["enabled"] = True
+    local_prepare_config.write_text(json.dumps(config), encoding="utf-8")
+
+    assert main([*prepare, "--worker-count", str(len(next_workers))]) == 0
+    updated = json.loads(assignment.read_text(encoding="utf-8"))
+    assert updated["prepared_metadata"]["profiles"]["host_resolution"]
+    with pytest.raises(ValueError, match="handoff file set mismatch") as error:
+        _check_downloaded_handoffs(tmp_path, tmp_path / "next-aggregate")
+    missing = [worker_aggregate_handoff_path(
+        worker_id=worker_id, state_root=tmp_path,
+    ).name for worker_id in next_workers]
+    assert str(error.value) == f"handoff file set mismatch: missing={missing!r} unexpected=[]"
+    assert other_batch.read_bytes() == previous
+
+
+def test_reprepare_clears_dropped_worker_assignments(tmp_path, local_prepare_config):
+    prepare = _prepare_args(tmp_path, local_prepare_config)
+    other_attempt = tmp_path / "other-attempt"
+    assert main([*_prepare_args(other_attempt, local_prepare_config), "--worker-count", "2"]) == 0
+    assert main([*prepare, "--worker-count", "2"]) == 0
+
+    dropped = "worker-02"
+    dropped_assignment = prepare_worker_handoff_path(
+        worker_id=dropped, state_root=tmp_path
+    )
+    other_assignment = prepare_worker_handoff_path(
+        worker_id=dropped, state_root=other_attempt
+    )
+    assert dropped_assignment.is_file()
+    other_assignment_bytes = other_assignment.read_bytes()
+
+    assert main([*prepare, "--worker-count", "1"]) == 0
+    assert not dropped_assignment.exists()
+    assert other_assignment.read_bytes() == other_assignment_bytes
+    assert main(_worker_args(tmp_path, dropped)) == 1
+    assert not worker_aggregate_handoff_path(
+        worker_id=dropped, state_root=tmp_path
+    ).exists()
+    with pytest.raises(ValueError, match="handoff file set mismatch") as error:
+        _check_downloaded_handoffs(tmp_path, tmp_path / "aggregate")
+    missing = worker_aggregate_handoff_path(
+        worker_id=WORKER, state_root=tmp_path,
+    ).name
+    assert str(error.value) == f"handoff file set mismatch: missing={[missing]!r} unexpected=[]"
 
 
 def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
     jobs = yaml.safe_load((project_root / ".github/workflows/_pipeline-run-batch.yml").read_text())["jobs"]
-    data, diagnostics = [
-        step for step in jobs["prepare_run"]["steps"]
-        if step.get("name") in {"Upload prepared batch artifact", "Upload Prepare diagnostics"}
-    ]
+    steps = jobs["prepare_run"]["steps"]
+    data = next(step for step in steps if step.get("name") == "Upload prepared batch artifact")
     assert data["with"]["if-no-files-found"] == "error"
     assert "if" not in data
-    assert diagnostics["if"] == "${{ !cancelled() }}"
-    assert diagnostics["continue-on-error"] is True
-    assert set(diagnostics["with"]["path"].split()) == {
-        "settings.json", "validate-settings.log", "batch.json", "prepare-batch.log",
+    diagnostics = [
+        step for step in steps
+        if step.get("uses") == "actions/upload-artifact@v7" and step.get("continue-on-error")
+    ]
+    assert [step["with"]["path"] for step in diagnostics] == [
+        "settings.json", "validate-settings.log", "prepare.json", "prepare.log",
+    ]
+    for step in diagnostics:
+        assert step["if"] == "${{ !cancelled() }}"
+        assert step["with"]["if-no-files-found"] == "ignore"
+
+
+def test_prepare_batch_emits_its_validated_handoff(tmp_path, local_prepare_config, capsys):
+    assert main([
+        *_prepare_args(Path("."), local_prepare_config), "--worker-count", "2",
+    ]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    expected = prepare_aggregate_handoff_path(state_root=tmp_path)
+    assert tmp_path / payload["prepare_to_aggregate_handoff_path"] == expected
+    assert payload["prepare_to_aggregate_handoff_path"] in payload["committed_paths"]
+    assert expected.is_file()
+    worker_paths = {
+        worker: prepare_worker_handoff_path(state_root=tmp_path, worker_id=worker)
+        for worker in (WORKER, "worker-02")
     }
-    assert diagnostics["with"]["if-no-files-found"] == "ignore"
+    assert payload["prepare_to_worker_handoff_paths"] == {
+        worker: file.relative_to(tmp_path).as_posix() for worker, file in worker_paths.items()
+    }
+    assert all(file.is_file() for file in worker_paths.values())
 
 
-def test_required_stage_rejects_directory_replacing_manifest(tmp_path):
-    root = tmp_path / "state"
-    path = prepare_aggregate_handoff_path(batch_id=BATCH, state_root=root)
-    path.mkdir(parents=True)
-    archive = tmp_path / "staged"
-    with pytest.raises(ValueError, match="not a regular file"):
-        stage_handoff(
-            state_root=root, destination=archive,
-            request=HandoffRequest("prepare-aggregate", BATCH),
-        )
-    assert not archive.exists()
+@pytest.mark.parametrize("invalid_payload", [
+    {"batch_id": "another-batch"},
+    {"config_name": "../block"},
+    {"config_name": None},
+    {"output": {}},
+])
+def test_prepare_rejects_invalid_aggregate_json_before_emitting_path(
+    tmp_path, local_prepare_config, capsys, monkeypatch, invalid_payload,
+):
+    dump = json.dump
 
+    def corrupt_aggregate(payload, handle, **kwargs):
+        if "output" in payload:
+            payload = {**payload, **invalid_payload}
+        dump(payload, handle, **kwargs)
 
-@pytest.mark.parametrize("symlink_parent", [False, True])
-def test_worker_input_rejects_symlink_escape(tmp_path, symlink_parent):
-    root, archive = tmp_path / "state", tmp_path / "staged"
-    path = prepare_worker_handoff_path(batch_id=BATCH, worker_id=WORKER, state_root=root)
-    external = tmp_path / "external"
-    external.mkdir()
-    outside = external / path.name
-    outside.write_text("{}")
-    if symlink_parent:
-        path.parent.parent.mkdir(parents=True)
-        path.parent.symlink_to(external, target_is_directory=True)
-    else:
-        path.parent.mkdir(parents=True)
-        path.symlink_to(outside)
-    with pytest.raises(ValueError, match="symlink"):
-        stage_worker_inputs(state_root=root, batch_id=BATCH,
-                            worker_ids_json=json.dumps([WORKER]), destination=archive)
-    assert not archive.exists()
+    monkeypatch.setattr(json, "dump", corrupt_aggregate)
+    with pytest.raises(ValueError):
+        main([
+            *_prepare_args(tmp_path, local_prepare_config), "--worker-count", "1",
+        ])
+    assert capsys.readouterr().out == ""
+    expected = prepare_aggregate_handoff_path(state_root=tmp_path)
+    assert not expected.exists()
+    assert {p.name for p in expected.parent.iterdir()} == {"prepare-to-worker-01.json"}
 
 
 def test_prepare_retry_invalidates_previous_documents_if_planning_fails(tmp_path):
-    write_prepared_batch(tmp_path, config_name="block", worker_ids=[WORKER])
-    args = Namespace(worker_count=1, batch_id=BATCH, config="missing.yaml")
+    old_workers = [WORKER, "worker-02"]
+    write_prepared_batch(tmp_path, config_name="block", worker_ids=old_workers)
+    result = write_worker_aggregate_manifest(
+        WorkerAggregateManifest(
+            worker_id=WORKER, conclusion="failure", failure_reason="fixture",
+        ),
+        worker_aggregate_handoff_path(state_root=tmp_path, worker_id=WORKER),
+    )
     with pytest.raises(ValueError, match="unable to read config file"):
-        _handle_prepare_batch(args, tmp_path, tmp_path)
-    assert not prepare_aggregate_handoff_path(batch_id=BATCH, state_root=tmp_path).exists()
-    assert not prepare_worker_handoff_path(
-        batch_id=BATCH, worker_id=WORKER, state_root=tmp_path,
-    ).exists()
+        main([
+            *_prepare_args(tmp_path, tmp_path / "missing.yaml"),
+            "--worker-count", "1",
+        ])
+    assert not prepare_aggregate_handoff_path(state_root=tmp_path).exists()
+    for worker_id in old_workers:
+        assert not prepare_worker_handoff_path(
+            worker_id=worker_id, state_root=tmp_path,
+        ).exists()
+    assert not result.exists()

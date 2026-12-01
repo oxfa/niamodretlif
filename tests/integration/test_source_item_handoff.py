@@ -36,7 +36,6 @@ def _build(
         for source_id, content, _ in sources
     }
     return SourceItemHandoff.build(
-        batch_id="batch",
         prepared_inputs=prepared_source_fixture(
             config={},
             sources=PreparedSources(
@@ -59,9 +58,9 @@ def _restore(handoff, records=None, metadata=None, diagnostics=None, excluded=No
     sources = handoff.index_payload["sources"] if metadata is None else metadata
     records = list(handoff.item_records) if records is None else records
     diagnostics = list(handoff.diagnostic_records) if diagnostics is None else diagnostics
-    validate_source_records("batch", sources, records, diagnostics)
+    validate_source_records(sources, records, diagnostics)
     restored = SourceItemHandoff.from_records(
-        batch_id="batch", sources=sources, records=records, diagnostics=diagnostics,
+        sources=sources, records=records, diagnostics=diagnostics,
     )
     return restored if excluded is None else restored.replay(excluded)
 

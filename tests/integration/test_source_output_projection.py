@@ -189,7 +189,6 @@ def test_adblock_regex_validation_uses_ecmascript_syntax() -> None:
     ]
     assert source_items.diagnostic_records == (
         {
-            "batch_id": "batch",
             "source_ordinal": 0,
             "source_id": "source",
             "source_label": "fixture",

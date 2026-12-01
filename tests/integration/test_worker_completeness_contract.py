@@ -15,7 +15,6 @@ from workflow_pipeline.aggregate.review import (
     ReviewRowProjector,
     write_projected_review_rows,
 )
-from workflow_pipeline.pipeline_run.route_codes import ROUTE_REASON_TEXT, RouteCode
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
@@ -29,6 +28,7 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationResult,
     LocationPolicyDecision,
 )
+from workflow_pipeline.worker.outcomes import WORKER_TERMINAL_OUTCOMES
 from workflow_pipeline.worker.runtime.result_collector import (
     validate_assignment_coverage,
 )
@@ -37,8 +37,10 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerDomainResultsEnvelope,
     load_worker_aggregate_manifest,
     validate_worker_result_bundle,
-    worker_aggregate_handoff_path,
     worker_review_facts,
+)
+from tests.support.handoff_test_support import (
+    worker_aggregate_handoff_path,
 )
 
 
@@ -149,7 +151,7 @@ def _write_finalized_results(
     roots: list[dict[str, object]],
     inputs: list[dict[str, object]],
 ) -> None:
-    identity = {"batch_id": "batch-123-attempt-1", "worker_id": "worker-1"}
+    identity = {"worker_id": "worker-1"}
     result = worker_aggregate_handoff_path(state_root=state_root, **identity)
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_text(json.dumps({
@@ -159,7 +161,7 @@ def _write_finalized_results(
 
 
 def _load_finalized_results(state_root: Path) -> WorkerAggregateManifest:
-    identity = {"batch_id": "batch-123-attempt-1", "worker_id": "worker-1"}
+    identity = {"worker_id": "worker-1"}
     return load_worker_aggregate_manifest(
         worker_aggregate_handoff_path(state_root=state_root, **identity), **identity,
     )
@@ -185,7 +187,7 @@ def test_finalized_worker_rejects_split_root_and_input_results(
         _load_finalized_results(tmp_path)
 
 
-_TERMINAL_ROUTE_CODE = RouteCode.DELEGATION_TO_REVIEW_NS_LOOKUP_ERROR
+_TERMINAL_ROUTE_CODE = "delegation_to_review_ns_lookup_error"
 
 
 def _review_root(domain: str) -> dict[str, object]:
@@ -201,13 +203,13 @@ def _review_root(domain: str) -> dict[str, object]:
 
 
 def _review_input_row(
-    host: str, root: str, route_code: RouteCode, **evidence: object
+    host: str, root: str, route_code: str, **evidence: object
 ) -> dict[str, object]:
     return {
         **filtered_input_row(host, root),
         "route": "review",
-        "route_code": route_code.value,
-        "route_reason": ROUTE_REASON_TEXT[route_code],
+        "route_code": route_code,
+        "route_reason": WORKER_TERMINAL_OUTCOMES[route_code][1],
         **evidence,
     }
 
@@ -216,7 +218,7 @@ def _review_input_row(
     ("route_code", "downstream_evidence", "message"),
     [
         (
-            RouteCode.DELEGATION_TO_REVIEW_NS_RETRY_EXHAUSTED_SOA_ABSENT,
+            "delegation_to_review_ns_retry_exhausted_soa_absent",
             {},
             "does not follow its terminal root outcome",
         ),
@@ -252,7 +254,7 @@ def _review_input_row(
 )
 def test_finalized_worker_requires_exact_terminal_delegation_fanout(
     tmp_path: Path,
-    route_code: RouteCode,
+    route_code: str,
     downstream_evidence: dict[str, object],
     message: str,
 ) -> None:
@@ -269,8 +271,8 @@ def test_finalized_worker_requires_exact_terminal_delegation_fanout(
 
 def test_final_review_bytes_use_ordered_worker_evidence(tmp_path: Path) -> None:
     """Final review bytes use ordered worker evidence."""
-    host_code = RouteCode.HOST_RESOLUTION_TO_REVIEW_SERVFAIL
-    ip_code = RouteCode.IP_LOCATION_TO_REVIEW_LOOKUP_FAILED
+    host_code = "host_resolution_to_review_servfail"
+    ip_code = "ip_location_to_review_lookup_failed"
     ip_host = "ip.example.com"
     host_queries = [
         HostResolutionResult(

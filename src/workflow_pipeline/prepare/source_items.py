@@ -37,7 +37,6 @@ class _SourceRows:
 class SourceItemHandoff:
     """Validated in-memory contents for the prepare-to-aggregate source handoff."""
 
-    batch_id: str
     item_records: tuple[dict[str, Any], ...]
     source_metadata: list[dict[str, Any]]
     diagnostic_records: tuple[dict[str, Any], ...]
@@ -48,7 +47,6 @@ class SourceItemHandoff:
         """Derive lookups from the ordered source records when consumed."""
         by_domain, without_domain, metadata = _index_occurrences(self.item_records)
         return {
-            "batch_id": self.batch_id,
             "sources": self.source_metadata,
             _BY_INPUT_DOMAIN: dict(sorted(by_domain.items())),
             _WITHOUT_REGISTRABLE_DOMAIN: without_domain,
@@ -82,7 +80,6 @@ class SourceItemHandoff:
     def build(
         cls,
         *,
-        batch_id: str,
         prepared_inputs: PreparedInputSet,
     ) -> SourceItemHandoff:
         """Build indexed source-item records from prepare's parsed source jobs."""
@@ -107,24 +104,22 @@ class SourceItemHandoff:
             }
             source_metadata.append(metadata)
             _compile_source_records(
-                batch_id, metadata, parsed_source_file, excluded_hosts, rows
+                metadata, parsed_source_file, excluded_hosts, rows
             )
 
         handoff = cls(
-            batch_id=batch_id,
             item_records=tuple(rows.items),
             source_metadata=source_metadata,
             diagnostic_records=tuple(rows.diagnostics),
             parsed_items_by_id=rows.parsed_items,
         )
-        validate_source_records(batch_id, source_metadata, rows.items, rows.diagnostics)
+        validate_source_records(source_metadata, rows.items, rows.diagnostics)
         return handoff
 
     @classmethod
     def from_records(
         cls,
         *,
-        batch_id: str,
         sources: list[dict[str, Any]],
         records: list[dict[str, Any]],
         diagnostics: list[dict[str, Any]],
@@ -136,7 +131,7 @@ class SourceItemHandoff:
                 key=lambda item: (item["source_ordinal"], item["source_line_number"]),
             )
         )
-        return cls(batch_id, ordered, sources, tuple(diagnostics))
+        return cls(ordered, sources, tuple(diagnostics))
 
     def replay(self, excluded_source_hosts: set[str]) -> SourceItemHandoff:
         return replace(
@@ -301,7 +296,6 @@ def _index_occurrences(
 
 
 def validate_source_records(
-    batch_id: str,
     metadata: list[dict[str, Any]],
     records: list[dict[str, Any]],
     diagnostics: list[dict[str, Any]],
@@ -316,11 +310,10 @@ def validate_source_records(
             raise ValueError(f"duplicate source item identity: {item_id}")
         item_ids.add(item_id)
     for diagnostic in diagnostics:
-        _validate_diagnostic(diagnostic, batch_id, sources)
+        _validate_diagnostic(diagnostic, sources)
 
 
 def _compile_source_records(
-    batch_id: str,
     metadata: dict[str, Any],
     source: ParsedSourceFile,
     excluded_hosts: set[str],
@@ -337,7 +330,6 @@ def _compile_source_records(
             if not line.is_ignored:
                 rows.diagnostics.append(
                     _diagnostic(
-                        batch_id,
                         location,
                         f"source_file_format_{source.file_format.value}",
                     )
@@ -348,12 +340,12 @@ def _compile_source_records(
             continue
         if parsed.error_reason is not None:
             rows.diagnostics.append(
-                _diagnostic(batch_id, location, parsed.error_reason)
+                _diagnostic(location, parsed.error_reason)
             )
             continue
         item_id = f"{metadata['source_id']}:{line.line_number}"
         associations, errors = _target_rows(
-            batch_id, location, item_id, parsed.targets, excluded_hosts
+            location, item_id, parsed.targets, excluded_hosts
         )
         rows.diagnostics.extend(errors)
         if not (associations or parsed.no_target_reason or parsed.is_metadata):
@@ -372,7 +364,6 @@ def _compile_source_records(
 
 
 def _target_rows(
-    batch_id: str,
     location: dict[str, Any],
     item_id: str,
     targets: tuple[ParsedSourceTarget, ...],
@@ -394,19 +385,17 @@ def _target_rows(
         )
         if target.error_reason is not None:
             diagnostics.append(
-                _diagnostic(batch_id, location, target.error_reason, ordinal)
+                _diagnostic(location, target.error_reason, ordinal)
             )
     return associations, diagnostics
 
 
 def _diagnostic(
-    batch_id: str,
     location: dict[str, Any],
     reason: str,
     target_ordinal: int | None = None,
 ) -> dict[str, Any]:
     return {
-        "batch_id": batch_id,
         **location,
         "reason": reason,
         "target_ordinal": target_ordinal,
@@ -553,10 +542,9 @@ def _validate_target_association(association: Any, item_id: str) -> int:
 
 
 def _validate_diagnostic(
-    diagnostic: Any, batch_id: str, sources: list[dict[str, Any]]
+    diagnostic: Any, sources: list[dict[str, Any]]
 ) -> None:
     fields = {
-        "batch_id",
         "source_ordinal",
         "source_id",
         "source_label",
@@ -570,8 +558,7 @@ def _validate_diagnostic(
         raise ValueError("source-item diagnostic has unsupported or missing fields")
     ordinal = diagnostic["target_ordinal"]
     if (
-        diagnostic["batch_id"] != batch_id
-        or not _matches_source(diagnostic, sources)
+        not _matches_source(diagnostic, sources)
         or not _is_integer_at_least(diagnostic["source_line_number"], 1)
         or not _is_nonempty_string(diagnostic["reason"])
     ):

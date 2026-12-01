@@ -6,7 +6,7 @@ import json
 import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from operator import setitem
 from pathlib import Path
 from typing import Any, cast
@@ -20,14 +20,22 @@ from tests.support.runtime_stage_support import (
     validated_worker_assignment,
 )
 from tests.support.worker_result_support import actionable_root_row, filtered_input_row
-from workflow_pipeline.pipeline_run.route_codes import RouteCode
+from workflow_pipeline.pipeline_run.commands import main
 from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     PreparedRuntimeMetadata,
     WorkerRuntimeStageConcurrencyAdaptiveSpec,
-    load_prepare_worker_manifest_for_worker,
-    prepare_worker_handoff_path,
+    load_prepare_worker_manifest,
 )
-from workflow_pipeline.worker.cache.repository import parse_cache_timestamp
+from workflow_pipeline.worker.cache.repository import (
+    CacheRepository,
+    merge_worker_caches,
+    parse_cache_timestamp,
+)
+from workflow_pipeline.worker.cache.requests import (
+    CacheIdentity,
+    CacheTimestamps,
+    DelegationCacheWriteRequest,
+)
 from workflow_pipeline.worker.config import (
     DelegationTTLConfig,
     DNSECSConfig,
@@ -48,7 +56,6 @@ from workflow_pipeline.worker.ip_location.providers import (
     IPLocationProvider,
     IPLocationResult,
 )
-from workflow_pipeline.worker.paths import worker_cache_path
 from workflow_pipeline.worker.runtime import executor, lookup_services
 from workflow_pipeline.worker.runtime.capacity import (
     DNSStageCapacityGroup,
@@ -62,14 +69,17 @@ from workflow_pipeline.worker.runtime.result_collector import (
     WorkerResultCollector,
     validate_assignment_coverage,
 )
-from workflow_pipeline.worker.runtime.runner import run_worker
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerDomainResultsEnvelope,
     load_worker_aggregate_manifest,
+)
+from tests.support.handoff_test_support import (
+    prepare_worker_handoff_path,
+    run_fixture_worker,
     worker_aggregate_handoff_path,
+    worker_cache_path,
 )
 
-BATCH_ID = "batch-123-attempt-1"
 WORKER_ID = "worker-1"
 CONFIG_NAME = "fixture"
 
@@ -172,7 +182,7 @@ def _profiled_worker_metadata() -> dict[str, Any]:
 
 
 def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
-    identity = {"batch_id": BATCH_ID, "worker_id": WORKER_ID}
+    identity = {"worker_id": WORKER_ID}
     config_path = prepare_worker_handoff_path(state_root=state_root, **identity)
     config_path.parent.mkdir(parents=True)
     config_path.write_text(
@@ -222,11 +232,12 @@ def test_worker_manifest_rejects_conflicting_ttls_for_shared_www_lookup(
     inputs = metadata["delegation_roots"]["example.com"]["input_domains"]
     inputs["www.example.com"] = {**_manual_routing(), "host_resolution_profile_id": 2}
     _write_worker_handoff(tmp_path, metadata)
+    path = prepare_worker_handoff_path(
+        state_root=tmp_path, worker_id=WORKER_ID
+    )
 
     with pytest.raises(ValueError, match="different host-resolution cache TTLs"):
-        load_prepare_worker_manifest_for_worker(
-            batch_id=BATCH_ID, worker_id=WORKER_ID, state_root=tmp_path
-        )
+        load_prepare_worker_manifest(path)
 
 
 def test_runtime_loader_shares_profile_bodies_across_source_blind_work() -> None:
@@ -423,8 +434,8 @@ def test_run_worker_routes_shared_profile_references(
     monkeypatch.setattr(lookup_services, "lookup_ip_locations_async", ip_location)
     monkeypatch.setenv("IP_LOCATION_IPINFO_TOKEN", "fixture-token")
 
-    outcome = run_worker(
-        batch_id=BATCH_ID, worker_id=WORKER_ID, source_root=tmp_path, state_root=tmp_path
+    outcome = run_fixture_worker(
+        worker_id=WORKER_ID, state_root=tmp_path
     )
 
     assert outcome["overall_conclusion"] == "success", outcome
@@ -452,7 +463,7 @@ def test_run_worker_routes_shared_profile_references(
 def _assert_profile_cache_ttls(state_root: Path) -> None:
     """Check profile-specific expiration and the existing zero-TTL behavior."""
     cache_path = worker_cache_path(state_root,
-        batch_id=BATCH_ID, worker_id=WORKER_ID
+        worker_id=WORKER_ID
     )
     with closing(sqlite3.connect(f"{cache_path.as_uri()}?mode=ro", uri=True)) as database:
         delegation = database.execute(
@@ -475,20 +486,20 @@ def _assert_profile_cache_ttls(state_root: Path) -> None:
 
 
 def _assert_profile_routing_results(result_path: Path) -> None:
-    envelope = load_worker_aggregate_manifest(result_path, batch_id=BATCH_ID, worker_id=WORKER_ID)
+    envelope = load_worker_aggregate_manifest(result_path, worker_id=WORKER_ID)
     assert {
         row.registrable_domain: row.disposition
         for row in envelope.registrable_domain_results
     } == {"example.com": "actionable", "example.net": "unactionable"}
     input_results = {row.input_domain: row for row in envelope.input_domain_results}
     assert {domain: row.route_code for domain, row in input_results.items()} == {
-        "added.example.com": RouteCode.MANUALLY_ADDED_TO_FILTERED_ACTIONABLE,
-        "ads.example.com": RouteCode.IP_LOCATION_TO_REVIEW_POLICY_REJECTED,
-        "disabled.example.com": RouteCode.HOST_RESOLUTION_TO_FILTERED_SKIPPED,
-        "example.com": RouteCode.IP_LOCATION_TO_FILTERED_POLICY_ACCEPTED,
-        "hostonly.example.com": RouteCode.HOST_RESOLUTION_TO_FILTERED_RESOLVES,
-        "selected.example.com": RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED,
-        "manual.example.net": RouteCode.DELEGATION_TO_UNACTIONABLE_NS_NXDOMAIN_SOA_ABSENT,
+        "added.example.com": "manually_added_to_filtered_actionable",
+        "ads.example.com": "ip_location_to_review_policy_rejected",
+        "disabled.example.com": "host_resolution_to_filtered_skipped",
+        "example.com": "ip_location_to_filtered_policy_accepted",
+        "hostonly.example.com": "host_resolution_to_filtered_resolves",
+        "selected.example.com": "manually_selected_for_filtered_to_filtered",
+        "manual.example.net": "delegation_to_unactionable_ns_nxdomain_soa_absent",
     }
     assert {
         domain: [result.host for result in row.host_resolution_results]
@@ -511,14 +522,67 @@ def test_run_worker_writes_empty_assignment_results(tmp_path: Path) -> None:
         },
     )
 
-    outcome = run_worker(
-        batch_id=BATCH_ID, worker_id=WORKER_ID, source_root=tmp_path, state_root=tmp_path
+    outcome = run_fixture_worker(
+        worker_id=WORKER_ID, state_root=tmp_path
     )
 
     assert outcome["overall_conclusion"] == "success", outcome
-    envelope = load_worker_aggregate_manifest(result_path, batch_id=BATCH_ID, worker_id=WORKER_ID)
+    envelope = load_worker_aggregate_manifest(result_path, worker_id=WORKER_ID)
     assert envelope.registrable_domain_results == []
     assert envelope.input_domain_results == []
+
+
+def test_worker_updates_restored_cache_and_hands_off_both_rows(tmp_path, monkeypatch):
+    roots = {"example.com": {"example.com"}, "example.net": {"example.net"}}
+    metadata = validated_worker_assignment(roots).to_manifest_payload()
+    metadata["profiles"]["delegation"] = [_delegation_profile()]
+    result = _write_worker_handoff(tmp_path, metadata)
+    assignment = prepare_worker_handoff_path(state_root=tmp_path, worker_id=WORKER_ID)
+    cache = tmp_path / "restored" / "worker.sqlite3"
+    now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    calls = []
+
+    async def lookup(_checker, domain, **_kwargs):
+        calls.append(domain)
+        return DelegationResult(
+            domain=domain, dns=DelegationDnsEvidence(ns_records_exist=True),
+            nameservers=["ns.example.net"],
+        )
+
+    monkeypatch.setattr(lookup_services, "utc_now", lambda: now)
+    monkeypatch.setattr(lookup_services, "lookup_delegation_async", lookup)
+    with closing(CacheRepository.load(cache)) as restored:
+        restored.put_delegation(DelegationCacheWriteRequest(
+            identity=CacheIdentity(
+                name="example.com",
+                resolver_key="system_resolver|ecs=off|timeout=5.0|retry_backoff_base_seconds=1",
+            ),
+            dns=DelegationDnsEvidence(ns_records_exist=True),
+            soa=DelegationSoaEvidence(),
+            no_nameservers=False,
+            nameservers=["ns.example.com"],
+            timestamps=CacheTimestamps(checked_at=now - timedelta(days=1), ttl_days=5),
+        ))
+        assert cache.with_name(cache.name + "-wal").stat().st_size > 32
+        assert main([
+            "worker", "--prepare-to-worker-handoff", str(assignment),
+            "--worker-to-aggregate-handoff", str(result),
+            "--worker-cache", str(cache),
+        ]) == 0
+
+    assert calls == ["example.net"]
+    handoff = load_worker_aggregate_manifest(result, worker_id=WORKER_ID)
+    merged = tmp_path / "aggregate.sqlite3"
+    assert handoff.cache is not None
+    assert merge_worker_caches([handoff.cache], target_path=merged)["merged_cache_count"] == 1
+    for database in (cache, merged):
+        with closing(sqlite3.connect(database)) as connection:
+            assert connection.execute(
+                "SELECT domain, nameservers FROM delegation_history ORDER BY domain"
+            ).fetchall() == [
+                ("example.com", '["ns.example.com"]'),
+                ("example.net", '["ns.example.net"]'),
+            ]
 
 
 def test_result_envelope_rejects_source_attribution_fields() -> None:

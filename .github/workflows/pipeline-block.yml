@@ -16,8 +16,8 @@ permissions:
   contents: write
   actions: read
 
-# Optional per-config operator files are configured in config/block.yaml under
-# prepare.manual_inputs; each category directory contains block.txt.
+# Optional operator files use Prepare's default manual-input directories.
+# Each category directory can contain block.txt.
 # manually_selected_for_filtered and manually_added require actionable
 # delegation before routing to filtered: NS records exist, NS NODATA, NS
 # NXDOMAIN with same-owner SOA, or NS retry-exhausted with same-owner SOA.
@@ -34,12 +34,10 @@ jobs:
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     uses: ./.github/workflows/_pipeline-run-batch.yml
     with:
-      config_name: block
       config_path: config/block.yaml
       # Stage-specific resolver weights for enabled DNS stages control
       # first-attempt traffic share inside each worker. max_parallel_workers
       # controls only GitHub matrix concurrency. The repository variable
-      # PIPELINE_RUN_MAX_PARALLEL_WORKERS overrides this config-specific default.
+      # PIPELINE_RUN_MAX_PARALLEL_WORKERS can lower the concurrency limit.
       worker_count: 18
-      max_parallel_workers_default: "18"
     secrets: inherit

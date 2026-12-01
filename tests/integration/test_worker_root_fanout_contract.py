@@ -5,13 +5,9 @@ from __future__ import annotations
 import asyncio
 
 from tests.support.runtime_stage_support import actionable_delegation, review_delegation
-from workflow_pipeline.pipeline_run.route_codes import (
-    RouteCode,
-    TerminalRouteTransition,
-)
 from workflow_pipeline.prepare.sources.parser import DomainEntry
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
-from workflow_pipeline.worker.routing import DelegationRoutingPolicy
+from workflow_pipeline.worker.routing import DelegationRoutingPolicy, TerminalRouteTransition
 from workflow_pipeline.worker.runtime.busy_state import BusyStateRecorder
 from workflow_pipeline.worker.runtime.contracts import (
     DelegationRootWorkItem,
@@ -138,13 +134,13 @@ def test_consume_looks_up_one_root_and_fans_out_to_each_input_domain() -> None:
         for request in runtime.completed_requests
         if request.entry.host == "www.example.com"
     ).route_transition.route_code == (
-        RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED
+        "manually_selected_for_filtered_to_filtered"
     )
     assert next(
         request
         for request in runtime.completed_requests
         if request.entry.host == "shop.example.com"
-    ).route_transition.route_code == RouteCode.HOST_RESOLUTION_TO_FILTERED_SKIPPED
+    ).route_transition.route_code == "host_resolution_to_filtered_skipped"
 
 
 def test_terminal_root_outcome_takes_precedence_over_manual_routing() -> None:

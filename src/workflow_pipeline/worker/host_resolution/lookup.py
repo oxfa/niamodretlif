@@ -166,7 +166,7 @@ class HostResolutionResult:
 
     @property
     def reason(self) -> str:
-        """Return a readable reason for review rows and raw audit output."""
+        """Return a readable reason for Worker results and review rows."""
         return _host_resolution_reason(self)
 
 
@@ -189,7 +189,7 @@ _HOST_SERVFAIL_REASON_BY_DETAIL = {
 
 
 def _host_resolution_reason(result: HostResolutionResult) -> str:
-    """Return the review/audit reason for one host-resolution result."""
+    """Return the reason for one host-resolution result."""
     if result.status in _HOST_REASON_BY_STATUS:
         return _HOST_REASON_BY_STATUS[result.status]
     if result.status in _HOST_DIRECT_FAILURE_REASON_BY_STATUS:

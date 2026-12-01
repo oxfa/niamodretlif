@@ -5,8 +5,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
-import shutil
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -17,26 +15,17 @@ from workflow_pipeline.aggregate.readiness import (
     VerifiedAggregateInputs,
 )
 from workflow_pipeline.aggregate.review import ReviewRowProjector
-from workflow_pipeline.pipeline_run.paths import (
-    DEBUG_ARTIFACTS_DIR,
-    PathLayout,
-    WorkflowStatePathLayout,
-)
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     PrepareAggregateManifest,
 )
 from workflow_pipeline.worker.cache.repository import merge_worker_caches
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
+    worker_aggregate_handoff_name,
     worker_review_facts,
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _relative_workflow_paths() -> WorkflowStatePathLayout:
-    """Return repo-relative workflow path ownership."""
-    return PathLayout(Path(".")).workflow_state
 
 
 @dataclasses.dataclass
@@ -51,18 +40,8 @@ class AggregateRunnerServices:
     )
 
 
-@dataclasses.dataclass(frozen=True)
-class AggregateFailureContext:
-    """Shared context for aggregate failure handling."""
-
-    batch_id: str
-    state_root: Path
-    final_output_paths: dict[str, Path]
-    worker_manifests: list[WorkerAggregateManifest]
-
-
 class AggregateBatchRunner:
-    """Coordinate aggregate readiness, output merge, cache merge, logs, and markers."""
+    """Coordinate aggregate readiness, output merge, and cache merge."""
 
     def __init__(self, services: AggregateRunnerServices | None = None) -> None:
         self.services = services or AggregateRunnerServices()
@@ -70,70 +49,92 @@ class AggregateBatchRunner:
     def run(
         self,
         *,
-        batch_id: str,
-        state_root: Path,
+        prepare_handoff: Path,
+        worker_handoffs_dir: Path,
+        output_root: Path,
+        cache_output: Path,
     ) -> dict[str, Any]:
-        """Aggregate one fully completed batch from restored handoff files."""
+        """Aggregate downloaded handoffs into the caller's destinations."""
         readiness, inputs = self.services.readiness_checker.check(
-            batch_id, state_root=state_root
+            prepare_path=prepare_handoff,
+            worker_handoffs_dir=worker_handoffs_dir,
         )
-        if readiness["state"] == "ready_failed":
+        if inputs is not None:
+            spec = inputs.prepare_manifest.aggregate_output_spec
+            destinations = [
+                output_root / spec.review, output_root / spec.unactionable,
+                *(output_root / item.path for item in spec.filtered),
+                cache_output,
+            ]
+            resolved_destinations = {path.resolve() for path in destinations}
+            handoffs = {prepare_handoff.resolve()}
+            handoffs.update(
+                (worker_handoffs_dir / worker_aggregate_handoff_name(worker_id)).resolve()
+                for worker_id in inputs.prepare_manifest.worker_ids
+            )
+            if len(resolved_destinations) != len(destinations) or resolved_destinations & handoffs:
+                raise ValueError("Aggregate input and output paths must be distinct")
+        return self._aggregate(
+            readiness,
+            inputs,
+            output_root=output_root,
+            cache_output=cache_output,
+        )
+
+    def _aggregate(
+        self,
+        readiness: dict[str, Any],
+        inputs: VerifiedAggregateInputs | None,
+        *,
+        output_root: Path,
+        cache_output: Path,
+    ) -> dict[str, Any]:
+        if inputs is None:
             return {
                 "state": "failed",
-                "batch_id": batch_id,
                 "failed_workers": readiness["failed_workers"],
                 "failure_reason": "one or more workers failed; aggregate was not run",
             }
-        if inputs is None:
-            return readiness
         prepare_manifest = inputs.prepare_manifest
         spec = prepare_manifest.aggregate_output_spec
-        layout = PathLayout(state_root)
-        publish = layout.output.publish_worktree_root()
         final_output_paths = {
-            "review": publish / spec.review,
-            "unactionable": publish / spec.unactionable,
-            "audit": state_root
-            / DEBUG_ARTIFACTS_DIR
-            / "runtime"
-            / "raw"
-            / f"{prepare_manifest.config_name}.jsonl",
-            "cache": layout.workflow_state.runtime_cache_path(),
+            "review": output_root / spec.review,
+            "unactionable": output_root / spec.unactionable,
+            "cache": cache_output,
         }
-        filtered = [(publish / item.path, item.format) for item in spec.filtered]
+        filtered = [(output_root / item.path, item.format) for item in spec.filtered]
         worker_manifests = inputs.worker_manifests
         self._log_start(
-            batch_id=batch_id,
             readiness=readiness,
             prepare_manifest=prepare_manifest,
         )
         try:
             self._write_outputs(inputs, final_output_paths, filtered)
         except DuplicateOutputInvariantError as exc:
-            return self.handle_duplicate_output(
-                exc=exc,
-                context=AggregateFailureContext(
-                    batch_id=batch_id,
-                    state_root=state_root,
-                    final_output_paths=final_output_paths,
+            logger.error("Aggregate duplicate invariant: %s", exc)
+            return {
+                "state": "failed",
+                "failure_reason": str(exc),
+                "cache_merge_summary": self.merge_cache(
                     worker_manifests=worker_manifests,
+                    target_path=final_output_paths["cache"],
                 ),
-            )
+                "duplicate_output": {
+                    "output_kind": exc.output_kind,
+                    "duplicate_key": exc.duplicate_key,
+                    "context": exc.context,
+                },
+            }
         cache_merge_summary = self.merge_cache(
-            batch_id=batch_id,
             worker_manifests=worker_manifests,
             target_path=final_output_paths["cache"],
         )
         self._log_output_summaries(
-            batch_id=batch_id,
             final_output_paths=final_output_paths,
             filtered_output_paths=[path for path, _ in filtered],
         )
-        self._cleanup_worker_state(batch_id=batch_id, state_root=state_root)
-
         logger.info(
-            "Aggregate completed batch %s with %s worker results",
-            batch_id,
+            "Aggregate completed with %s worker results",
             len(worker_manifests),
         )
         return {
@@ -148,12 +149,7 @@ class AggregateBatchRunner:
                 "review": prepare_manifest.aggregate_output_spec.review,
             },
             "final_state_paths": {
-                "cache": final_output_paths["cache"].relative_to(state_root).as_posix(),
-            },
-            "final_debug_paths": {
-                "raw_audit": final_output_paths["audit"]
-                .relative_to(state_root)
-                .as_posix(),
+                "cache": cache_output.as_posix(),
             },
         }
 
@@ -188,7 +184,7 @@ class AggregateBatchRunner:
             [("input_domain_results", unactionable_domains)],
             final_output_paths["unactionable"],
         )
-        self.services.output_merger.merge_audit_payloads(
+        output_merger.validate_unique_result_rows(
             [
                 *[
                     (
@@ -202,7 +198,6 @@ class AggregateBatchRunner:
                 ],
                 ("prepare", prepare_manifest.preparation_terminal_rows),
             ],
-            final_output_paths["audit"],
         )
         self.services.output_merger.merge_review_payloads(
             [
@@ -227,55 +222,9 @@ class AggregateBatchRunner:
             final_output_paths["review"],
         )
 
-    def handle_duplicate_output(
-        self,
-        *,
-        exc: DuplicateOutputInvariantError,
-        context: AggregateFailureContext,
-    ) -> dict[str, Any]:
-        """Materialize aggregate failure state for duplicate output conflicts."""
-        cache_merge_summary = self.merge_cache(
-            batch_id=context.batch_id,
-            worker_manifests=context.worker_manifests,
-            target_path=context.final_output_paths["cache"],
-        )
-        failure_payload = {
-            "batch_id": context.batch_id,
-            "failed_status_count": 0,
-            "written_at": utc_now(),
-            "failure_reason": str(exc),
-            "duplicate_output": {
-                "output_kind": exc.output_kind,
-                "duplicate_key": exc.duplicate_key,
-                "context": exc.context,
-            },
-        }
-        self._write_json(
-            context.state_root
-            / _relative_workflow_paths()
-            .aggregate_failed_marker_path(batch_id=context.batch_id)
-            .relative_to(Path(".")),
-            failure_payload,
-        )
-        logger.error(
-            "Aggregate duplicate invariant for batch %s: %s", context.batch_id, exc
-        )
-        return {
-            "state": "failed",
-            "failed_statuses": [],
-            "failure_reason": str(exc),
-            "cache_merge_summary": cache_merge_summary,
-            "duplicate_output": {
-                "output_kind": exc.output_kind,
-                "duplicate_key": exc.duplicate_key,
-                "context": exc.context,
-            },
-        }
-
     def merge_cache(
         self,
         *,
-        batch_id: str,
         worker_manifests: list[WorkerAggregateManifest],
         target_path: Path,
     ) -> dict[str, Any]:
@@ -285,9 +234,8 @@ class AggregateBatchRunner:
             target_path=target_path,
         )
         logger.info(
-            "Aggregate cache merge for batch %s: candidates=%d merged=%d "
+            "Aggregate cache merge: candidates=%d merged=%d "
             "missing=%d invalid=%d final=%s",
-            batch_id,
             cache_merge_summary["candidate_cache_count"],
             cache_merge_summary["merged_cache_count"],
             cache_merge_summary["missing_cache_count"],
@@ -296,27 +244,14 @@ class AggregateBatchRunner:
         )
         return cache_merge_summary
 
-    def _cleanup_worker_state(self, *, batch_id: str, state_root: Path) -> None:
-        workflow_paths = PathLayout(state_root).workflow_state
-        cleanup_paths = [
-            workflow_paths.batch_root(batch_id=batch_id),
-            workflow_paths.worker_state_batch_root(batch_id=batch_id),
-            workflow_paths.worker_result_batch_root(batch_id=batch_id),
-        ]
-        for cleanup_path in cleanup_paths:
-            if cleanup_path.exists():
-                shutil.rmtree(cleanup_path)
-
     def _log_start(
         self,
         *,
-        batch_id: str,
         readiness: dict[str, Any],
         prepare_manifest: PrepareAggregateManifest,
     ) -> None:
         logger.debug(
-            "Aggregate batch %s starting with readiness=%s derived_paths=%s",
-            batch_id,
+            "Aggregate starting with readiness=%s derived_paths=%s",
             readiness["state"],
             json.dumps(
                 {
@@ -343,13 +278,11 @@ class AggregateBatchRunner:
     def _log_output_summaries(
         self,
         *,
-        batch_id: str,
         final_output_paths: dict[str, Path],
         filtered_output_paths: list[Path],
     ) -> None:
         logger.debug(
-            "Aggregate output summaries for batch %s: %s",
-            batch_id,
+            "Aggregate output summaries: %s",
             json.dumps(
                 {
                     "final_filtered": [
@@ -360,9 +293,6 @@ class AggregateBatchRunner:
                     ),
                     "final_review": self._path_debug_summary(
                         final_output_paths["review"]
-                    ),
-                    "final_audit": self._path_debug_summary(
-                        final_output_paths["audit"]
                     ),
                     "final_cache": self._path_debug_summary(
                         final_output_paths["cache"]
@@ -385,27 +315,3 @@ class AggregateBatchRunner:
             with path.open("r", encoding="utf-8") as handle:
                 summary["line_count"] = sum(1 for _ in handle)
         return summary
-
-    def _write_json(self, path: Path, payload: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(payload, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-
-
-def utc_now() -> str:
-    """Return an ISO-8601 UTC timestamp."""
-    return datetime.now(timezone.utc).isoformat()
-
-
-def aggregate_batch(
-    *,
-    batch_id: str,
-    state_root: Path,
-) -> dict[str, Any]:
-    """Run aggregate batch execution."""
-    return AggregateBatchRunner().run(
-        batch_id=batch_id,
-        state_root=state_root,
-    )

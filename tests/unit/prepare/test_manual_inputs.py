@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.config import ManualInputsConfig
 from workflow_pipeline.prepare.manual_inputs import ManualInputLoader
 
@@ -18,10 +18,12 @@ def test_manual_input_category_directories_are_configurable(
     """Load operator inputs from directory locations declared in config."""
     config_path = project_root / "config/block.yaml"
     payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    payload["prepare"]["manual_inputs"] = {
-        "manually_selected_for_filtered": "ops/selected",
-        "manually_excluded_from_sources": "ops/excluded",
-        "manually_added": "ops/added",
+    payload["prepare"] = {
+        "manual_inputs": {
+            "manually_selected_for_filtered": "ops/selected",
+            "manually_excluded_from_sources": "ops/excluded",
+            "manually_added": "ops/added",
+        },
     }
     config = PipelineConfigLoader().load_payload(
         payload,

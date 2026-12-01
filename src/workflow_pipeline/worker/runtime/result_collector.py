@@ -63,7 +63,7 @@ class WorkerResultCollector:
         if key in self.input_domain_results:
             raise ValueError(f"duplicate input-domain result: {input_domain!r}")
         self.input_domain_results[key] = result
-        self.counts[f"route_code_{result.route_code.value}"] += 1
+        self.counts[f"route_code_{result.route_code}"] += 1
         self.counts[f"route_{result.route}"] += 1
 
     def _result_envelope(self) -> dict[str, Any]:
@@ -89,7 +89,7 @@ class WorkerResultCollector:
                     "input_domain": result.entry.host,
                     "registrable_domain": result.entry.registrable_domain,
                     "route": result.route,
-                    "route_code": result.route_code.value,
+                    "route_code": result.route_code,
                     "route_reason": result.route_reason,
                     "host_resolution_results": [
                         _json_value(host_result)

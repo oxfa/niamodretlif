@@ -18,7 +18,6 @@ from workflow_pipeline.worker.cache.requests import (
 from workflow_pipeline.worker.cache.service import (
     AsyncCacheService,
     CacheBundle,
-    CacheHitSource,
     CacheWriteDispatcher,
     build_cache_bundle,
     build_delegation_cache_writer,
@@ -32,7 +31,6 @@ __all__ = [
     "IP_LOCATION_TABLE",
     "AsyncCacheService",
     "CacheBundle",
-    "CacheHitSource",
     "CacheRepository",
     "CacheWriteDispatcher",
     "DelegationCacheWriteRequest",

@@ -50,7 +50,6 @@ class WorkerManifestBuildRequest:
 
     config_name: str
     runtime: dict[str, Any]
-    batch_id: str
     worker_ids: list[str]
     worker_root_plans: dict[str, dict[str, PreparedRootPlan]]
 
@@ -147,7 +146,6 @@ class WorkerAssignmentPlanner:
                     worker_id=worker_id,
                     manifest=PrepareWorkerManifest(
                         worker_id=worker_id,
-                        batch_id=request.batch_id,
                         runtime_spec=WorkerRuntimeSpec.model_validate(
                             {
                                 "config_name": request.config_name,

@@ -118,6 +118,66 @@ def test_embedded_snapshot_preserves_committed_rows_still_in_wal(tmp_path):
         ]
 
 
+@pytest.mark.parametrize("with_snapshot", [False, True])
+def test_merged_worker_cache_replaces_existing_database(tmp_path: Path, with_snapshot: bool):
+    target = tmp_path / "merged.sqlite3"
+    source = tmp_path / "worker.sqlite3"
+    timestamps = {"checked_at": "2026-11-22T00:00:00Z", "expires_at": "2026-11-23T00:00:00Z"}
+    _write_delegation_cache_row(target, **timestamps)
+    with closing(sqlite3.connect(target)) as connection, connection:
+        connection.execute("UPDATE delegation_history SET domain = 'old.example.com'")
+    _write_delegation_cache_row(source, **timestamps)
+    snapshot = snapshot_worker_cache(source)
+    assert snapshot is not None
+
+    summary = merge_worker_caches([snapshot if with_snapshot else None], target_path=target)
+
+    assert summary["final_cache_path"] == target.as_posix()
+    assert summary["merged_cache_count"] == int(with_snapshot)
+    assert summary["missing_cache_count"] == int(not with_snapshot)
+    assert not target.with_name(target.name + "-wal").exists()
+    assert not target.with_name(target.name + "-shm").exists()
+    with closing(sqlite3.connect(target)) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert connection.execute("SELECT domain FROM delegation_history").fetchall() == (
+            [("example.com",)] if with_snapshot else []
+        )
+
+
+def test_merged_worker_cache_preserves_existing_output_if_write_fails(tmp_path: Path, monkeypatch):
+    target = tmp_path / "merged.sqlite3"
+    _write_delegation_cache_row(
+        target, checked_at="2026-11-22T00:00:00Z", expires_at="2026-11-23T00:00:00Z",
+    )
+    original = target.read_bytes()
+    replace_rows = CacheRepository.replace_cache_table_rows
+
+    def write_then_fail(self, **rows):
+        replace_rows(self, **{**rows, "delegation_rows": []})
+        raise OSError("fixture output failure")
+
+    monkeypatch.setattr(CacheRepository, "replace_cache_table_rows", write_then_fail)
+    with pytest.raises(OSError, match="fixture output failure"):
+        merge_worker_caches([], target_path=target)
+    assert target.read_bytes() == original
+
+
+def test_merged_worker_cache_preserves_output_with_live_wal(tmp_path: Path):
+    target = tmp_path / "merged.sqlite3"
+    _write_delegation_cache_row(
+        target, checked_at="2026-11-22T00:00:00Z", expires_at="2026-11-23T00:00:00Z",
+    )
+    with closing(sqlite3.connect(target)) as connection:
+        with connection:
+            connection.execute("UPDATE delegation_history SET domain = 'active.example.com'")
+        wal = target.with_name(target.name + "-wal")
+        original = target.read_bytes(), wal.read_bytes()
+
+        with pytest.raises(ValueError, match="SQLite journal"):
+            merge_worker_caches([], target_path=target)
+        assert (target.read_bytes(), wal.read_bytes()) == original
+
+
 def test_failed_sqlite_backup_leaves_snapshot_unavailable(tmp_path, monkeypatch):
     source = tmp_path / "overlay.sqlite3"
     CacheRepository.load(source).close()
@@ -166,56 +226,36 @@ def test_cache_timestamp_parser_normalizes_aware_offset_to_utc() -> None:
     assert parsed == datetime(2026, 11, 24, tzinfo=timezone.utc)
 
 
-def test_invalid_overlay_timestamp_falls_through_to_valid_baseline(tmp_path: Path) -> None:
-    """Invalid overlay timestamp falls through to valid baseline."""
-    overlay = tmp_path / "overlay.sqlite3"
-    baseline = tmp_path / "baseline.sqlite3"
+def test_invalid_cache_timestamp_is_a_miss(tmp_path: Path, caplog) -> None:
+    cache = tmp_path / "worker.sqlite3"
     _write_delegation_cache_row(
-        overlay,
+        cache,
         checked_at="2026-11-24T00:00:00",
         expires_at="2099-01-01T00:00:00Z",
     )
-    _write_delegation_cache_row(
-        baseline,
-        checked_at="2026-11-24T00:00:00Z",
-        expires_at="2099-01-01T00:00:00Z",
-    )
-    service = AsyncCacheService(overlay, baseline_path=baseline)
-    record, source = asyncio.run(service.get_fresh_delegation_with_source(
+    record = asyncio.run(AsyncCacheService(cache).get_fresh_delegation(
         "example.com", "resolver", datetime(2026, 11, 24, tzinfo=timezone.utc)
     ))
 
-    assert source == "baseline"
-    assert record is not None
-    assert record.timestamps.checked_at == datetime(2026, 11, 24, tzinfo=timezone.utc)
+    assert record is None
+    assert "invalid timestamp" in caplog.text
 
 
-def test_invalid_overlay_schema_falls_through_to_valid_baseline(
-    tmp_path: Path,
-) -> None:
-    """Invalid overlay schema falls through to valid baseline."""
-    overlay = tmp_path / "overlay.sqlite3"
-    baseline = tmp_path / "baseline.sqlite3"
+def test_invalid_cache_schema_is_a_miss_when_reading(tmp_path: Path, caplog) -> None:
+    cache = tmp_path / "worker.sqlite3"
     _write_delegation_cache_row(
-        overlay,
+        cache,
         checked_at="2026-11-24T00:00:00Z",
         expires_at="2099-01-01T00:00:00Z",
     )
-    _add_unexpected_cache_column(overlay)
-    _write_delegation_cache_row(
-        baseline,
-        checked_at="2025-01-01T00:00:00Z",
-        expires_at="2099-01-01T00:00:00Z",
-    )
-    service = AsyncCacheService(overlay, baseline_path=baseline)
+    _add_unexpected_cache_column(cache)
 
-    record, source = asyncio.run(service.get_fresh_delegation_with_source(
+    record = asyncio.run(AsyncCacheService(cache).get_fresh_delegation(
         "example.com", "resolver", datetime(2026, 11, 24, tzinfo=timezone.utc)
     ))
 
-    assert source == "baseline"
-    assert record is not None
-    assert record.timestamps.checked_at == datetime(2025, 1, 1, tzinfo=timezone.utc)
+    assert record is None
+    assert "Skipping unreadable cache" in caplog.text
 
 
 def test_cache_repository_rejects_partial_database_without_filling_tables(
@@ -324,14 +364,15 @@ def test_cache_repository_rejects_missing_identity_key(tmp_path: Path) -> None:
         CacheRepository.load(path)
 
 
-@pytest.mark.parametrize("invalid_source", ["target", "candidate"])
+@pytest.mark.parametrize("invalid_source", ["first", "second"])
 @pytest.mark.parametrize("invalid_column", ["checked_at", "expires_at"])
 def test_aggregate_cache_merge_skips_invalid_timestamp_rows(
     tmp_path: Path, invalid_source: str, invalid_column: str
 ) -> None:
     """Aggregate cache merge skips invalid timestamp rows."""
     target = tmp_path / "target.sqlite3"
-    candidate = tmp_path / "candidate.sqlite3"
+    first = tmp_path / "first.sqlite3"
+    second = tmp_path / "second.sqlite3"
     valid_timestamps = {
         "checked_at": "2025-01-01T00:00:00Z",
         "expires_at": "2099-01-01T00:00:00Z",
@@ -341,15 +382,15 @@ def test_aggregate_cache_merge_skips_invalid_timestamp_rows(
         invalid_column: "9999-01-01T00:00:00",
     }
     _write_delegation_cache_row(
-        target,
-        **(invalid_timestamps if invalid_source == "target" else valid_timestamps),
+        first,
+        **(invalid_timestamps if invalid_source == "first" else valid_timestamps),
     )
     _write_delegation_cache_row(
-        candidate,
-        **(invalid_timestamps if invalid_source == "candidate" else valid_timestamps),
+        second,
+        **(invalid_timestamps if invalid_source == "second" else valid_timestamps),
     )
 
-    CacheMerger().merge(source_paths=[candidate], target_path=target)
+    CacheMerger().merge(source_paths=[first, second], target_path=target)
 
     connection = sqlite3.connect(target)
     try:
@@ -462,10 +503,10 @@ def test_canonical_cache_schema_is_checked_in_one_query(
     ]
     trace.clear()
     cache = AsyncCacheService(cache_path)
-    record, source = asyncio.run(cache.get_fresh_delegation_with_source(
+    record = asyncio.run(cache.get_fresh_delegation(
         "example.com", "resolver", datetime(2025, 2, 1, tzinfo=timezone.utc),
     ))
-    assert record is not None and source == "overlay"
+    assert record is not None
     read_queries = [
         sql for sql in trace if "from sqlite_schema" in sql.lower() or "table_xinfo" in sql.lower()
     ]
@@ -492,7 +533,7 @@ def test_noncanonical_create_sql_with_valid_columns_is_accepted(tmp_path: Path) 
     _write_delegation_cache_row(
         legacy_path, checked_at="2025-01-01T00:00:00Z", expires_at="2025-03-01T00:00:00Z",
     )
-    record, source = asyncio.run(AsyncCacheService(legacy_path).get_fresh_delegation_with_source(
+    record = asyncio.run(AsyncCacheService(legacy_path).get_fresh_delegation(
         "example.com", "resolver", datetime(2025, 2, 1, tzinfo=timezone.utc),
     ))
-    assert record is not None and source == "overlay"
+    assert record is not None

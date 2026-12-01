@@ -9,13 +9,6 @@ from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
-from workflow_pipeline.pipeline_run.route_codes import (
-    PipelineStage,
-    RouteCode,
-    RouteDestination,
-    TerminalRouteTransition,
-    terminal_transition,
-)
 from workflow_pipeline.prepare.delegation_conflicts import (
     conflicting_delegation_behavior_message,
 )
@@ -31,6 +24,10 @@ from workflow_pipeline.prepare.models import (
     PreparedManualRouting,
     PreparedRootPlan,
     PreparedSources,
+)
+from workflow_pipeline.prepare.outcomes import (
+    MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES,
+    PREPARE_ROUTE_REASONS,
 )
 from workflow_pipeline.prepare.sources.jobs import SourceJob, SourceJobFactory
 from workflow_pipeline.prepare.sources.parser import (
@@ -91,16 +88,6 @@ class PreparationState:
         return self.jobs[0]
 
 
-@dataclasses.dataclass(frozen=True)
-class ManualRowRequest:
-    """Inputs needed to project one prepare-owned manual review row."""
-
-    entry: DomainEntry
-    route_transition: TerminalRouteTransition
-    source_id: str
-    input_label: str
-
-
 def _source_relative_label(source_root: Path, path: Path) -> str:
     """Return a stable source-root-relative label for emitted source context."""
     try:
@@ -109,14 +96,16 @@ def _source_relative_label(source_root: Path, path: Path) -> str:
         return path.resolve().relative_to(source_root.resolve()).as_posix()
 
 
-def _manual_review_row(request: ManualRowRequest) -> dict[str, Any]:
-    transition = request.route_transition
+def _missing_manual_review_row(
+    entry: DomainEntry, *, input_label: str
+) -> dict[str, Any]:
+    route_code = MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES
     return {
-        "host": request.entry.host,
-        "registrable_domain": request.entry.registrable_domain or "",
-        "route": transition.route,
-        "route_code": transition.route_code.value,
-        "route_reason": transition.route_reason,
+        "host": entry.host,
+        "registrable_domain": entry.registrable_domain or "",
+        "route": "review",
+        "route_code": route_code,
+        "route_reason": PREPARE_ROUTE_REASONS[route_code],
         "delegation_status": "skipped",
         "delegation_reason": "skipped",
         "delegation_nameservers": [],
@@ -132,20 +121,8 @@ def _manual_review_row(request: ManualRowRequest) -> dict[str, Any]:
         "ip_location_countries": [],
         "ip_location_region_codes": [],
         "ip_location_region_names": [],
-        "source_id": request.source_id,
-        "source_input_label": request.input_label,
-    }
-
-
-def _preparation_terminal_row(
-    *,
-    row: dict[str, Any],
-    route_transition: TerminalRouteTransition,
-) -> dict[str, Any]:
-    """Return a prepare-owned terminal row with the canonical route policy."""
-    return {
-        **row,
-        "route": route_transition.route,
+        "source_id": MANUALLY_SELECTED_FOR_FILTERED_SOURCE_ID,
+        "source_input_label": input_label,
     }
 
 
@@ -318,26 +295,13 @@ class PreparationPlanner:
         ):
             if host in state.collections.matched_hosts:
                 continue
-            route_transition = terminal_transition(
-                source_stage=PipelineStage.MANUALLY_SELECTED_FOR_FILTERED,
-                destination=RouteDestination.REVIEW,
-                route_code=RouteCode.MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES,
-            )
-            row = _manual_review_row(
-                ManualRowRequest(
-                    entry=entry,
-                    route_transition=route_transition,
-                    source_id=MANUALLY_SELECTED_FOR_FILTERED_SOURCE_ID,
+            state.collections.terminal_rows.append(
+                _missing_manual_review_row(
+                    entry,
                     input_label=_source_relative_label(
                         self.source_root,
                         state.manual_inputs.manually_selected_for_filtered_path,
                     ),
-                )
-            )
-            state.collections.terminal_rows.append(
-                _preparation_terminal_row(
-                    row=row,
-                    route_transition=route_transition,
                 )
             )
 

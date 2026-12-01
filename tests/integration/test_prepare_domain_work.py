@@ -3,32 +3,28 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.support.handoff_test_support import downstream_source, file_source_payloads
+from tests.support.handoff_test_support import (
+    aggregate_fixture,
+    check_fixture_handoffs,
+    downstream_source,
+    file_source_payloads,
+    prepare_aggregate_handoff_path,
+    simulate_handoff_download,
+    write_prepared_handoffs,
+)
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
-from workflow_pipeline.aggregate.readiness import validate_aggregate_readiness
-from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
-from workflow_pipeline.pipeline_run.handoff_io import (
-    read_strict_json,
-    write_compact_json,
-)
-from workflow_pipeline.pipeline_run.handoffs import (
-    HandoffRequest,
-    restore_handoff,
-    stage_handoff,
-)
-from workflow_pipeline.pipeline_run.paths import PathLayout
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
-    load_prepare_aggregate_manifest_for_batch,
-    prepare_aggregate_handoff_path,
+    load_prepare_aggregate_manifest,
 )
 from workflow_pipeline.prepare.source_items import SourceItemHandoff
 from workflow_pipeline.prepare.sources.parser import DomainListParser, InputFileFormat
@@ -102,7 +98,7 @@ def test_source_item_handoff_keeps_adblock_format_and_metadata_distinct(
     )
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
-    handoff = SourceItemHandoff.build(batch_id="batch", prepared_inputs=prepared)
+    handoff = SourceItemHandoff.build(prepared_inputs=prepared)
     records_by_id = {record["item_id"]: record for record in handoff.item_records}
 
     assert handoff.index_payload["sources"][0]["input_format"] == "adblock"
@@ -161,7 +157,7 @@ def test_unmatched_public_suffix_manual_addition_stays_in_aggregate_inputs(
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
     batch = PreparedBatchWriter().from_prepared_inputs(
-        prepared_inputs=prepared, worker_ids=[], batch_id="batch"
+        prepared_inputs=prepared, worker_ids=[]
     )
     manual_domains = batch.prepare_aggregate_manifest.manually_added_domains
 
@@ -188,7 +184,7 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
 
     batch = PreparedBatchWriter().from_prepared_inputs(
-        prepared_inputs=prepared, worker_ids=[], batch_id="batch"
+        prepared_inputs=prepared, worker_ids=[]
     )
     assert [
         row["host"]
@@ -198,12 +194,11 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
         "manual.example.net"
     ]
     state_root = tmp_path / "prepare"
-    written = PreparedBatchWriter().write(batch, state_root=state_root)
-    manifest_path = ".workflow_state/batches/batch/prepare-to-aggregate-handoff.json"
+    written = write_prepared_handoffs(PreparedBatchWriter(), batch, state_root=state_root)
+    manifest_path = prepare_aggregate_handoff_path(state_root).as_posix()
     assert manifest_path in written
-    payload = read_strict_json(state_root / manifest_path)
+    payload = json.loads((state_root / manifest_path).read_text(encoding="utf-8"))
     assert payload == {
-        "batch_id": "batch",
         "config_name": "fixture",
         "excluded_source_hosts": [],
         "output": config["output"],
@@ -215,15 +210,11 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
         "manually_added_domains": [],
 
     }
-    archive, restored = tmp_path / "archive", tmp_path / "aggregate"
-    request = HandoffRequest(
-        "prepare-aggregate", "batch", config_name="fixture",
-    )
-    stage_handoff(state_root=state_root, destination=archive, request=request)
-    restore_handoff(state_root=restored, source=archive, request=request)
-    persisted = load_prepare_aggregate_manifest_for_batch(
-        batch_id="batch", state_root=restored,
-    )
+    aggregate_root = tmp_path / "aggregate"
+    upload = prepare_aggregate_handoff_path(state_root=state_root)
+    target = prepare_aggregate_handoff_path(state_root=aggregate_root)
+    assert simulate_handoff_download(upload, target.parent) == target
+    persisted = load_prepare_aggregate_manifest(target)
     assert persisted == batch.prepare_aggregate_manifest
 
 
@@ -239,7 +230,7 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
     addition.write_text(f"{host}\n", encoding="utf-8")
     inputs = PreparationPlanner(source_root=tmp_path).prepare_config(config)
     batch = PreparedBatchWriter().from_prepared_inputs(
-        prepared_inputs=inputs, worker_ids=["worker-1"], batch_id="batch"
+        prepared_inputs=inputs, worker_ids=["worker-1"]
     )
     root = batch.worker_manifests[0].manifest.prepared_metadata.delegation_roots["example.com"]
     assert list(root.input_domains) == [host]
@@ -398,11 +389,11 @@ def test_prepare_batch_gate_uses_retained_records(
     if not retained_count:
         with pytest.raises(ValueError, match="no input lines"):
             writer.from_prepared_inputs(
-                prepared_inputs=inputs, worker_ids=[], batch_id="batch"
+                prepared_inputs=inputs, worker_ids=[]
             )
         return
     batch = writer.from_prepared_inputs(
-        prepared_inputs=inputs, worker_ids=[], batch_id="batch"
+        prepared_inputs=inputs, worker_ids=[]
     )
     assert batch.prepare_aggregate_manifest.replay_sources().retained_line_count == retained_count
 
@@ -430,24 +421,21 @@ def test_prepare_only_batch_publishes_native_records_and_terminal_review(
         selection.write_text("manual.example.net\n", encoding="utf-8")
     prepare_root = tmp_path / "prepare"
     _write_prepare_only_batch(tmp_path, prepare_root, config)
-    request = HandoffRequest(
-        "prepare-aggregate",
-        "batch",
-        config_name="fixture",
-    )
-    archive = tmp_path / "staged"
-    stage_handoff(state_root=prepare_root, destination=archive, request=request)
     aggregate_root = tmp_path / "aggregate"
-    restore_handoff(state_root=aggregate_root, source=archive, request=request)
+    upload = prepare_aggregate_handoff_path(state_root=prepare_root)
+    target = prepare_aggregate_handoff_path(state_root=aggregate_root)
+    assert simulate_handoff_download(upload, target.parent) == target
 
-    outcome = AggregateBatchRunner().run(batch_id="batch", state_root=aggregate_root)
+    output_root = tmp_path / "rendered"
+    outcome = aggregate_fixture(
+        state_root=aggregate_root, output_root=output_root,
+    )
 
     assert outcome["state"] == "aggregated"
-    publish = PathLayout(aggregate_root).output.publish_worktree_root()
-    assert (publish / "output/filtered/fixture.txt").read_bytes() == b""
-    assert (publish / "output/filtered/native.txt").read_bytes() == b"/example.*/\n"
+    assert (output_root / "output/filtered/fixture.txt").read_bytes() == b""
+    assert (output_root / "output/filtered/native.txt").read_bytes() == b"/example.*/\n"
     assert outcome["final_output_paths"]["review"] == "output/review/fixture.csv"
-    review = publish / outcome["final_output_paths"]["review"]
+    review = output_root / outcome["final_output_paths"]["review"]
     if with_manual_review:
         with review.open(encoding="utf-8", newline="") as handle:
             rows = list(csv.DictReader(handle))
@@ -465,9 +453,8 @@ def _write_prepare_only_batch(
     prepared = writer.from_prepared_inputs(
         prepared_inputs=PreparationPlanner(source_root=source_root).prepare_config(config),
         worker_ids=[],
-        batch_id="batch",
     )
-    writer.write(prepared, state_root=prepare_root)
+    write_prepared_handoffs(writer, prepared, state_root=prepare_root)
 
 
 def test_aggregate_readiness_checks_standalone_manual_domain(tmp_path: Path) -> None:
@@ -479,12 +466,11 @@ def test_aggregate_readiness_checks_standalone_manual_domain(tmp_path: Path) -> 
     batch = writer.from_prepared_inputs(
         prepared_inputs=PreparationPlanner(source_root=tmp_path).prepare_config(config),
         worker_ids=[],
-        batch_id="batch",
     )
-    writer.write(batch, state_root=tmp_path)
-    path = prepare_aggregate_handoff_path(state_root=tmp_path, batch_id="batch")
-    document = read_strict_json(path)
+    write_prepared_handoffs(writer, batch, state_root=tmp_path)
+    path = prepare_aggregate_handoff_path(state_root=tmp_path)
+    document = json.loads(path.read_text(encoding="utf-8"))
     document["manually_added_domains"] = [{"host": "example.com", "registrable_domain": None}]
-    write_compact_json(path, document)
+    path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="invalid standalone manual addition"):
-        validate_aggregate_readiness("batch", state_root=tmp_path)
+        check_fixture_handoffs(tmp_path)[0]

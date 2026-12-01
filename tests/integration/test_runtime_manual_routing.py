@@ -9,7 +9,6 @@ from tests.support.runtime_stage_support import (
     capture_completed_runtime,
     review_delegation,
 )
-from workflow_pipeline.pipeline_run.route_codes import RouteCode
 from workflow_pipeline.prepare.sources.parser import DomainEntry
 from workflow_pipeline.worker.routing import (
     DelegationRoutingPolicy,
@@ -65,7 +64,7 @@ def test_manual_selection_does_not_override_root_review_outcome() -> None:
     )
     assert (
         runtime.requests[0].route_transition.route_code
-        == RouteCode.DELEGATION_TO_REVIEW_NS_LOOKUP_ERROR
+        == "delegation_to_review_ns_lookup_error"
     )
 
 
@@ -132,7 +131,7 @@ def test_host_disabled_route_is_filtered_and_host_enabled_is_queued() -> None:
 
     assert len(runtime.requests) == 1
     assert runtime.requests[0].route_transition.route_code == (
-        RouteCode.HOST_RESOLUTION_TO_FILTERED_SKIPPED
+        "host_resolution_to_filtered_skipped"
     )
     queued = queue_bundle.delegation_to_host_resolution.get_nowait()
     assert queued is not None

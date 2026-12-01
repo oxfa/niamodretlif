@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +14,8 @@ from tests.support.filtered_output_support import (
     source_item_handoff,
 )
 from tests.support.handoff_test_support import (
+    prepare_aggregate_handoff_path,
+    write_prepared_handoffs,
     parsed_source_fixture,
     prepared_source_fixture,
 )
@@ -26,12 +27,7 @@ from tests.support.worker_result_support import actionable_root_row
 from workflow_pipeline.aggregate.config import OutputConfig
 from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
-from workflow_pipeline.pipeline_run.config import PipelineConfigLoader
-from workflow_pipeline.pipeline_run.route_codes import (
-    ROUTE_REASON_TEXT,
-    RouteCode,
-    TerminalRouteTransition,
-)
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.assignment import (
     PreparedBatchPlanningInputs,
     WorkerAssignmentPlanner,
@@ -48,7 +44,7 @@ from workflow_pipeline.prepare.models import (
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
     aggregate_output_spec_from_config,
-    load_prepare_aggregate_manifest_for_batch,
+    load_prepare_aggregate_manifest,
 )
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
@@ -62,7 +58,7 @@ from workflow_pipeline.worker.profiles import (
     effective_host_resolution_profile,
     effective_ip_location_profile,
 )
-from workflow_pipeline.worker.routing import DelegationRoutingPolicy
+from workflow_pipeline.worker.routing import DelegationRoutingPolicy, TerminalRouteTransition
 from workflow_pipeline.worker.runtime.contracts import (
     AssignedDomain,
     CompletedResultEvidence,
@@ -111,8 +107,8 @@ def _worker_results(roots, inputs) -> SimpleNamespace:
     )
 
 
-def _typed_audit_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultRow]:
-    route_code = RouteCode.HOST_RESOLUTION_TO_FILTERED_SKIPPED
+def _typed_result_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultRow]:
+    route_code = "host_resolution_to_filtered_skipped"
     root_row = RegistrableDomainResultRow.model_validate(actionable_root_row())
     input_row = InputDomainResultRow.model_validate(
         {
@@ -120,7 +116,7 @@ def _typed_audit_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultRo
             "registrable_domain": "example.com",
             "route": "filtered",
             "route_code": route_code,
-            "route_reason": ROUTE_REASON_TEXT[route_code],
+            "route_reason": "host resolution was skipped",
             "host_resolution_results": [],
             "ip_location_results": [],
             "ip_location_policy": None,
@@ -129,27 +125,20 @@ def _typed_audit_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultRo
     return root_row, input_row
 
 
-def test_audit_merger_serializes_typed_worker_result_rows(tmp_path: Path) -> None:
-    """Audit merger serializes typed worker result rows."""
-    root_row, input_row = _typed_audit_rows()
-    output_path = tmp_path / "audit" / "results.jsonl"
+def test_result_row_validation_compares_typed_and_raw_rows() -> None:
+    root_row, input_row = _typed_result_rows()
+    merger = AggregateOutputMerger()
+    merger.validate_unique_result_rows([("worker-1", [root_row, input_row])])
 
-    AggregateOutputMerger().merge_audit_payloads(
-        [("worker-1", [root_row, input_row])], output_path
-    )
+    with pytest.raises(DuplicateOutputInvariantError) as raised:
+        merger.validate_unique_result_rows([
+            ("worker-1", [root_row, input_row]),
+            ("prepare", [input_row.model_dump(mode="json")]),
+        ])
 
-    actual_rows = [
-        json.loads(line)
-        for line in output_path.read_text(encoding="utf-8").splitlines()
-    ]
-    expected_rows = [
-        root_row.model_dump(mode="json"),
-        input_row.model_dump(mode="json"),
-    ]
-    assert actual_rows == sorted(
-        expected_rows,
-        key=lambda row: json.dumps(row, sort_keys=True, separators=(",", ":")),
-    )
+    assert raised.value.output_kind == "aggregate_result_row"
+    assert raised.value.context["first_source"] == "worker-1"
+    assert raised.value.context["duplicate_source"] == "prepare"
 
 
 def test_source_item_handoff_requires_prepare_parse_results() -> None:
@@ -571,12 +560,10 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
     batch = batch_writer.from_prepared_inputs(
         prepared_inputs=prepared_inputs,
         worker_ids=[],
-        batch_id="batch",
     )
-    batch_writer.write(batch, state_root=tmp_path)
-    persisted_manifest = load_prepare_aggregate_manifest_for_batch(
-        batch_id="batch",
-        state_root=tmp_path,
+    write_prepared_handoffs(batch_writer, batch, state_root=tmp_path)
+    persisted_manifest = load_prepare_aggregate_manifest(
+        prepare_aggregate_handoff_path(state_root=tmp_path),
     )
 
     assert batch.prepare_aggregate_manifest.source_records[0]["original_text"] == "||source.example.com^"
@@ -615,9 +602,8 @@ def test_batch_emits_empty_manifests_for_every_configured_worker(
     batch = batch_writer.from_prepared_inputs(
         prepared_inputs=prepared_inputs,
         worker_ids=["worker-1", "worker-2", "worker-3"],
-        batch_id="batch",
     )
-    committed_paths = batch_writer.write(batch, state_root=tmp_path)
+    committed_paths = write_prepared_handoffs(batch_writer, batch, state_root=tmp_path)
 
     assert [manifest.worker_id for manifest in batch.worker_manifests] == [
         "worker-1",
@@ -631,10 +617,10 @@ def test_batch_emits_empty_manifests_for_every_configured_worker(
     assert len(batch.prepare_aggregate_manifest.worker_ids) == 3
     names = {Path(path).name for path in committed_paths}
     assert names == {
-        "prepare-to-aggregate-handoff.json",
-        "prepare-to-worker-1-handoff.json",
-        "prepare-to-worker-2-handoff.json",
-        "prepare-to-worker-3-handoff.json",
+        "prepare-to-aggregate.json",
+        "prepare-to-worker-1.json",
+        "prepare-to-worker-2.json",
+        "prepare-to-worker-3.json",
     }
     assert not {"source-line-index.csv", "source-formats.csv", "preparation-review.csv"} & names
     assert all("source_inputs" not in Path(path).parts for path in committed_paths)
@@ -738,7 +724,6 @@ def test_additional_filtered_outputs_are_not_sent_to_worker_runtime(
         WorkerManifestBuildRequest(
             config_name=config["config_name"],
             runtime=config["worker_runtime"],
-            batch_id="batch",
             worker_ids=["worker-1"],
             worker_root_plans={
                 "worker-1": {

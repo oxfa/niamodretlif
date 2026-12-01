@@ -5,13 +5,13 @@ from __future__ import annotations
 import dataclasses
 from typing import Any
 
-from workflow_pipeline.pipeline_run.route_codes import TerminalRouteTransition
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.routing import (
     DelegationRoutingPolicy,
     HostResolutionRoutingPolicy,
     ManualRoutingPolicy,
+    TerminalRouteTransition,
 )
 from workflow_pipeline.worker.runtime.busy_state import BusyReason
 from workflow_pipeline.worker.runtime.contracts import (
