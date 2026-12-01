@@ -140,38 +140,55 @@ def test_worker_result_validates_and_serializes_a_plain_string_route_code() -> N
     assert row.model_dump(mode="json") == payload
 
 
-def test_config_callers_supply_only_the_profile_path_and_worker_count(project_root: Path) -> None:
+@pytest.mark.parametrize("profile", ["direct", "block"])
+def test_config_callers_supply_only_the_profile_path_and_worker_count(
+    project_root: Path, profile: str,
+) -> None:
     workflows = project_root / ".github/workflows"
-    caller = yaml.safe_load((workflows / "pipeline.yml").read_text())
-    assert set(caller["jobs"]) == {"direct", "block"}
-    for name, job in caller["jobs"].items():
-        assert job["uses"] == "./.github/workflows/_pipeline-run-batch.yml"
-        assert job["with"] == {"config_path": f"config/{name}.yaml", "worker_count": 18}
-        assert job["secrets"] == "inherit"
+    caller = yaml.safe_load((workflows / f"pipeline-{profile}.yml").read_text())
+    job = caller["jobs"]["batch"]
+    assert job["uses"] == "./.github/workflows/_pipeline-run-batch.yml"
+    assert job["with"] == {"config_path": f"config/{profile}.yaml", "worker_count": 18}
+    assert job["secrets"] == "inherit"
+    assert not job.get("needs")
+    assert not job.get("if")
     reusable = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
     assert set(reusable[True]["workflow_call"]["inputs"]) == {
         "config_path", "worker_count", "worker_log_level", "aggregate_log_level",
     }
 
 
+def test_scheduled_direct_dispatches_block_only_after_a_successful_batch(project_root: Path) -> None:
+    workflows = project_root / ".github/workflows"
+    direct = yaml.safe_load((workflows / "pipeline-direct.yml").read_text())
+    block = yaml.safe_load((workflows / "pipeline-block.yml").read_text())
+    assert direct[True] == {"schedule": [{"cron": "0 20 * * *"}], "workflow_dispatch": None}
+    assert block[True] == {"workflow_dispatch": None}
+    assert set(direct["jobs"]) == {"batch", "dispatch_block"}
+    assert set(block["jobs"]) == {"batch"}
+    dispatch = direct["jobs"]["dispatch_block"]
+    assert dispatch["needs"] == "batch"
+    assert dispatch["if"] == "${{ success() && github.event_name == 'schedule' }}"
+    assert direct["permissions"]["actions"] == "read"
+    assert dispatch["permissions"] == {"actions": "write"}
+
+
 def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_root: Path) -> None:
     workflows = project_root / ".github/workflows"
-    caller = yaml.safe_load((workflows / "pipeline.yml").read_text())
+    direct = yaml.safe_load((workflows / "pipeline-direct.yml").read_text())
+    block = yaml.safe_load((workflows / "pipeline-block.yml").read_text())
     cleanup = yaml.safe_load((workflows / "pipeline-cleanup.yml").read_text())
     batch = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
-    assert set(caller[True]) == {"schedule", "workflow_dispatch"}
-    assert caller[True]["schedule"] == [{"cron": "0 20 * * *"}]
-    assert caller["concurrency"] == {"group": "worker-cache", "queue": "max"}
-    assert caller["jobs"]["block"]["needs"] == "direct"
-    assert not caller["jobs"]["block"].get("if")
-    assert cleanup["concurrency"] == caller["concurrency"]
+    for caller in (direct, block, cleanup):
+        assert caller["concurrency"] == {"group": "worker-cache", "queue": "max"}
+        assert all("concurrency" not in job for job in caller["jobs"].values())
+    assert "concurrency" not in batch
     assert all("concurrency" not in job for job in batch["jobs"].values())
     assert cleanup[True]["workflow_run"] == {
-        "workflows": [caller["name"]],
+        "workflows": [block["name"]],
         "types": ["completed"],
     }
-    assert not (workflows / "pipeline-direct.yml").exists()
-    assert not (workflows / "pipeline-block.yml").exists()
+    assert not (workflows / "pipeline.yml").exists()
 
 
 @pytest.mark.parametrize(

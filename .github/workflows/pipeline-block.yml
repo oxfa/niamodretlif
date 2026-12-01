@@ -1,0 +1,21 @@
+name: Pipeline Block
+run-name: pipeline block / ${{ github.run_id }}
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: worker-cache
+  queue: max
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  batch:
+    uses: ./.github/workflows/_pipeline-run-batch.yml
+    with:
+      config_path: config/block.yaml
+      worker_count: 18
+    secrets: inherit

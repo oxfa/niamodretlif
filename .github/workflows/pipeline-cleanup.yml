@@ -3,7 +3,7 @@ run-name: pipeline cleanup / ${{ github.run_id }}
 
 on:
   workflow_run:
-    workflows: ["Pipeline"]
+    workflows: ["Pipeline Block"]
     types:
       - completed
   workflow_dispatch:
@@ -22,7 +22,8 @@ jobs:
     env:
       KEEP_COUNT: "2"
       WORKFLOW_HISTORY_FILES: |
-        pipeline.yml
+        pipeline-direct.yml
+        pipeline-block.yml
         pipeline-cleanup.yml
     steps:
       - name: Delete stale Worker and CodeQL caches

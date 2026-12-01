@@ -1,5 +1,5 @@
-name: Pipeline
-run-name: pipeline / ${{ github.run_id }}
+name: Pipeline Direct
+run-name: pipeline direct / ${{ github.run_id }}
 
 on:
   schedule:
@@ -27,7 +27,7 @@ permissions:
 # manually_excluded_from_sources removes matching source domains before worker
 # manifests and emits no output rows; non-matches are silent no-ops.
 jobs:
-  direct:
+  batch:
     uses: ./.github/workflows/_pipeline-run-batch.yml
     with:
       config_path: config/direct.yaml
@@ -37,10 +37,14 @@ jobs:
       # PIPELINE_RUN_MAX_PARALLEL_WORKERS can lower the concurrency limit.
       worker_count: 18
     secrets: inherit
-  block:
-    needs: direct
-    uses: ./.github/workflows/_pipeline-run-batch.yml
-    with:
-      config_path: config/block.yaml
-      worker_count: 18
-    secrets: inherit
+  dispatch_block:
+    needs: batch
+    if: ${{ success() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start Pipeline Block
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pipeline-block.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

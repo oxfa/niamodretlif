@@ -193,7 +193,34 @@ def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
     assert sorted((tmp_path / "deleted-ids").read_text().splitlines()) == ["1", "3", "5"]
 
 
-def test_run_history_cleanup_preserves_pending_and_running_batches(
+@pytest.mark.parametrize("exit_code", [0, 69])
+def test_scheduled_dispatch_requests_block_on_the_direct_ref(
+    project_root: Path, tmp_path: Path, exit_code: int,
+) -> None:
+    job = _load_job(project_root, "pipeline-direct.yml", "dispatch_block")
+    assert len(job["steps"]) == 1
+    step = job["steps"][0]
+    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/bash\n"
+        '[[ $GH_TOKEN == test-token ]] || exit 90\n'
+        "printf '%s\\n' \"$@\" >> dispatch-args\n"
+        'exit "$DISPATCH_EXIT_CODE"\n'
+    )
+    gh.chmod(0o700)
+    result = _run_step(
+        tmp_path, step["run"], GITHUB_REF_NAME="release/lists",
+        GH_TOKEN="test-token", DISPATCH_EXIT_CODE=str(exit_code),
+    )
+    assert result.returncode == exit_code, result.stderr
+    assert (tmp_path / "dispatch-args").read_text().splitlines() == [
+        "workflow", "run", "pipeline-block.yml",
+        "--repo", "example/pipeline", "--ref", "release/lists",
+    ]
+
+
+def test_run_history_cleanup_retains_two_completed_runs_per_profile_and_preserves_active_runs(
     project_root: Path, tmp_path: Path
 ) -> None:
     cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
@@ -204,13 +231,20 @@ def test_run_history_cleanup_preserves_pending_and_running_batches(
             ["completed", "completed", "completed", "pending", "in_progress"], start=1
         )
     ]
-    (tmp_path / "runs.json").write_text(json.dumps({"workflow_runs": records}))
+    (tmp_path / "direct-runs.json").write_text(json.dumps({"workflow_runs": records}))
+    (tmp_path / "block-runs.json").write_text(
+        json.dumps({"workflow_runs": [dict(record, id=record["id"] + 10) for record in records]})
+    )
     curl = tmp_path / "curl"
     curl.write_text(
         """#!/bin/bash
 case "${!#}" in
-  */workflows/pipeline.yml/runs[?]*) cat runs.json ;;
-  */workflows/pipeline-cleanup.yml/runs[?]*) printf '{"workflow_runs":[]}\n' ;;
+  */workflows/pipeline-direct.yml/runs[?]*) cat direct-runs.json ;;
+  */workflows/pipeline-block.yml/runs[?]*) cat block-runs.json ;;
+  */workflows/pipeline-cleanup.yml/runs[?]*)
+    printf '%s\n' "${!#}" >> cleanup-list-calls
+    printf '{"workflow_runs":[]}\n'
+    ;;
   */actions/runs/*) printf '%s\n' "${!#}" >> deleted-runs ;;
   *) exit 90 ;;
 esac
@@ -226,7 +260,12 @@ esac
     )
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "deleted-runs").read_text().splitlines() == [
-        "https://example.invalid/repos/example/pipeline/actions/runs/1"
+        "https://example.invalid/repos/example/pipeline/actions/runs/1",
+        "https://example.invalid/repos/example/pipeline/actions/runs/11",
+    ]
+    assert (tmp_path / "cleanup-list-calls").read_text().splitlines() == [
+        "https://example.invalid/repos/example/pipeline/actions/workflows/"
+        "pipeline-cleanup.yml/runs?per_page=100&page=1",
     ]
 
 
