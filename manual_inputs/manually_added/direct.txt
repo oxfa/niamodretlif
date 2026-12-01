@@ -794,18 +794,18 @@ ztfans.com
 zyqcs.com
 zzlcjj.xyz
 # f
-## Akamai
+# Akamai
 akadns99.net
 akamai.com
 akamai.net
-## CDN
+# CDN
 cdnetworks.com
 farfetch-contents.com
-## microsoft
-#### --- microsoft other start
-### microsoft.com
-### microsoftuwp.com
-#### --- microsoft other end
+# microsoft
+# --- microsoft other start
+# microsoft.com
+# microsoftuwp.com
+# --- microsoft other end
 bing.com
 bing.net
 bingj.com
@@ -814,7 +814,7 @@ microsoft.com
 office.net
 windowssearch.com
 windowsupdate.com
-## others
+# others
 adobe.com
 alphassl.com
 amd.com
