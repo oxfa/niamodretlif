@@ -1,8 +1,10 @@
 import json
 import logging
 import os
+import re
 import subprocess
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import yaml
@@ -53,6 +55,14 @@ def test_prepare_assignment_rejects_worker_ids_that_overlap_other_handoffs(tmp_p
         )
 
 
+def _step_run_references_host(step, expected_host):
+    run_script = step.get("run", "")
+    for candidate in re.findall(r"https?://[^\s'\"<>]+", run_script):
+        if urlparse(candidate).hostname == expected_host:
+            return True
+    return False
+
+
 def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, tmp_path):
     workflow = yaml.safe_load(
         (project_root / ".github/workflows/_pipeline-run-batch.yml").read_text()
@@ -86,7 +96,7 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
     assert worker_job["env"]["WORKER_CACHE_LOG_PATH"] == "${{ matrix.worker_id }}-cache.log"
     network, *extra = [
         step for step in worker_steps[report + 1 :]
-        if "WORKER_ID" in step.get("env", {}) and "api.ipify.org" in step.get("run", "")
+        if "WORKER_ID" in step.get("env", {}) and _step_run_references_host(step, "api.ipify.org")
     ]
     assert not extra
     assert network["id"] == "log_worker_network_addresses"
