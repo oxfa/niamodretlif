@@ -72,9 +72,15 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
         step for step in worker_steps[report + 1 :]
         if step.get("uses") == "actions/upload-artifact@v7"
     ]
+    diagnostic_paths = ["${{ env.WORKER_LOG_PATH }}", "${{ env.WORKER_CACHE_LOG_PATH }}"]
     assert [step["with"]["path"] for step in uploads] == [
-        "${{ env.WORKER_LOG_PATH }}", "${{ env.WORKER_CACHE_LOG_PATH }}",
+        "${{ needs.prepare_run.outputs.batch_id }}-" + path for path in diagnostic_paths
     ]
+    stage = next(
+        step for step in worker_steps if step.get("name") == "Stage Worker diagnostics for upload"
+    )
+    assert stage["env"]["DIAGNOSTIC_PATHS"].splitlines() == diagnostic_paths
+    assert stage["continue-on-error"] is True
     for step in uploads:
         assert step["if"] == "${{ !cancelled() }}"
         assert step["continue-on-error"] is True
@@ -90,7 +96,7 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
     assert network["continue-on-error"] is True
     assert "${{ !cancelled()" in network["if"]
     assert "steps.process.outcome == 'failure'" in network["if"]
-    assert worker_steps.index(network) < worker_steps.index(uploads[0])
+    assert worker_steps.index(network) < worker_steps.index(stage) < worker_steps.index(uploads[0])
 
     curl = tmp_path / "curl"
     curl.write_text(

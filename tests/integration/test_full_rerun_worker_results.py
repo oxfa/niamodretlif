@@ -22,8 +22,13 @@ WORKERS = ("worker-01", "worker-02", "worker-03")
 
 
 @pytest.mark.parametrize("job_id", ["run_workers", "aggregate_and_publish"])
-@pytest.mark.parametrize("prepared_attempt", [1, 2])
-def test_job_requires_prepare_from_current_attempt(project_root, job_id, prepared_attempt):
+@pytest.mark.parametrize(
+    ("prepared_profile", "prepared_attempt", "accepted"),
+    [("direct", 1, False), ("direct", 2, True), ("block", 2, False)],
+)
+def test_job_requires_prepare_from_current_attempt(
+    project_root, job_id, prepared_profile, prepared_attempt, accepted
+):
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     job = yaml.safe_load(workflow.read_text())["jobs"][job_id]
     step = job["steps"][0]
@@ -33,14 +38,15 @@ def test_job_requires_prepare_from_current_attempt(project_root, job_id, prepare
         env={
             "GITHUB_RUN_ID": "123",
             "GITHUB_RUN_ATTEMPT": "2",
-            "PREPARED_BATCH_ID": f"batch-123-attempt-{prepared_attempt}",
+            "CONFIG_NAME": "direct",
+            "PREPARED_BATCH_ID": f"batch-{prepared_profile}-123-attempt-{prepared_attempt}",
         },
         capture_output=True,
         text=True,
         check=False,
     )
-    assert result.returncode == (0 if prepared_attempt == 2 else 1)
-    if prepared_attempt == 1:
+    assert result.returncode == (0 if accepted else 1)
+    if not accepted:
         assert "Re-run all jobs" in result.stdout
 
 

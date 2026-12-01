@@ -264,11 +264,14 @@ def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
     save = next(step for step in steps if step.get("uses") == "actions/cache/save@v6")
 
     assert not any(step.get("uses", "").startswith("actions/cache/restore@") for step in steps)
-    key = "domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-${{ github.run_id }}-${{ github.run_attempt }}"
     assert jobs["prepare_run"]["outputs"]["config_name"] == "${{ steps.batch.outputs.config_name }}"
     for job in (worker, jobs["aggregate_and_publish"]):
         assert job["env"]["CONFIG_NAME"] == "${{ needs.prepare_run.outputs.config_name }}"
-    assert save["with"]["key"] == restore["with"]["key"] == key
+    assert restore["with"]["key"] == "${{ needs.prepare_run.outputs.worker_cache_key }}"
+    assert restore["if"] == "${{ needs.prepare_run.outputs.worker_cache_key != '' }}"
+    assert restore["with"]["fail-on-cache-miss"] is True
+    assert "restore-keys" not in restore["with"]
+    assert save["with"]["key"] == "${{ steps.inspect_merged_worker_cache.outputs.cache_key }}"
     assert save["with"]["path"] == restore["with"]["path"] == "${{ env.MERGED_WORKER_CACHE_PATH }}"
     assert config["env"]["MERGED_WORKER_CACHE_PATH"] == "worker-cache-merged.sqlite3"
     assert worker["env"]["WORKER_CACHE_PATH"] == "worker-cache.sqlite3"
@@ -309,7 +312,14 @@ def test_aggregate_saves_only_a_cache_with_worker_snapshots(
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert output.read_text() == f"should_save={should_save}\n"
+    lines = output.read_text().splitlines()
+    assert lines[0] == f"should_save={should_save}"
+    if should_save == "true":
+        assert lines[1].startswith("cache_key=worker-cache-")
+        assert lines[1].removeprefix("cache_key=worker-cache-").isdigit()
+        assert len(lines) == 2
+    else:
+        assert len(lines) == 1
     assert aggregate_log.read_text().splitlines() == [
         "Aggregate already ran",
         f"merged Worker cache: merged_cache_count={merged_count} should_save={should_save}",
@@ -382,14 +392,8 @@ def _run_publish_step(
     return result
 
 
-def test_publish_job_queues_by_target_branch_and_uses_checkout_credentials(
-    jobs: dict[str, Any],
-) -> None:
+def test_publish_job_uses_checkout_credentials(jobs: dict[str, Any]) -> None:
     publish = jobs["aggregate_and_publish"]
-    assert publish["concurrency"] == {
-        "group": "pipeline-publish-${{ needs.prepare_run.outputs.target_branch }}",
-        "queue": "max",
-    }
     checkout = next(step for step in publish["steps"] if step.get("uses") == "actions/checkout@v7")
     assert checkout["with"]["token"] == "${{ secrets.PIPELINE_PUBLISH_TOKEN || github.token }}"
     assert checkout["with"].get("persist-credentials", True)
@@ -691,7 +695,9 @@ def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -
     assert upload["if"] == "${{ always() }}"
     assert upload["with"]["if-no-files-found"] == "error"
     diagnostics = [step for step in steps if step.get("uses") == "actions/upload-artifact@v7"]
-    assert [step["with"]["path"] for step in diagnostics] == ["${{ env.AGGREGATE_LOG_PATH }}"]
+    assert [step["with"]["path"] for step in diagnostics] == [
+        "${{ needs.prepare_run.outputs.batch_id }}-${{ env.AGGREGATE_LOG_PATH }}"
+    ]
     intent = next(step for step in steps if step.get("name") == "Log aggregate artifact upload intent")
     assert steps.index(intent) == steps.index(upload) - 1
     result = subprocess.run(
@@ -700,6 +706,7 @@ def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -
         env={
             "PATH": os.environ["PATH"],
             "AGGREGATE_LOG_PATH": "aggregate.log",
+            "BATCH_ID": "batch-direct-123-attempt-1",
         },
         capture_output=True,
         text=True,
@@ -707,4 +714,7 @@ def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -
     )
     assert result.returncode == 0, result.stderr
     files = {f.relative_to(tmp_path).as_posix() for f in tmp_path.rglob("*") if f.is_file()}
-    assert files == {"aggregate.log"}
+    assert files == {"aggregate.log", "batch-direct-123-attempt-1-aggregate.log"}
+    assert (tmp_path / "aggregate.log").read_bytes() == (
+        tmp_path / "batch-direct-123-attempt-1-aggregate.log"
+    ).read_bytes()

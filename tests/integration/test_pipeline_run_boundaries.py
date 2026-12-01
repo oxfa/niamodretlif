@@ -85,7 +85,6 @@ def test_workflow_keeps_stage_commands_at_their_entry_point(project_root: Path) 
         "prepare", "worker", "aggregate"
     }
     assert "restore_result=" not in scripts
-    assert "/actions/caches" not in scripts
 
 
 def test_source_identity_rules_live_with_prepare() -> None:
@@ -168,13 +167,36 @@ def test_config_callers_supply_only_the_profile_path_and_worker_count(
     project_root: Path, name: str,
 ) -> None:
     workflows = project_root / ".github/workflows"
-    caller = yaml.safe_load((workflows / f"pipeline-{name}.yml").read_text())
-    with_inputs = caller["jobs"]["batch"]["with"]
-    assert with_inputs == {"config_path": f"config/{name}.yaml", "worker_count": 18}
+    caller = yaml.safe_load((workflows / "pipeline.yml").read_text())
+    job = caller["jobs"][name]
+    assert job["uses"] == "./.github/workflows/_pipeline-run-batch.yml"
+    assert job["with"] == {"config_path": f"config/{name}.yaml", "worker_count": 18}
+    assert job["secrets"] == "inherit"
     reusable = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
     assert set(reusable[True]["workflow_call"]["inputs"]) == {
         "config_path", "worker_count", "worker_log_level", "aggregate_log_level",
     }
+
+
+def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_root: Path) -> None:
+    workflows = project_root / ".github/workflows"
+    caller = yaml.safe_load((workflows / "pipeline.yml").read_text())
+    cleanup = yaml.safe_load((workflows / "pipeline-cleanup.yml").read_text())
+    batch = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
+    assert set(caller[True]) == {"schedule", "workflow_dispatch"}
+    assert caller[True]["schedule"] == [{"cron": "0 20 * * *"}]
+    assert caller["concurrency"]["queue"] == "max"
+    assert not caller["concurrency"].get("cancel-in-progress")
+    assert caller["jobs"]["block"]["needs"] == "direct"
+    assert not caller["jobs"]["block"].get("if")
+    assert cleanup["concurrency"] == caller["concurrency"]
+    assert all("concurrency" not in job for job in batch["jobs"].values())
+    assert cleanup[True]["workflow_run"] == {
+        "workflows": [caller["name"]],
+        "types": ["completed"],
+    }
+    assert not (workflows / "pipeline-direct.yml").exists()
+    assert not (workflows / "pipeline-block.yml").exists()
 
 
 @pytest.mark.parametrize("name", ["direct", "block"])

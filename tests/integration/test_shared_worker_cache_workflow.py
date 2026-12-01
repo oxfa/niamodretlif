@@ -1,0 +1,248 @@
+"""Exercise repository-wide Worker cache selection, saving, and retention."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+
+MAIN = "refs/heads/main"
+PREVIEW = "refs/heads/preview"
+PREVIOUS = "worker-cache-1796126400"
+LATEST = "worker-cache-1796126401"
+
+
+def _load_steps(project_root: Path, workflow: str, job: str) -> list:
+    path = project_root / ".github/workflows" / workflow
+    return yaml.safe_load(path.read_text())["jobs"][job]["steps"]
+
+
+def _batch_step(project_root: Path, job: str, step_id: str) -> dict:
+    return next(
+        step for step in _load_steps(project_root, "_pipeline-run-batch.yml", job)
+        if step.get("id") == step_id
+    )
+
+
+def _run_step(tmp_path: Path, script: str, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_REPOSITORY": "example/pipeline",
+            "GITHUB_REF": MAIN,
+            "GITHUB_OUTPUT": str(tmp_path / "outputs"),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _install_cache_api(tmp_path: Path, pages: list[list[dict]]) -> None:
+    (tmp_path / "cache-pages.json").write_text(
+        json.dumps([{"actions_caches": page} for page in pages])
+    )
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/bin/bash
+case "$1:$2" in
+  api:repos/example/pipeline/actions/caches)
+    printf '%s\n' "$*" >> list-calls
+    if [[ ${CACHE_API_ERROR:-} ]]; then exit 69; fi
+    cat cache-pages.json
+    ;;
+  api:repos/example/pipeline/actions/caches/*)
+    [[ "$3 $4" == "--method DELETE" ]] || exit 91
+    printf '%s\n' "${2##*/}" >> deleted-ids
+    ;;
+  *) exit 90 ;;
+esac
+"""
+    )
+    gh.chmod(0o700)
+
+
+def _entry(cache_id: int, key: str, day: int, ref: str = MAIN) -> dict:
+    return {
+        "id": cache_id,
+        "key": key,
+        "ref": ref,
+        "created_at": f"2026-12-{day:02d}T00:00:00Z",
+    }
+
+
+@pytest.mark.parametrize("scenario", ["newest", "empty", "api-failure"])
+def test_prepare_selects_one_exact_shared_cache_key(
+    project_root: Path, tmp_path: Path, scenario: str
+) -> None:
+    step = _batch_step(project_root, "prepare_run", "select_worker_cache")
+    pages = [[_entry(1, PREVIOUS, 1)], [
+        _entry(2, LATEST, 2),
+        _entry(3, "worker-cache-1796126402-extra", 3),
+        _entry(4, "worker-cache-1796126403", 3, PREVIEW),
+        _entry(5, "worker-cache-direct-1796126403", 3),
+    ]] if scenario == "newest" else [[]]
+    _install_cache_api(tmp_path, pages)
+    result = _run_step(tmp_path, step["run"], CACHE_API_ERROR="1" if scenario == "api-failure" else "")
+    output = tmp_path / "outputs"
+    if scenario == "api-failure":
+        assert result.returncode == 69
+        assert not output.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        expected = LATEST if scenario == "newest" else ""
+        assert output.read_text() == f"key={expected}\n"
+    args = (tmp_path / "list-calls").read_text()
+    assert "--paginate --slurp" in args
+    assert f"ref={MAIN}" in args
+    assert "key=worker-cache-" in args
+
+
+@pytest.mark.parametrize("present", [True, False])
+def test_aggregate_verifies_the_saved_key_before_publication(
+    project_root: Path, tmp_path: Path, present: bool
+) -> None:
+    step = _batch_step(project_root, "aggregate_and_publish", "confirm_worker_cache")
+    pages = [[_entry(1, LATEST, 2, PREVIEW), _entry(2, LATEST + "0", 2)]]
+    if present:
+        pages.append([_entry(3, LATEST, 2)])
+    _install_cache_api(tmp_path, pages)
+    result = _run_step(
+        tmp_path, step["run"], CACHE_KEY=LATEST, AGGREGATE_LOG_PATH="aggregate.log",
+    )
+    assert (result.returncode == 0) is present
+    assert LATEST in ((tmp_path / "aggregate.log").read_text() + result.stderr)
+    steps = _load_steps(project_root, "_pipeline-run-batch.yml", "aggregate_and_publish")
+    names = [step.get("name") for step in steps]
+    assert names.index("Save merged Worker cache") < steps.index(step) < names.index(
+        "Push published state"
+    )
+
+
+@pytest.mark.parametrize(
+    ("timestamps", "expected"),
+    [
+        (["1796126401"], LATEST),
+        (["1796126400", "1796126401"], LATEST),
+        (["1796126400", "1796126400"], None),
+    ],
+)
+def test_aggregate_generates_a_fresh_unix_seconds_key(
+    project_root: Path, tmp_path: Path, timestamps: list[str], expected: str | None
+) -> None:
+    step = _batch_step(project_root, "aggregate_and_publish", "inspect_merged_worker_cache")
+    (tmp_path / "aggregate.json").write_text(
+        json.dumps({"cache_merge_summary": {"merged_cache_count": 1}})
+    )
+    (tmp_path / "worker-cache-merged.sqlite3").write_bytes(b"merged fixture")
+    (tmp_path / "seconds").write_text("\n".join(timestamps) + "\n")
+    date = tmp_path / "date"
+    date.write_text(
+        "#!/bin/bash\n[[ $1 == +%s ]] || exit 90\nhead -n1 seconds\n"
+        "tail -n+2 seconds > remaining-seconds\nmv remaining-seconds seconds\n"
+    )
+    date.chmod(0o700)
+    sleep = tmp_path / "sleep"
+    sleep.write_text("#!/bin/bash\n[[ $1 == 1 ]]\n")
+    sleep.chmod(0o700)
+    result = _run_step(
+        tmp_path,
+        step["run"],
+        CACHE_RESTORE_KEY=PREVIOUS,
+        MERGED_WORKER_CACHE_PATH="worker-cache-merged.sqlite3",
+        AGGREGATE_LOG_PATH="aggregate.log",
+    )
+    assert (result.returncode == 0) is (expected is not None)
+    output = tmp_path / "outputs"
+    if expected:
+        assert output.read_text().splitlines() == ["should_save=true", f"cache_key={expected}"]
+    else:
+        assert not output.exists() or "cache_key=" not in output.read_text()
+
+
+def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
+    project_root: Path, tmp_path: Path
+) -> None:
+    step = _load_steps(project_root, "pipeline-cleanup.yml", "cleanup")[0]
+    _install_cache_api(tmp_path, [
+        [_entry(1, PREVIOUS, 1), _entry(3, PREVIOUS, 1, PREVIEW)],
+        [
+            _entry(2, LATEST, 2),
+            _entry(4, LATEST, 3, PREVIEW),
+            _entry(5, "codeql-overlay-base-database-a", 1),
+            _entry(6, "codeql-overlay-base-database-b", 2),
+            _entry(7, "codeql-overlay-base-database-c", 3),
+            _entry(8, "worker-cache-1796126402-other", 3),
+            _entry(9, "worker-cache-block-1796126402", 3),
+            _entry(10, "uv-cache", 3),
+        ],
+    ])
+    result = _run_step(tmp_path, step["run"], KEEP_COUNT="2")
+    assert result.returncode == 0, result.stderr
+    assert sorted((tmp_path / "deleted-ids").read_text().splitlines()) == ["1", "3", "5"]
+
+
+def test_run_history_cleanup_preserves_pending_and_running_batches(
+    project_root: Path, tmp_path: Path
+) -> None:
+    step = _load_steps(project_root, "pipeline-cleanup.yml", "cleanup")[1]
+    records = [
+        {"id": index, "status": status, "created_at": f"2026-12-{index:02d}T00:00:00Z"}
+        for index, status in enumerate(
+            ["completed", "completed", "completed", "pending", "in_progress"], start=1
+        )
+    ]
+    (tmp_path / "runs.json").write_text(json.dumps({"workflow_runs": records}))
+    curl = tmp_path / "curl"
+    curl.write_text(
+        """#!/bin/bash
+case "${!#}" in
+  */workflows/pipeline.yml/runs[?]*) cat runs.json ;;
+  */actions/runs/*) printf '%s\n' "${!#}" >> deleted-runs ;;
+  *) exit 90 ;;
+esac
+"""
+    )
+    curl.chmod(0o700)
+    result = _run_step(
+        tmp_path,
+        step["run"].replace("${{ github.api_url }}", "https://example.invalid"),
+        KEEP_COUNT="2",
+        WORKFLOW_HISTORY_FILES="pipeline.yml",
+        GITHUB_TOKEN="test-token",
+        TMPDIR=str(tmp_path),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "deleted-runs").read_text().splitlines() == [
+        "https://example.invalid/repos/example/pipeline/actions/runs/1"
+    ]
+
+
+@pytest.mark.parametrize("profile", ["direct", "block"])
+def test_batch_identity_disambiguates_diagnostics_and_handoffs(
+    project_root: Path, tmp_path: Path, profile: str
+) -> None:
+    step = _batch_step(project_root, "prepare_run", "identity")
+    result = _run_step(
+        tmp_path, step["run"],
+        CONFIG_PATH=f"config/{profile}.yaml", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "outputs").read_text() == f"batch_id=batch-{profile}-123-attempt-2\n"
+    for job, id_expression in (
+        ("prepare_run", "steps.identity.outputs.batch_id"),
+        ("run_workers", "needs.prepare_run.outputs.batch_id"),
+        ("aggregate_and_publish", "needs.prepare_run.outputs.batch_id"),
+    ):
+        steps = _load_steps(project_root, "_pipeline-run-batch.yml", job)
+        uploads = [step for step in steps if step.get("uses") == "actions/upload-artifact@v7"]
+        assert uploads
+        for upload in uploads:
+            field = "name" if upload["with"]["archive"] else "path"
+            assert id_expression in upload["with"][field]

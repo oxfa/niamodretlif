@@ -31,8 +31,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
     outputs:
       config_name: ${{ steps.batch.outputs.config_name }}
+      worker_cache_key: ${{ steps.select_worker_cache.outputs.key }}
       max_parallel_workers: ${{ steps.validate.outputs.max_parallel_workers }}
       worker_ids_json: ${{ steps.batch.outputs.worker_ids_json }}
       worker_runtime_budget_seconds: ${{ steps.validate.outputs.worker_runtime_budget_seconds }}
@@ -46,7 +48,18 @@ jobs:
     steps:
       - name: Identify preparation batch
         id: identity
-        run: echo "batch_id=batch-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+        env:
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          config_file=${CONFIG_PATH##*/}
+          profile=${config_file%.*}
+          profile="${profile#"${profile%%[![:space:]]*}"}"
+          profile="${profile%"${profile##*[![:space:]]}"}"
+          if [[ ! "$profile" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::Invalid profile name for batch artifacts" >&2
+            exit 1
+          fi
+          printf 'batch_id=batch-%s-%s-attempt-%s\n' "$profile" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -199,6 +212,24 @@ jobs:
               'type == "object" and (.resources.core.limit | type == "number")' || probe_status=1
             exit "$probe_status"
           } 2>&1 | tee -a validate-settings.log
+      - name: Select shared Worker cache snapshot
+        id: select_worker_cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pages="$(
+            gh api "repos/$GITHUB_REPOSITORY/actions/caches" --paginate --slurp --method GET \
+              -F per_page=100 -f ref="$GITHUB_REF" -f key=worker-cache-
+          )"
+          key="$(
+            jq -er --arg ref "$GITHUB_REF" '
+              [.[] | .actions_caches[]
+               | select(.ref == $ref and (.key | test("\\Aworker-cache-[1-9][0-9]*\\z")))]
+              | max_by([.created_at, .id]) | .key // ""
+            ' <<< "$pages"
+          )"
+          printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
       - &create_handoff_directory
         name: Create fresh handoff directory
         run: mkdir -- "${HANDOFFS_DIR:?Handoff directory is missing}"
@@ -337,12 +368,29 @@ jobs:
           path: ${{ steps.batch.outputs.prepare_to_aggregate_handoff_path }}
           archive: true
           if-no-files-found: error
+      - name: Stage Prepare diagnostics for upload
+        if: ${{ !cancelled() && steps.identity.outputs.batch_id != '' }}
+        continue-on-error: true
+        env:
+          BATCH_ID: ${{ steps.identity.outputs.batch_id }}
+          DIAGNOSTIC_PATHS: |
+            settings.json
+            validate-settings.log
+            prepare.json
+            prepare.log
+        run: &stage_diagnostics |
+          set -eo pipefail
+          while IFS= read -r path; do
+            if [[ -f "$path" ]]; then
+              ln -- "$path" "$BATCH_ID-${path##*/}"
+            fi
+          done <<< "$DIAGNOSTIC_PATHS"
       - name: Upload run settings
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: settings.json
+          path: ${{ steps.identity.outputs.batch_id }}-settings.json
           archive: false
           if-no-files-found: ignore
       - name: Upload settings validation log
@@ -350,7 +398,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: validate-settings.log
+          path: ${{ steps.identity.outputs.batch_id }}-validate-settings.log
           archive: false
           if-no-files-found: ignore
       - name: Upload Prepare batch metadata
@@ -358,7 +406,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: prepare.json
+          path: ${{ steps.identity.outputs.batch_id }}-prepare.json
           archive: false
           if-no-files-found: ignore
       - name: Upload Prepare log
@@ -366,7 +414,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: prepare.log
+          path: ${{ steps.identity.outputs.batch_id }}-prepare.log
           archive: false
           if-no-files-found: ignore
 
@@ -396,8 +444,8 @@ jobs:
         env:
           PREPARED_BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
         run: |
-          if [[ "$PREPARED_BATCH_ID" != "batch-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT" ]]; then
-            echo "::error::Prepare did not run in this attempt. Choose Re-run all jobs."
+          if [[ "$PREPARED_BATCH_ID" != "batch-$CONFIG_NAME-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Prepare did not run for this profile and attempt. Choose Re-run all jobs."
             exit 1
           fi
       - uses: actions/checkout@v7
@@ -416,24 +464,20 @@ jobs:
           version: "0.13.9"
           enable-cache: true
           cache-dependency-glob: src/pipeline_run.py
-      # Prefer the prior attempt from the same workflow run when a rerun needs
-      # to resume DNS-only cache progress, then fall back to the broader
-      # config-wide lineage.
       - name: Restore Worker cache
         id: restore_worker_cache
+        if: ${{ needs.prepare_run.outputs.worker_cache_key != '' }}
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.MERGED_WORKER_CACHE_PATH }}
-          key: domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-${{ github.run_id }}-
-            domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-
+          key: ${{ needs.prepare_run.outputs.worker_cache_key }}
+          fail-on-cache-miss: true
       - name: Prepare Worker runtime cache
         id: prepare_worker_cache
         env:
           CACHE_HIT: ${{ steps.restore_worker_cache.outputs.cache-hit }}
-          CACHE_PRIMARY_KEY: ${{ steps.restore_worker_cache.outputs.cache-primary-key }}
           CACHE_MATCHED_KEY: ${{ steps.restore_worker_cache.outputs.cache-matched-key }}
+          CACHE_RESTORE_KEY: ${{ needs.prepare_run.outputs.worker_cache_key }}
         run: |
           set -eo pipefail
           for path in "$WORKER_CACHE_PATH" "$WORKER_CACHE_PATH-journal" "$WORKER_CACHE_PATH-wal" "$WORKER_CACHE_PATH-shm"; do
@@ -446,14 +490,19 @@ jobs:
             echo "::error::Restored Worker cache must be a regular file: $MERGED_WORKER_CACHE_PATH" >&2
             exit 1
           fi
+          if [[ -n "$CACHE_RESTORE_KEY" &&
+                ( "$CACHE_HIT" != true || "$CACHE_MATCHED_KEY" != "$CACHE_RESTORE_KEY" ||
+                  ! -f "$MERGED_WORKER_CACHE_PATH" ) ]]; then
+            echo "::error::Could not restore the selected Worker cache: $CACHE_RESTORE_KEY" >&2
+            exit 1
+          fi
           restored=false
           if [[ -f "$MERGED_WORKER_CACHE_PATH" ]]; then
             mv -- "$MERGED_WORKER_CACHE_PATH" "$WORKER_CACHE_PATH"
             restored=true
           fi
           echo "worker cache restore config=$CONFIG_NAME run_id=${{ github.run_id }} run_attempt=${{ github.run_attempt }}" | tee -a "${WORKER_CACHE_LOG_PATH}"
-          echo "worker cache primary_key=${CACHE_PRIMARY_KEY:-(none)}" | tee -a "${WORKER_CACHE_LOG_PATH}"
-          echo "worker cache restore_prefixes=domain-pipeline-runtime-cache-$CONFIG_NAME-${{ github.run_id }}-,domain-pipeline-runtime-cache-$CONFIG_NAME-" | tee -a "${WORKER_CACHE_LOG_PATH}"
+          echo "worker cache requested_key=${CACHE_RESTORE_KEY:-(none)}" | tee -a "${WORKER_CACHE_LOG_PATH}"
           echo "worker cache cache-hit=${CACHE_HIT}" | tee -a "${WORKER_CACHE_LOG_PATH}"
           echo "worker cache cache-matched-key=${CACHE_MATCHED_KEY:-(none)}" | tee -a "${WORKER_CACHE_LOG_PATH}"
           echo "worker cache runtime_path=$WORKER_CACHE_PATH restored=$restored" | tee -a "$WORKER_CACHE_LOG_PATH"
@@ -568,12 +617,21 @@ jobs:
             capture_public_address "ipv4" -4 "https://api.ipify.org"
             capture_public_address "ipv6" -6 "https://api6.ipify.org"
           } | tee -a "$WORKER_LOG_PATH"
+      - name: Stage Worker diagnostics for upload
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
+          DIAGNOSTIC_PATHS: |
+            ${{ env.WORKER_LOG_PATH }}
+            ${{ env.WORKER_CACHE_LOG_PATH }}
+        run: *stage_diagnostics
       - name: Upload Worker log
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ env.WORKER_LOG_PATH }}
+          path: ${{ needs.prepare_run.outputs.batch_id }}-${{ env.WORKER_LOG_PATH }}
           archive: false
           if-no-files-found: ignore
       - name: Upload Worker cache log
@@ -581,7 +639,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ env.WORKER_CACHE_LOG_PATH }}
+          path: ${{ needs.prepare_run.outputs.batch_id }}-${{ env.WORKER_CACHE_LOG_PATH }}
           archive: false
           if-no-files-found: ignore
 
@@ -590,9 +648,6 @@ jobs:
     needs:
       - prepare_run
       - run_workers
-    concurrency:
-      group: pipeline-publish-${{ needs.prepare_run.outputs.target_branch }}
-      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -702,21 +757,57 @@ jobs:
       - name: Inspect merged Worker cache
         id: inspect_merged_worker_cache
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
+        env:
+          CACHE_RESTORE_KEY: ${{ needs.prepare_run.outputs.worker_cache_key }}
         run: |
-          set -eo pipefail
+          set -euo pipefail
           merged_count="$(jq -er '.cache_merge_summary.merged_cache_count | numbers' aggregate.json)"
           should_save=false
+          cache_key=
           if [[ -s "$MERGED_WORKER_CACHE_PATH" && "$merged_count" != 0 ]]; then
             should_save=true
+            previous_key="${CACHE_RESTORE_KEY:-worker-cache-0}"
+            previous_seconds="${previous_key#worker-cache-}"
+            seconds="$(date +%s)"
+            if (( seconds == previous_seconds )); then
+              sleep 1
+              seconds="$(date +%s)"
+            fi
+            if (( seconds <= previous_seconds )); then
+              printf '::error::Cannot create a new Worker cache timestamp after %s\n' "$previous_key" >&2
+              exit 1
+            fi
+            cache_key="worker-cache-$seconds"
           fi
           echo "merged Worker cache: merged_cache_count=$merged_count should_save=$should_save" | tee -a "${AGGREGATE_LOG_PATH}"
           echo "should_save=$should_save" >> "$GITHUB_OUTPUT"
+          if [[ -n "$cache_key" ]]; then
+            printf 'cache_key=%s\n' "$cache_key" >> "$GITHUB_OUTPUT"
+          fi
       - name: Save merged Worker cache
-        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}
+        if: &save_merged_cache ${{ steps.aggregate_state.outputs.state == 'aggregated' && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.MERGED_WORKER_CACHE_PATH }}
-          key: domain-pipeline-runtime-cache-${{ env.CONFIG_NAME }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.inspect_merged_worker_cache.outputs.cache_key }}
+      - name: Confirm the merged Worker cache was saved
+        id: confirm_worker_cache
+        if: *save_merged_cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: ${{ steps.inspect_merged_worker_cache.outputs.cache_key }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/caches" --paginate --slurp --method GET \
+                 -F per_page=100 -f ref="$GITHUB_REF" -f key="$CACHE_KEY" |
+               jq -e --arg key "$CACHE_KEY" --arg ref "$GITHUB_REF" '
+                 any(.[] | .actions_caches[]; .key == $key and .ref == $ref)
+               ' > /dev/null; then
+            printf '::error::Could not confirm Worker cache %s on %s\n' "$CACHE_KEY" "$GITHUB_REF" \
+              | tee -a "$AGGREGATE_LOG_PATH" >&2
+            exit 1
+          fi
+          printf 'saved Worker cache: %s\n' "$CACHE_KEY" | tee -a "$AGGREGATE_LOG_PATH"
       - name: Validate publish candidate sizes
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
         env:
@@ -822,13 +913,16 @@ jobs:
           echo "=== Push published state complete ===" | tee -a "$aggregate_log"
       - name: Log aggregate artifact upload intent
         if: ${{ always() }}
+        env:
+          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
         run: |
           set -eo pipefail
           echo "=== Upload aggregate log artifact ===" | tee -a "${AGGREGATE_LOG_PATH}"
+          ln -- "$AGGREGATE_LOG_PATH" "$BATCH_ID-$AGGREGATE_LOG_PATH"
       - name: Upload aggregate log artifact
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ env.AGGREGATE_LOG_PATH }}
+          path: ${{ needs.prepare_run.outputs.batch_id }}-${{ env.AGGREGATE_LOG_PATH }}
           archive: false
           if-no-files-found: error

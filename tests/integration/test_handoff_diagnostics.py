@@ -191,8 +191,13 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
         step for step in steps
         if step.get("uses") == "actions/upload-artifact@v7" and step.get("continue-on-error")
     ]
+    stage = next(step for step in steps if step.get("name") == "Stage Prepare diagnostics for upload")
+    files = ["settings.json", "validate-settings.log", "prepare.json", "prepare.log"]
+    assert stage["env"]["DIAGNOSTIC_PATHS"].splitlines() == files
+    assert stage["continue-on-error"] is True
+    assert steps.index(stage) < steps.index(diagnostics[0])
     assert [step["with"]["path"] for step in diagnostics] == [
-        "settings.json", "validate-settings.log", "prepare.json", "prepare.log",
+        "${{ steps.identity.outputs.batch_id }}-" + name for name in files
     ]
     for step in diagnostics:
         assert step["if"] == "${{ !cancelled() }}"

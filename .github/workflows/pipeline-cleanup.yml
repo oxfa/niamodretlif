@@ -3,14 +3,14 @@ run-name: pipeline cleanup / ${{ github.run_id }}
 
 on:
   workflow_run:
-    workflows: ["Pipeline Block"]
+    workflows: ["Pipeline"]
     types:
       - completed
   workflow_dispatch:
 
 concurrency:
-  group: pipeline-cleanup
-  cancel-in-progress: false
+  group: worker-cache
+  queue: max
 
 permissions:
   actions: write
@@ -21,100 +21,38 @@ jobs:
     timeout-minutes: 15
     env:
       KEEP_COUNT: "2"
-      CACHE_PREFIXES: |
-        domain-pipeline-runtime-cache-block-
-        domain-pipeline-runtime-cache-direct-
-        codeql-overlay-base-database-
       WORKFLOW_HISTORY_FILES: |
-        pipeline-block.yml
-        pipeline-direct.yml
+        pipeline.yml
         pipeline-cleanup.yml
     steps:
-      - name: Delete stale pipeline-run and CodeQL caches
+      - name: Delete stale Worker and CodeQL caches
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -eo pipefail
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/caches"
+          caches_to_delete="$(
+            gh api "$endpoint" --paginate --slurp -F per_page=100 --method GET |
+              jq -c --argjson keep "$KEEP_COUNT" '
+                [.[] | .actions_caches[]] as $caches
+                | (
+                    ($caches
+                     | map(select(.key | test("\\Aworker-cache-[1-9][0-9]*\\z")))
+                     | group_by(.ref)[]
+                     | sort_by([.created_at, .id]) | reverse | .[1:][]),
+                    ($caches
+                     | map(select(.key | startswith("codeql-overlay-base-database-")))
+                     | sort_by([.created_at, .id]) | reverse | .[$keep:][])
+                  )
+              '
+          )"
 
-          api_root="${{ github.api_url }}/repos/${GITHUB_REPOSITORY}/actions/caches"
-          temp_dir="$(mktemp -d)"
-          trap 'rm -rf "${temp_dir}"' EXIT
-
-          all_caches_path="${temp_dir}/all-caches.json"
-          printf '[]\n' > "${all_caches_path}"
-
-          page=1
-          while :; do
-            response_path="${temp_dir}/page-${page}.json"
-            curl -fsSL \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "${api_root}?per_page=100&page=${page}" \
-              > "${response_path}"
-
-            page_count="$(jq '.actions_caches | length' "${response_path}")"
-            merged_path="${temp_dir}/merged-${page}.json"
-            jq -s 'add' "${all_caches_path}" <(jq '.actions_caches' "${response_path}") \
-              > "${merged_path}"
-            mv "${merged_path}" "${all_caches_path}"
-
-            if [ "${page_count}" -lt 100 ]; then
-              break
-            fi
-            page=$((page + 1))
-          done
-
-          echo "Loaded $(jq 'length' "${all_caches_path}") cache entries across ${page} page(s)."
-
-          total_deleted=0
-          while IFS= read -r prefix; do
-            [ -n "${prefix}" ] || continue
-
-            prefix_count="$(
-              jq --arg prefix "${prefix}" \
-                'map(select(.key | startswith($prefix))) | length' \
-                "${all_caches_path}"
-            )"
-            echo "Found ${prefix_count} cache entries for prefix=${prefix}"
-
-            prefix_deleted=0
-            while IFS= read -r encoded_row; do
-              [ -n "${encoded_row}" ] || continue
-
-              row_json="$(printf '%s' "${encoded_row}" | base64 --decode)"
-              cache_id="$(jq -r '.id' <<< "${row_json}")"
-              cache_key="$(jq -r '.key' <<< "${row_json}")"
-              created_at="$(jq -r '.created_at' <<< "${row_json}")"
-              last_accessed_at="$(jq -r '.last_accessed_at' <<< "${row_json}")"
-              size_in_bytes="$(jq -r '.size_in_bytes' <<< "${row_json}")"
-
-              echo \
-                "Deleting cache id=${cache_id} key=${cache_key} created_at=${created_at} last_accessed_at=${last_accessed_at} size_in_bytes=${size_in_bytes}"
-              curl -fsSL \
-                -X DELETE \
-                -H "Accept: application/vnd.github+json" \
-                -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                "${api_root}/${cache_id}"
-
-              prefix_deleted=$((prefix_deleted + 1))
-              total_deleted=$((total_deleted + 1))
-            done < <(
-              jq -r --arg prefix "${prefix}" --argjson keep "${KEEP_COUNT}" '
-                map(select(.key | startswith($prefix)))
-                | sort_by(.created_at)
-                | reverse
-                | .[$keep:]
-                | .[]
-                | @base64
-              ' "${all_caches_path}"
-            )
-
-            echo "Deleted ${prefix_deleted} stale caches for prefix=${prefix}"
-          done <<< "${CACHE_PREFIXES}"
-
-          echo "Deleted ${total_deleted} stale pipeline-run and CodeQL caches in total."
+          while IFS= read -r entry; do
+            [[ -n "$entry" ]] || continue
+            cache_id="$(jq -er '.id' <<< "$entry")"
+            echo "Deleting stale cache: $entry"
+            gh api "$endpoint/$cache_id" --method DELETE
+          done <<< "$caches_to_delete"
 
       - name: Delete stale pipeline workflow runs
         env:
@@ -183,7 +121,8 @@ jobs:
               total_deleted=$((total_deleted + 1))
             done < <(
               jq -r --argjson keep "${KEEP_COUNT}" '
-                sort_by(.created_at)
+                map(select(.status == "completed"))
+                | sort_by(.created_at)
                 | reverse
                 | .[$keep:]
                 | .[]

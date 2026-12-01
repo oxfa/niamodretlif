@@ -36,14 +36,13 @@ def test_prepare_imports_aggregate_output_policy(project_root: Path) -> None:
 @pytest.mark.parametrize(
     ("cache_hit", "matched_key", "restored", "collision"),
     [
-        ("true", "domain-pipeline-runtime-cache-block-123-2", True, None),
-        ("false", "domain-pipeline-runtime-cache-block-123-1", True, None),
+        ("true", "worker-cache-1796126400", True, None),
         ("", "", False, None),
-        ("true", "domain-pipeline-runtime-cache-block-123-2", True, "worker-cache.sqlite3"),
+        ("true", "worker-cache-1796126400", True, "worker-cache.sqlite3"),
         ("", "", False, "worker-cache.sqlite3-wal"),
-        ("true", "domain-pipeline-runtime-cache-block-123-2", True, "restored-symlink"),
+        ("true", "worker-cache-1796126400", True, "restored-symlink"),
     ],
-    ids=["exact", "fallback", "miss", "runtime-exists", "runtime-journal", "restored-symlink"],
+    ids=["exact", "miss", "runtime-exists", "runtime-journal", "restored-symlink"],
 )
 def test_prepare_worker_cache_moves_restore_and_logs_the_result(
     project_root: Path, tmp_path: Path, cache_hit: str, matched_key: str,
@@ -59,10 +58,10 @@ def test_prepare_worker_cache_moves_restore_and_logs_the_result(
     assert steps.index(prepare) == steps.index(restore) + 1
     for name, output in (
         ("CACHE_HIT", "cache-hit"),
-        ("CACHE_PRIMARY_KEY", "cache-primary-key"),
         ("CACHE_MATCHED_KEY", "cache-matched-key"),
     ):
         assert prepare["env"][name] == "${{ steps." + restore_id + ".outputs." + output + " }}"
+    assert prepare["env"]["CACHE_RESTORE_KEY"] == "${{ needs.prepare_run.outputs.worker_cache_key }}"
 
     source = tmp_path / "worker-cache-merged.sqlite3"
     destination = tmp_path / "worker-cache.sqlite3"
@@ -97,7 +96,7 @@ def test_prepare_worker_cache_moves_restore_and_logs_the_result(
             "WORKER_CACHE_LOG_PATH": str(log),
             "CONFIG_NAME": "block.preview",
             "CACHE_HIT": cache_hit,
-            "CACHE_PRIMARY_KEY": "resolved-primary-key",
+            "CACHE_RESTORE_KEY": matched_key,
             "CACHE_MATCHED_KEY": matched_key,
         },
         capture_output=True, text=True, check=False,
@@ -122,7 +121,7 @@ def test_prepare_worker_cache_moves_restore_and_logs_the_result(
                 assert connection.execute("SELECT name FROM fixture").fetchall() == [("restored",)]
         lines = log.read_text(encoding="utf-8").splitlines()
         assert "worker cache restore config=block.preview run_id=123 run_attempt=2" in lines
-        assert "worker cache primary_key=resolved-primary-key" in lines
+        assert f"worker cache requested_key={matched_key or '(none)'}" in lines
         assert f"worker cache cache-hit={cache_hit}" in lines
         assert f"worker cache cache-matched-key={matched_key or '(none)'}" in lines
         expected = str(restored).lower()
