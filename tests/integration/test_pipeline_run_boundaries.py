@@ -174,14 +174,33 @@ def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_ro
     assert not (workflows / "pipeline-block.yml").exists()
 
 
-@pytest.mark.parametrize("name", ["direct", "block"])
-def test_live_profiles_use_the_shared_processing_defaults(project_root: Path, name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "manual_files"),
+    [
+        (
+            "direct",
+            {
+                "manually_selected_for_filtered": "manual_inputs/manually_selected_for_filtered/direct.txt",
+                "manually_excluded_from_sources": "manual_inputs/manually_excluded_from_sources/direct.txt",
+                "manually_added": "manual_inputs/manually_added/direct.txt",
+            },
+        ),
+        (
+            "block",
+            {"manually_excluded_from_sources": "manual_inputs/manually_excluded_from_sources/block.txt"},
+        ),
+    ],
+)
+def test_live_profiles_configure_manual_files_and_use_shared_processing_defaults(
+    project_root: Path, name: str, manual_files: dict[str, str],
+) -> None:
     path = project_root / "config" / f"{name}.yaml"
     profile = yaml.safe_load(path.read_text())
-    assert "prepare" not in profile
+    assert profile["prepare"]["manual_inputs"] == manual_files
     assert "runtime" not in profile["worker"]
     effective = PipelineConfigLoader().load(path)
-    assert effective["manual_inputs"] == prepare_config.ManualInputsConfig().model_dump()
+    assert effective["manual_inputs"] == manual_files
+    assert all((project_root / file_path).is_file() for file_path in manual_files.values())
     assert effective["worker_runtime"] == WorkerRuntimeConfig().model_dump()
     assert {source["fetch"]["request_timeout"] for source in effective["sources"]} == {30.0}
 

@@ -156,7 +156,7 @@ class PipelineConfigLoader:
             "config_name": config_namespace,
             "config_path": str(config_path),
             "sources": sources,
-            "manual_inputs": config.prepare.manual_inputs.model_dump(),
+            "manual_inputs": config.prepare.manual_inputs.model_dump(exclude_none=True),
             "worker_runtime": config.worker.runtime.model_dump(),
             "output": config.aggregate.output.model_dump(),
         }

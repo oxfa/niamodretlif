@@ -25,8 +25,7 @@ sources:
 
 prepare:
   manual_inputs:
-    # Optional operator input files are named <config-stem>.txt inside each
-    # configurable category directory below.
+    # Paths are relative to the working directory. Omit unused categories.
     # Registrable manually_selected_for_filtered and manually_added entries use the
     # shared registrable-domain DNS result. A root review or unactionable outcome
     # takes precedence; an actionable root lets these manual routes bypass host
@@ -39,9 +38,9 @@ prepare:
     # entries whose parsed normalized target matches an operator entry are removed
     # before worker assignments and valid source-item mappings; non-matches are
     # silent no-ops. Excluded targets cannot re-enter through a manual route.
-    manually_selected_for_filtered: manual_inputs/manually_selected_for_filtered
-    manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources
-    manually_added: manual_inputs/manually_added
+    manually_selected_for_filtered: manual_inputs/manually_selected_for_filtered/direct.txt
+    manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources/direct.txt
+    manually_added: manual_inputs/manually_added/direct.txt
   defaults:
     fetch:
       # Network timeout, in seconds, for retrieving source content before the

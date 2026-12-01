@@ -280,23 +280,21 @@ def test_manual_loader_uses_the_same_automatic_format_and_conflict_checks(
     tmp_path: Path,
 ) -> None:
     """Manual loader uses the same automatic format and conflict checks."""
-    directories = {
-        "manually_added": "added",
-        "manually_excluded_from_sources": "excluded",
-        "manually_selected_for_filtered": "selected",
+    files = {
+        "manually_added": "added.rules",
+        "manually_excluded_from_sources": "excluded.conf",
+        "manually_selected_for_filtered": "selected.list",
     }
-    for directory in directories.values():
-        (tmp_path / directory).mkdir()
-    (tmp_path / "added" / "fixture.txt").write_text(
+    (tmp_path / files["manually_added"]).write_text(
         "[Adblock Plus 2.0]\n||Ads.Example.com^\nbare.example.net\n", encoding="utf-8"
     )
-    (tmp_path / "excluded" / "fixture.txt").write_text(
+    (tmp_path / files["manually_excluded_from_sources"]).write_text(
         "server=/X.Example.org/.Y.Example.org/#\n", encoding="utf-8"
     )
-    selected_path = tmp_path / "selected" / "fixture.txt"
+    selected_path = tmp_path / files["manually_selected_for_filtered"]
     selected_path.write_text("DOMAIN-SUFFIX,Chosen.Example.net\n", encoding="utf-8")
     loader = ManualInputLoader(source_root=tmp_path)
-    manual = loader.load("fixture", directories)
+    manual = loader.load(files)
     assert list(manual.manually_added_entries) == ["ads.example.com"]
     assert list(manual.manually_excluded_from_sources_entries) == [
         "x.example.org",
@@ -306,7 +304,7 @@ def test_manual_loader_uses_the_same_automatic_format_and_conflict_checks(
 
     selected_path.write_text("DOMAIN,ads.example.com\n", encoding="utf-8")
     with pytest.raises(ValueError, match="conflicts with manually selected file"):
-        loader.load("fixture", directories)
+        loader.load(files)
 
 
 def test_plain_comments_with_embedded_cosmetic_markers_remain_comments() -> None:

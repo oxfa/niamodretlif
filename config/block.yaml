@@ -17,6 +17,10 @@ sources:
         ip_location:
           enabled: false
 
+prepare:
+  manual_inputs:
+    manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources/block.txt
+
 worker:
   defaults:
     dns_query:

@@ -88,14 +88,6 @@ class PreparationState:
         return self.jobs[0]
 
 
-def _source_relative_label(source_root: Path, path: Path) -> str:
-    """Return a stable source-root-relative label for emitted source context."""
-    try:
-        return path.relative_to(source_root).as_posix()
-    except ValueError:
-        return path.resolve().relative_to(source_root.resolve()).as_posix()
-
-
 def _missing_manual_review_row(
     entry: DomainEntry, *, input_label: str
 ) -> dict[str, Any]:
@@ -149,9 +141,7 @@ class PreparationPlanner:
         state = PreparationState(
             jobs=jobs,
             source_jobs_by_id={job.source_id: job for job in jobs},
-            manual_inputs=self.manual_loader.load(
-                str(config["config_name"]), config["manual_inputs"]
-            ),
+            manual_inputs=self.manual_loader.load(config["manual_inputs"]),
             parser=DomainListParser(),
         )
 
@@ -290,6 +280,9 @@ class PreparationPlanner:
         return entries_by_source
 
     def _append_missing_manually_selected_rows(self, state: PreparationState) -> None:
+        input_label = state.manual_inputs.manually_selected_for_filtered_label
+        if input_label is None:
+            return
         for host, entry in sorted(
             state.manual_inputs.manually_selected_for_filtered_entries.items()
         ):
@@ -298,10 +291,7 @@ class PreparationPlanner:
             state.collections.terminal_rows.append(
                 _missing_manual_review_row(
                     entry,
-                    input_label=_source_relative_label(
-                        self.source_root,
-                        state.manual_inputs.manually_selected_for_filtered_path,
-                    ),
+                    input_label=input_label,
                 )
             )
 

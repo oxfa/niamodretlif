@@ -143,6 +143,18 @@ def test_valid_public_suffix_input_has_no_prepare_review_or_worker_route(
     assert not prepared.preparation_terminal_rows
 
 
+def test_unconfigured_manual_input_is_ignored_even_if_the_conventional_file_exists(
+    tmp_path: Path,
+) -> None:
+    existing = tmp_path / "manual_inputs/manually_selected_for_filtered/fixture.txt"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("unlisted.example.net\n", encoding="utf-8")
+    config = _config(tmp_path, [{"id": "source", "content": "ads.example.com\n"}])
+
+    prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
+    assert not prepared.preparation_terminal_rows
+
+
 def test_unmatched_public_suffix_manual_addition_stays_in_aggregate_inputs(
     tmp_path: Path,
 ) -> None:
@@ -150,9 +162,9 @@ def test_unmatched_public_suffix_manual_addition_stays_in_aggregate_inputs(
     config = _config(
         tmp_path,
         [{"id": "block", "content": "! comment\n"}],
+        manual_inputs={"manually_added": "operator-additions.list"},
     )
-    manual_path = tmp_path / "manual_inputs" / "manually_added" / "fixture.txt"
-    manual_path.parent.mkdir(parents=True)
+    manual_path = tmp_path / "operator-additions.list"
     manual_path.write_text("co.uk\n", encoding="utf-8")
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
@@ -168,16 +180,13 @@ def test_unmatched_public_suffix_manual_addition_stays_in_aggregate_inputs(
 
 def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> None:
     """An unmatched manual selection remains a prepare-owned review row."""
+    selection = "ops/selected.list"
     config = _config(
         tmp_path,
         [{"id": "block", "content": "! comment\n"}],
+        manual_inputs={"manually_selected_for_filtered": selection},
     )
-    manual_path = (
-        tmp_path
-        / "manual_inputs"
-        / "manually_selected_for_filtered"
-        / "fixture.txt"
-    )
+    manual_path = tmp_path / selection
     manual_path.parent.mkdir(parents=True)
     manual_path.write_text("manual.example.net\n", encoding="utf-8")
 
@@ -193,6 +202,7 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
     assert [row["host"] for row in prepared.preparation_terminal_rows] == [
         "manual.example.net"
     ]
+    assert prepared.preparation_terminal_rows[0]["source_input_label"] == selection
     state_root = tmp_path / "prepare"
     written = write_prepared_handoffs(PreparedBatchWriter(), batch, state_root=state_root)
     manifest_path = prepare_aggregate_handoff_path(state_root).as_posix()
@@ -223,10 +233,10 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
     host = "ads.example.com"
     rule = f"||{host}/path"
     config = _config(
-        tmp_path, [{"id": "block", "format": "adblock", "content": f"{rule}\n"}]
+        tmp_path, [{"id": "block", "format": "adblock", "content": f"{rule}\n"}],
+        manual_inputs={"manually_added": "operator-additions.list"},
     )
-    addition = tmp_path / "manual_inputs" / "manually_added" / "fixture.txt"
-    addition.parent.mkdir(parents=True)
+    addition = tmp_path / "operator-additions.list"
     addition.write_text(f"{host}\n", encoding="utf-8")
     inputs = PreparationPlanner(source_root=tmp_path).prepare_config(config)
     batch = PreparedBatchWriter().from_prepared_inputs(
@@ -324,14 +334,9 @@ def test_manual_route_ignores_host_and_ip_profile_differences(tmp_path: Path) ->
             downstream_source("one", "ads.example.com", 2.0),
             downstream_source("two", "ads.example.com", 4.0),
         ],
+        manual_inputs={"manually_selected_for_filtered": "selected.list"},
     )
-    manual_path = (
-        tmp_path
-        / "manual_inputs"
-        / "manually_selected_for_filtered"
-        / "fixture.txt"
-    )
-    manual_path.parent.mkdir(parents=True)
+    manual_path = tmp_path / "selected.list"
     manual_path.write_text("ads.example.com\n", encoding="utf-8")
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
@@ -348,21 +353,13 @@ def test_manual_selection_and_exclusion_conflict_remains_rejected(
     config = _config(
         tmp_path,
         [{"id": "block", "content": "ads.example.com\n"}],
+        manual_inputs={
+            "manually_selected_for_filtered": "selected.list",
+            "manually_excluded_from_sources": "excluded.list",
+        },
     )
-    selected_path = (
-        tmp_path
-        / "manual_inputs"
-        / "manually_selected_for_filtered"
-        / "fixture.txt"
-    )
-    excluded_path = (
-        tmp_path
-        / "manual_inputs"
-        / "manually_excluded_from_sources"
-        / "fixture.txt"
-    )
-    selected_path.parent.mkdir(parents=True)
-    excluded_path.parent.mkdir(parents=True)
+    selected_path = tmp_path / "selected.list"
+    excluded_path = tmp_path / "excluded.list"
     selected_path.write_text("shared.example.net\n", encoding="utf-8")
     excluded_path.write_text("shared.example.net\n", encoding="utf-8")
 
@@ -404,21 +401,18 @@ def test_prepare_only_batch_publishes_native_records_and_terminal_review(
     with_manual_review: bool,
 ) -> None:
     """Prepare only batch publishes native records and terminal review."""
+    manual_inputs = (
+        {"manually_selected_for_filtered": "selected.list"} if with_manual_review else None
+    )
     config = _config(
-        tmp_path, [{"id": "block", "format": "adblock", "content": "/example.*/\n"}]
+        tmp_path, [{"id": "block", "format": "adblock", "content": "/example.*/\n"}],
+        manual_inputs=manual_inputs,
     )
     config["output"]["filtered"].append(
         {"path": "output/filtered/native.txt", "format": "adblock"}
     )
     if with_manual_review:
-        selection = (
-            tmp_path
-            / "manual_inputs"
-            / "manually_selected_for_filtered"
-            / "fixture.txt"
-        )
-        selection.parent.mkdir(parents=True)
-        selection.write_text("manual.example.net\n", encoding="utf-8")
+        (tmp_path / "selected.list").write_text("manual.example.net\n", encoding="utf-8")
     prepare_root = tmp_path / "prepare"
     _write_prepare_only_batch(tmp_path, prepare_root, config)
     aggregate_root = tmp_path / "aggregate"

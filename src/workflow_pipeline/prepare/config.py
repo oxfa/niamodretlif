@@ -16,11 +16,11 @@ class FetchConfig(BaseModel, extra="forbid"):
 
 
 class ManualInputsConfig(BaseModel, extra="forbid"):
-    """Config-scoped directories for each operator-managed input category."""
+    """File paths for the configured operator input categories."""
 
-    manually_selected_for_filtered: str = "manual_inputs/manually_selected_for_filtered"
-    manually_excluded_from_sources: str = "manual_inputs/manually_excluded_from_sources"
-    manually_added: str = "manual_inputs/manually_added"
+    manually_selected_for_filtered: str | None = None
+    manually_excluded_from_sources: str | None = None
+    manually_added: str | None = None
 
     @field_validator(
         "manually_selected_for_filtered",
@@ -29,31 +29,29 @@ class ManualInputsConfig(BaseModel, extra="forbid"):
         mode="after",
     )
     @classmethod
-    def _validate_directory(cls, value: str, info: Any) -> str:
-        directory = value.strip()
-        path = PurePath(directory)
+    def _validate_file_path(cls, value: str | None, info: Any) -> str | None:
+        if value is None:
+            return None
+        file_path = value.strip()
+        path = PurePath(file_path)
         if (
-            directory in {"", "."}
-            or directory.endswith("/")
-            or "\\" in directory
+            file_path in {"", "."}
+            or file_path.endswith("/")
+            or "\\" in file_path
             or path.is_absolute()
             or ".." in path.parts
         ):
             raise ValueError(
-                f"manual_inputs.{info.field_name} must be a relative directory "
+                f"manual_inputs.{info.field_name} must be a relative file path "
                 "inside the repository"
             )
         return path.as_posix()
 
     @model_validator(mode="after")
-    def _validate_distinct_directories(self) -> "ManualInputsConfig":
-        directories = (
-            self.manually_selected_for_filtered,
-            self.manually_excluded_from_sources,
-            self.manually_added,
-        )
-        if len(set(directories)) != len(directories):
-            raise ValueError("manual_inputs category directories must be unique")
+    def _validate_distinct_files(self) -> "ManualInputsConfig":
+        paths = self.model_dump(exclude_none=True).values()
+        if len(set(paths)) != len(paths):
+            raise ValueError("manual_inputs category file paths must be unique")
         return self
 
 

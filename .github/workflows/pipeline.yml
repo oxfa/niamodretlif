@@ -14,8 +14,7 @@ permissions:
   contents: write
   actions: read
 
-# Optional operator files use Prepare's default manual-input directories.
-# Each category directory can contain direct.txt and block.txt.
+# Each profile declares its operator input files under prepare.manual_inputs.
 # manually_selected_for_filtered and manually_added require actionable
 # delegation before routing to filtered: NS records exist, NS NODATA, NS
 # NXDOMAIN with same-owner SOA, or NS retry-exhausted with same-owner SOA.
