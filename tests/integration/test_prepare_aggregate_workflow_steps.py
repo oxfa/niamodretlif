@@ -176,9 +176,9 @@ def test_prepare_takes_the_count_and_supplies_the_matrix_roster(jobs: dict[str, 
     steps = {step.get("id"): step for step in prepare["steps"]}
     identity = "${{ steps.identity.outputs.batch_id }}"
     assert prepare["outputs"]["batch_id"] == identity
-    assert steps["batch"]["env"] == {
-        "WORKER_COUNT": "${{ steps.validate.outputs.worker_count }}",
-    }
+    assert steps["batch"]["env"]["WORKER_COUNT"] == (
+        "${{ steps.validate.outputs.worker_count }}"
+    )
     assert prepare["outputs"]["worker_ids_json"] == "${{ steps.batch.outputs.worker_ids_json }}"
     assert jobs["run_workers"]["strategy"]["matrix"]["worker_id"] == (
         "${{ fromJSON(needs.prepare_run.outputs.worker_ids_json) }}"

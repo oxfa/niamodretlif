@@ -233,10 +233,18 @@ jobs:
       - &create_handoff_directory
         name: Create fresh handoff directory
         run: mkdir -- "${HANDOFFS_DIR:?Handoff directory is missing}"
+      - name: Cache the Public Suffix List between Prepare runs
+        id: public_suffix_cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/psl-cache/workflow-pipeline/public_suffix_list.dat
+          key: pipeline-psl-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pipeline-psl-v1-
       - name: Build committed batch state
         id: batch
         env:
           WORKER_COUNT: ${{ steps.validate.outputs.worker_count }}
+          XDG_CACHE_HOME: ${{ runner.temp }}/psl-cache
         run: |
           set -eo pipefail
           {

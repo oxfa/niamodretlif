@@ -42,6 +42,19 @@ def test_stages_share_output_policy_without_reverse_imports(project_root: Path) 
 CACHE_KEY = "worker-cache-1796126400"
 
 
+def test_hosted_prepare_reuses_the_runtime_public_suffix_cache(project_root: Path) -> None:
+    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["prepare_run"]["steps"]
+    batch_index = next(index for index, step in enumerate(steps) if step.get("id") == "batch")
+    cache_steps = [step for step in steps[:batch_index] if step.get("id") == "public_suffix_cache"]
+    assert len(cache_steps) == 1
+    cache_step = cache_steps[0]
+    assert cache_step["uses"].startswith("actions/cache@")
+    base = steps[batch_index]["env"]["XDG_CACHE_HOME"]
+    assert cache_step["with"]["path"] == f"{base}/workflow-pipeline/public_suffix_list.dat"
+    assert cache_step["with"]["key"].startswith(cache_step["with"]["restore-keys"])
+
+
 @pytest.mark.parametrize(
     ("requested_key", "matched_key", "collision", "error"),
     [
