@@ -159,29 +159,48 @@ def test_config_callers_supply_only_the_profile_path_and_worker_count(
     assert job["with"] == {"config_path": f"config/{profile}.yaml", "worker_count": 18}
     assert job["secrets"] == "inherit"
     assert not job.get("needs")
-    assert not job.get("if")
     reusable = yaml.safe_load((workflows / "_pipeline-run.yml").read_text())
     assert set(reusable[True]["workflow_call"]["inputs"]) == {
         "config_path", "worker_count", "worker_log_level", "aggregate_log_level",
     }
 
 
-def test_scheduled_direct_dispatches_block_only_after_a_successful_run(
+def test_block_runs_manually_or_after_successful_scheduled_direct_runs(
     project_root: Path,
 ) -> None:
-    """Verify scheduled direct dispatches block only after a successful run."""
+    """Verify Block gates processing on the origin and conclusion of Direct runs."""
     workflows = project_root / ".github/workflows"
     direct = yaml.safe_load((workflows / "pipeline-direct.yml").read_text())
     block = yaml.safe_load((workflows / "pipeline-block.yml").read_text())
     assert direct[True] == {"schedule": [{"cron": "0 20 * * *"}], "workflow_dispatch": None}
-    assert block[True] == {"workflow_dispatch": None}
-    assert set(direct["jobs"]) == {"run_pipeline", "dispatch_block"}
+    assert set(direct["jobs"]) == {"run_pipeline"}
+    assert "if" not in direct["jobs"]["run_pipeline"]
+    assert block[True] == {
+        "workflow_dispatch": None,
+        "workflow_run": {"workflows": [direct["name"]], "types": ["completed"]},
+    }
     assert set(block["jobs"]) == {"run_pipeline"}
-    dispatch = direct["jobs"]["dispatch_block"]
-    assert dispatch["needs"] == "run_pipeline"
-    assert dispatch["if"] == "${{ success() && github.event_name == 'schedule' }}"
     assert direct["permissions"]["actions"] == "read"
-    assert dispatch["permissions"] == {"actions": "write"}
+    should_run_block = (
+        "github.event_name == 'workflow_dispatch' || "
+        "(github.event.workflow_run.event == 'schedule' && "
+        "github.event.workflow_run.conclusion == 'success')"
+    )
+    assert block["jobs"]["run_pipeline"]["if"] == "${{ " + should_run_block + " }}"
+    assert block["run-name"] == (
+        "${{ (" + should_run_block + ") && format('pipeline block / {0}', github.run_id) || "
+        "format('pipeline block skipped / {0}', github.run_id) }}"
+    )
+
+
+def test_cleanup_skips_block_runs_that_did_not_start_processing(project_root: Path) -> None:
+    """Keep manual Cleanup and cleanup after Block processing, including failures."""
+    cleanup = yaml.safe_load((project_root / ".github/workflows/pipeline-cleanup.yml").read_text())
+    assert "workflow_dispatch" in cleanup[True]
+    assert cleanup["jobs"]["cleanup"]["if"] == (
+        "${{ github.event_name == 'workflow_dispatch' || "
+        "!startsWith(github.event.workflow_run.display_title, 'pipeline block skipped / ') }}"
+    )
 
 
 def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_root: Path) -> None:

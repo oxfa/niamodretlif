@@ -17,6 +17,9 @@ permissions:
 
 jobs:
   cleanup:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+      !startsWith(github.event.workflow_run.display_title, 'pipeline block skipped / ') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -70,12 +73,13 @@ jobs:
             [ -n "${workflow_file}" ] || continue
 
             workflow_runs_path="${temp_dir}/${workflow_file}-runs.json"
+            headers_path="${temp_dir}/${workflow_file}-headers.txt"
             printf '[]\n' > "${workflow_runs_path}"
 
             page=1
             while :; do
               response_path="${temp_dir}/${workflow_file}-page-${page}.json"
-              curl -fsSL \
+              curl -fsSL -D "${headers_path}" \
                 -H "Accept: application/vnd.github+json" \
                 -H "Authorization: Bearer ${GITHUB_TOKEN}" \
                 -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -97,9 +101,78 @@ jobs:
             workflow_run_count="$(jq 'length' "${workflow_runs_path}")"
             echo "Found ${workflow_run_count} workflow runs for workflow=${workflow_file}"
 
+            protected_ids='[]'
+            confirmed_skipped_ids='null'
+            cleanup_requests_left=0
+            if [ "${workflow_file}" = "pipeline-cleanup.yml" ]; then
+              # Look up jobs only if completed Cleanup runs could be pruned.
+              completed_ids="$(jq -r --argjson keep "${KEEP_COUNT}" '
+                map(select(.status == "completed"))
+                | select(length > $keep)
+                | sort_by(.created_at, .run_number)
+                | reverse
+                | .[].id
+              ' "${workflow_runs_path}")"
+              if [ -n "${completed_ids}" ]; then
+                if ! cleanup_requests_left="$(awk '
+                  tolower($1) == "x-ratelimit-remaining:" {
+                    remaining = $2
+                    sub(/\r$/, "", remaining)
+                  }
+                  END {
+                    if (remaining !~ /^[0-9]+$/) exit 1
+                    print remaining
+                  }
+                ' "${headers_path}")"; then
+                  echo "Cleanup history response is missing a valid API request budget" >&2
+                  exit 1
+                fi
+              fi
+              # Reserve half of the remaining requests for pruning.
+              job_requests_left=$((cleanup_requests_left / 2))
+              executed_ids=()
+              skipped_ids=()
+              while IFS= read -r run_id; do
+                [ -n "${run_id}" ] || continue
+                if [ "${job_requests_left}" -le 0 ]; then
+                  # An uninspected run may be one of the two newest that executed.
+                  confirmed_skipped_ids="$(jq -cn '$ARGS.positional' --args "${skipped_ids[@]}")"
+                  break
+                fi
+                job_result="$(
+                  GH_TOKEN="${GITHUB_TOKEN}" gh api \
+                    "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" \
+                    --method GET -f filter=all -F per_page=100 --paginate --slurp |
+                    jq -er '
+                      select(length > 0)
+                      | [length, any(.[].jobs[];
+                        .name == "cleanup" and .conclusion != "skipped"
+                        and any(.steps[]?; (.started_at // "") != ""))]
+                      | @tsv
+                    '
+                )"
+                IFS=$'\t' read -r job_requests ran <<< "${job_result}"
+                job_requests_left=$((job_requests_left - job_requests))
+                cleanup_requests_left=$((cleanup_requests_left - job_requests))
+                if [ "${ran}" = "true" ]; then
+                  executed_ids+=("${run_id}")
+                  if [ "${#executed_ids[@]}" -ge "${KEEP_COUNT}" ]; then
+                    break
+                  fi
+                else
+                  skipped_ids+=("${run_id}")
+                fi
+              done <<< "${completed_ids}"
+              protected_ids="$(jq -cn '$ARGS.positional' --args "${executed_ids[@]}")"
+            fi
+
             workflow_deleted=0
             while IFS= read -r encoded_row; do
               [ -n "${encoded_row}" ] || continue
+              if [[ "${workflow_file}" == "pipeline-cleanup.yml" && "${workflow_deleted}" -ge "${cleanup_requests_left}" ]]; then
+                echo "Deferring remaining Cleanup deletions to a later run"
+                break
+              fi
 
               row_json="$(printf '%s' "${encoded_row}" | base64 --decode)"
               run_id="$(jq -r '.id' <<< "${row_json}")"
@@ -121,12 +194,18 @@ jobs:
               workflow_deleted=$((workflow_deleted + 1))
               total_deleted=$((total_deleted + 1))
             done < <(
-              jq -r --argjson keep "${KEEP_COUNT}" '
+              jq -r --arg workflow "${workflow_file}" --argjson keep "${KEEP_COUNT}" \
+                --argjson protected "${protected_ids}" --argjson skipped "${confirmed_skipped_ids}" '
                 map(select(.status == "completed"))
-                | sort_by(.created_at)
+                | group_by((.display_title // "") | startswith("pipeline block skipped / "))
+                | .[]
+                | sort_by(.created_at, (if $workflow == "pipeline-cleanup.yml" then .run_number else null end))
                 | reverse
                 | .[$keep:]
                 | .[]
+                | select((.id | tostring) as $id
+                    | ($protected | index($id)) == null
+                      and ($skipped == null or ($skipped | index($id)) != null))
                 | @base64
               ' "${workflow_runs_path}"
             )

@@ -37,14 +37,3 @@ jobs:
       # PIPELINE_RUN_MAX_PARALLEL_WORKERS can lower the concurrency limit.
       worker_count: 18
     secrets: inherit
-  dispatch_block:
-    needs: run_pipeline
-    if: ${{ success() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - name: Start Pipeline Block
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pipeline-block.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

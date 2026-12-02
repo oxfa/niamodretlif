@@ -203,39 +203,23 @@ def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
     assert sorted((tmp_path / "deleted-ids").read_text().splitlines()) == ["1", "3", "5"]
 
 
-@pytest.mark.parametrize("exit_code", [0, 69])
-def test_scheduled_dispatch_requests_block_on_the_direct_ref(
-    project_root: Path, tmp_path: Path, exit_code: int,
+@pytest.mark.parametrize(
+    ("scenario", "cleanup_deletions", "expected_lookups"),
+    [
+        ("newer-skipped", ["23", "21"], ["26", "25", "24", "23", "22"]),
+        ("lookup-failure", [], ["26", "25", "24"]),
+        ("tied-executed", ["23", "21"], ["26", "25", "24", "23", "22"]),
+        ("tied-skipped", ["23"], ["26", "25", "23"]),
+        ("no-candidates", [], []),
+        ("budget-before-executed", ["26"], ["28", "27", "26"]),
+        ("budget-after-executed", ["26", "25", "24"], ["28", "27"]),
+    ],
+)
+def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
+    project_root: Path, tmp_path: Path, scenario: str, cleanup_deletions: list[str],
+    expected_lookups: list[str],
 ) -> None:
-    """Verify scheduled dispatch requests block on the direct ref."""
-    job = _load_job(project_root, "pipeline-direct.yml", "dispatch_block")
-    assert len(job["steps"]) == 1
-    step = job["steps"][0]
-    assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
-    gh = tmp_path / "gh"
-    gh.write_text(
-        "#!/bin/bash\n"
-        '[[ $GH_TOKEN == test-token ]] || exit 90\n'
-        "printf '%s\\n' \"$@\" >> dispatch-args\n"
-        'exit "$DISPATCH_EXIT_CODE"\n'
-    )
-    gh.chmod(0o700)
-    result = _run_step(
-        tmp_path, step["run"], GITHUB_REF_NAME="release/lists",
-        GH_TOKEN="test-token", DISPATCH_EXIT_CODE=str(exit_code),
-    )
-    assert result.returncode == exit_code, result.stderr
-    assert (tmp_path / "dispatch-args").read_text().splitlines() == [
-        "workflow", "run", "pipeline-block.yml",
-        "--repo", "example/pipeline", "--ref", "release/lists",
-    ]
-
-
-def test_run_history_cleanup_retains_two_completed_runs_per_profile_and_preserves_active_runs(
-    project_root: Path, tmp_path: Path
-) -> None:
-    """Verify run history cleanup retains two completed runs per profile and preserves active runs.
-    """
+    """Preserve completed work alongside existing retention and active runs."""
     cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
     step = next(
         step for step in cleanup["steps"] if step["name"] == "Delete stale pipeline workflow runs"
@@ -247,20 +231,117 @@ def test_run_history_cleanup_retains_two_completed_runs_per_profile_and_preserve
         )
     ]
     (tmp_path / "direct-runs.json").write_text(json.dumps({"workflow_runs": records}))
+    skipped = [
+        {
+            "id": index + 10, "status": status, "created_at": f"2026-12-{index:02d}T00:00:00Z",
+            "display_title": f"pipeline block skipped / {index + 10}",
+        }
+        for index, status in enumerate(["completed", "completed", "completed", "queued"], start=6)
+    ]
     (tmp_path / "block-runs.json").write_text(
-        json.dumps({"workflow_runs": [dict(record, id=record["id"] + 10) for record in records]})
+        json.dumps({"workflow_runs": [dict(r, id=r["id"] + 10) for r in records] + skipped})
     )
+    constrained_budget = scenario.startswith("budget-")
+    active_run = 29 if constrained_budget else 27
+    cleanup_records = [
+        {
+            "id": run_id,
+            "run_number": run_id - 12,
+            "status": "in_progress" if run_id == active_run else "completed",
+            "conclusion": None if run_id == active_run else "success",
+            "created_at": f"2026-12-{run_id:02d}T00:00:00Z",
+            "display_title": f"pipeline cleanup / {run_id}",
+        }
+        for run_id in range(active_run, 20, -1)
+    ]
+    if scenario == "tied-executed":
+        cleanup_records[-1]["created_at"] = cleanup_records[-2]["created_at"]
+    elif scenario == "tied-skipped":
+        cleanup_records = [record for record in cleanup_records if record["id"] in (27, 26, 25, 23)]
+        cleanup_records[-1]["created_at"] = cleanup_records[-2]["created_at"]
+    elif scenario == "no-candidates":
+        cleanup_records = [record for record in cleanup_records if record["id"] in (27, 24, 22)]
+    (tmp_path / "cleanup-runs.json").write_text(json.dumps({"workflow_runs": cleanup_records}))
+    skipped_job = {"name": "cleanup", "conclusion": "skipped", "steps": []}
+    started_step = {"name": "Set up job", "started_at": "2026-12-22T00:00:00Z"}
+    skipped_page = {"jobs": [skipped_job]}
+    executed_page = {"jobs": [{"name": "cleanup", "conclusion": "success", "steps": [started_step]}]}
+    completed_pages = {
+        21: [executed_page],
+        22: [executed_page],
+        23: [skipped_page],
+        24: [skipped_page, {"jobs": [
+            {"name": "cleanup", "conclusion": "failure", "steps": [started_step]},
+        ]}],
+        25: [{"jobs": [{"name": "cleanup", "conclusion": "cancelled", "steps": []}]}],
+        26: [skipped_page],
+    }
+    if scenario == "budget-before-executed":
+        completed_pages.update({24: [skipped_page], 27: [skipped_page], 28: [skipped_page]})
+    elif scenario == "budget-after-executed":
+        completed_pages.update({27: [executed_page], 28: [skipped_page, executed_page]})
+    for run_id, pages in completed_pages.items():
+        (tmp_path / f"jobs-{run_id}.json").write_text(json.dumps(pages))
+    (tmp_path / "requests-remaining").write_text("6\n" if constrained_budget else "1000\n")
+    (tmp_path / "request-budget").write_text(
+        """consume_requests() {
+    local remaining
+    read -r remaining < requests-remaining
+    if (( remaining < $1 )); then
+        echo "primary rate limit exceeded" >&2
+        return 69
+    fi
+    printf '%s\n' "$((remaining - $1))" > requests-remaining
+}
+"""
+    )
+    gh = tmp_path / "gh"
+    gh.write_text(
+        """#!/bin/bash
+set -eu
+source ./request-budget
+[[ "$GH_TOKEN" == test-token && "$1" == api ]] || exit 90
+[[ "$2" =~ ^repos/example/pipeline/actions/runs/([0-9]+)/jobs$ ]] || exit 91
+run_id="${BASH_REMATCH[1]}"
+[[ "${*:3}" == '--method GET -f filter=all -F per_page=100 --paginate --slurp' ]] || exit 92
+printf '%s\n' "$run_id" >> jobs-list-calls
+if [[ "$FAIL_LOOKUP" == true && "$run_id" == 24 ]]; then
+    echo "jobs request failed" >&2
+    exit 69
+fi
+jobs_path="jobs-$run_id.json"
+consume_requests "$(jq 'length' "$jobs_path")"
+cat "$jobs_path"
+"""
+    )
+    gh.chmod(0o700)
     curl = tmp_path / "curl"
     curl.write_text(
         """#!/bin/bash
+set -eu
+source ./request-budget
 case "${!#}" in
   */workflows/pipeline-direct.yml/runs[?]*) cat direct-runs.json ;;
   */workflows/pipeline-block.yml/runs[?]*) cat block-runs.json ;;
   */workflows/pipeline-cleanup.yml/runs[?]*)
     printf '%s\n' "${!#}" >> cleanup-list-calls
-    printf '{"workflow_runs":[]}\n'
+    for ((index = 1; index < $#; index++)); do
+        if [[ "${!index}" == -D ]]; then
+            index=$((index + 1))
+            printf 'HTTP/2 200\r\nx-ratelimit-remaining: %s\r\n\r\n' \
+                "$(cat requests-remaining)" > "${!index}"
+            break
+        fi
+    done
+    cat cleanup-runs.json
     ;;
-  */actions/runs/*) printf '%s\n' "${!#}" >> deleted-runs ;;
+  */actions/runs/*)
+    url="${!#}"
+    if (( ${url##*/} >= 21 )); then
+        consume_requests 1
+    fi
+    printf '%s\n' "$url" >> deleted-runs
+    ;;
   *) exit 90 ;;
 esac
 """
@@ -271,13 +352,20 @@ esac
         step["run"].replace("${{ github.api_url }}", "https://example.invalid"),
         GITHUB_TOKEN="test-token",
         TMPDIR=str(tmp_path),
+        FAIL_LOOKUP="true" if scenario in ("lookup-failure", "no-candidates") else "false",
         **cleanup["env"],
     )
-    assert result.returncode == 0, result.stderr
+    if scenario == "lookup-failure":
+        assert result.returncode != 0
+        assert "jobs request failed" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
     assert (tmp_path / "deleted-runs").read_text().splitlines() == [
-        "https://example.invalid/repos/example/pipeline/actions/runs/1",
-        "https://example.invalid/repos/example/pipeline/actions/runs/11",
+        f"https://example.invalid/repos/example/pipeline/actions/runs/{run_id}"
+        for run_id in ["1", "11", "16", *cleanup_deletions]
     ]
+    lookups_path = tmp_path / "jobs-list-calls"
+    assert (lookups_path.read_text().splitlines() if lookups_path.exists() else []) == expected_lookups
     assert (tmp_path / "cleanup-list-calls").read_text().splitlines() == [
         "https://example.invalid/repos/example/pipeline/actions/workflows/"
         "pipeline-cleanup.yml/runs?per_page=100&page=1",
