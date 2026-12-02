@@ -254,8 +254,7 @@ worker:
 
 aggregate:
   output:
-    # All publish output paths are configured explicitly and relative to the
-    # repository root.
+    # All publish output paths are relative to Aggregate's --publish-output-dir.
     filtered:
       - path: output/filtered/domain-pipeline.txt
         format: plain

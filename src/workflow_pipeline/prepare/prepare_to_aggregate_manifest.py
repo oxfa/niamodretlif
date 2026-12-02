@@ -74,7 +74,7 @@ class ManuallyAddedDomain(PrepareAggregateModel):
 
 
 class AggregateOutputSpec(PrepareAggregateModel):
-    """Repo-relative aggregate output/cache/log paths."""
+    """Filtered, unactionable, and review paths relative to the publish directory."""
 
     filtered: list[FilteredOutputSpec] = Field(min_length=1)
     unactionable: str
