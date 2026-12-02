@@ -23,13 +23,14 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from workflow_pipeline.aggregate.config import validate_unique_output_paths
-from workflow_pipeline.prepare.config_namespace import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.prepare.output_config import validate_unique_output_paths
+from workflow_pipeline.worker.handoff_identity import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.prepare.source_items import (
     SourceItemHandoff,
     validate_source_records,
 )
 from workflow_pipeline.prepare.sources.parser import DomainListParser
+from workflow_pipeline.worker.public_suffix import PublicSuffixSnapshot, use_public_suffix_snapshot
 
 
 def _validate_publish_path(value: str, *, field_name: str) -> str:
@@ -137,6 +138,7 @@ class PrepareAggregateManifest(PrepareAggregateModel):
     """Persisted prepare-to-aggregate JSON data handoff."""
 
     config_name: str
+    public_suffix_snapshot: PublicSuffixSnapshot
     aggregate_output_spec: AggregateOutputSpec
     worker_ids: list[StrictStr]
     excluded_source_hosts: list[str]
@@ -157,15 +159,16 @@ class PrepareAggregateManifest(PrepareAggregateModel):
 
     def replay_sources(self) -> SourceItemHandoff:
         """Reparse the validated records and check standalone additions."""
-        result = SourceItemHandoff.from_records(
-            sources=self.source_metadata,
-            records=self.source_records,
-            diagnostics=self.source_diagnostics,
-        ).replay(set(self.excluded_source_hosts))
-        validate_standalone_manual_additions(
-            result, self.manually_added_domains, self.excluded_source_hosts
-        )
-        return result
+        with use_public_suffix_snapshot(self.public_suffix_snapshot):
+            result = SourceItemHandoff.from_records(
+                sources=self.source_metadata,
+                records=self.source_records,
+                diagnostics=self.source_diagnostics,
+            ).replay(set(self.excluded_source_hosts))
+            validate_standalone_manual_additions(
+                result, self.manually_added_domains, self.excluded_source_hosts
+            )
+            return result
 
     @field_validator("excluded_source_hosts")
     @classmethod

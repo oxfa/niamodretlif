@@ -1,10 +1,34 @@
-"""Shared prepare-owned runtime stage concurrency models."""
+"""Stage concurrency fields and constraints shared by Worker input boundaries."""
 
 from __future__ import annotations
 
 import math
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator
+from pydantic_core import PydanticCustomError
+
+NONPOSITIVE_STAGE_COUNT_ERROR = "nonpositive_stage_concurrency_count"
+
+
+def _require_positive_stage_count(value: int) -> int:
+    if value < 1:
+        raise PydanticCustomError(
+            NONPOSITIVE_STAGE_COUNT_ERROR,
+            "runtime stage concurrency counts must be >= 1",
+        )
+    return value
+
+
+StageConcurrencyCount = Annotated[int, AfterValidator(_require_positive_stage_count)]
+
+
+class RuntimeStageConcurrencyMinimums(BaseModel, extra="forbid"):
+    """Effective concurrency counts with a consumer for every stage."""
+
+    delegation: StageConcurrencyCount
+    host_resolution: StageConcurrencyCount
+    ip_location: StageConcurrencyCount
 
 
 class RuntimeStageConcurrencyAdaptiveConfig(BaseModel):

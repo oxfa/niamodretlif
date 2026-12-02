@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     load_worker_aggregate_manifest,
 )
@@ -12,6 +13,7 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 def _failure(**changes):
     return json.dumps({
         "worker_id": "worker-1", "conclusion": "failure",
+        "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
         "failure_reason": "fixture error", **changes,
     })
 
@@ -22,6 +24,15 @@ def test_terminal_failure_schema(tmp_path):
     result = load_worker_aggregate_manifest(handoff, worker_id="worker-1")
     assert result.conclusion == "failure"
     assert result.failure_reason == "fixture error"
+
+
+def test_terminal_failure_requires_the_public_suffix_digest(tmp_path):
+    handoff = tmp_path / "result.json"
+    payload = json.loads(_failure())
+    payload.pop("public_suffix_snapshot_sha256", None)
+    handoff.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="public_suffix_snapshot_sha256"):
+        load_worker_aggregate_manifest(handoff, worker_id="worker-1")
 
 
 @pytest.mark.parametrize("changes", [

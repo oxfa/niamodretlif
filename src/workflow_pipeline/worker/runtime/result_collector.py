@@ -3,30 +3,21 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import asdict
-from typing import TYPE_CHECKING, Any
 
-from workflow_pipeline.prepare.prepare_to_worker_manifest import PreparedRuntimeMetadata
+from workflow_pipeline.worker.assignment_manifest import PreparedRuntimeMetadata
+from workflow_pipeline.worker.runtime.contracts import (
+    CompletedInputDomainResult,
+    RegistrableDomainResult,
+)
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
+    DelegationResultRow,
+    HostResolutionResultRow,
+    IPLocationPolicyRow,
+    IPLocationResultRow,
+    InputDomainResultRow,
+    RegistrableDomainResultRow,
     WorkerDomainResultsEnvelope,
 )
-
-if TYPE_CHECKING:
-    from workflow_pipeline.worker.runtime.contracts import (
-        CompletedInputDomainResult,
-        RegistrableDomainResult,
-    )
-
-
-def _json_value(value: Any) -> Any:
-    """Return JSON-compatible values from nested runtime evidence dataclasses."""
-    if hasattr(value, "__dataclass_fields__"):
-        return asdict(value)
-    if isinstance(value, dict):
-        return {key: _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    return value
 
 
 class WorkerResultCollector:
@@ -66,14 +57,16 @@ class WorkerResultCollector:
         self.counts[f"route_code_{result.route_code}"] += 1
         self.counts[f"route_{result.route}"] += 1
 
-    def _result_envelope(self) -> dict[str, Any]:
-        """Return the canonical two-collection worker result payload."""
+    def finish(self) -> WorkerDomainResultsEnvelope:
+        """Project observed results into the closed handoff schema and verify coverage."""
         root_rows = [
-            {
-                "registrable_domain": result.registrable_domain,
-                "disposition": result.disposition,
-                "delegation_result": _json_value(result.delegation_result),
-            }
+            RegistrableDomainResultRow(
+                registrable_domain=result.registrable_domain,
+                disposition=result.disposition,
+                delegation_result=DelegationResultRow.model_validate(
+                    result.delegation_result, from_attributes=True
+                ),
+            )
             for result in sorted(
                 self.root_results.values(), key=lambda row: row.registrable_domain
             )
@@ -85,34 +78,36 @@ class WorkerResultCollector:
         ):
             evidence = result.evidence
             input_rows.append(
-                {
-                    "input_domain": result.entry.host,
-                    "registrable_domain": result.entry.registrable_domain,
-                    "route": result.route,
-                    "route_code": result.route_code,
-                    "route_reason": result.route_reason,
-                    "host_resolution_results": [
-                        _json_value(host_result)
+                InputDomainResultRow(
+                    input_domain=result.entry.host,
+                    registrable_domain=result.entry.registrable_domain,
+                    route=result.route,
+                    route_code=result.route_code,
+                    route_reason=result.route_reason,
+                    host_resolution_results=[
+                        HostResolutionResultRow.model_validate(
+                            host_result, from_attributes=True
+                        )
                         for host_result in evidence.host_resolution_results
                     ],
-                    "ip_location_results": [
-                        _json_value(location_result)
+                    ip_location_results=[
+                        IPLocationResultRow.model_validate(
+                            location_result, from_attributes=True
+                        )
                         for location_result in evidence.ip_location_results
                     ],
-                    "ip_location_policy": (
-                        _json_value(evidence.ip_location_policy)
+                    ip_location_policy=(
+                        IPLocationPolicyRow.model_validate(
+                            evidence.ip_location_policy, from_attributes=True
+                        )
                         if evidence.ip_location_policy is not None
                         else None
                     ),
-                }
+                )
             )
-        return {
-            "registrable_domain_results": root_rows,
-            "input_domain_results": input_rows,
-        }
-
-    def finish(self) -> WorkerDomainResultsEnvelope:
-        result = WorkerDomainResultsEnvelope.model_validate(self._result_envelope())
+        result = WorkerDomainResultsEnvelope(
+            registrable_domain_results=root_rows, input_domain_results=input_rows
+        )
         validate_assignment_coverage(self._assignment, result)
         return result
 

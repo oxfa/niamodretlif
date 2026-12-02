@@ -16,9 +16,9 @@ from tests.support.handoff_test_support import (
     write_prepared_batch,
 )
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.worker.assignment_manifest import (
     PreparedRuntimeMetadata,
-    load_prepare_worker_manifest,
+    load_prepare_worker_assignment,
 )
 
 
@@ -52,7 +52,7 @@ def test_prepare_worker_downloads_populated_and_empty_assignments(
         )
         assert simulate_handoff_download(upload, target.parent) == target
         assert _handoff_files(target.parent) == {Path(target.name): produced[Path(upload.name)]}
-        manifest = load_prepare_worker_manifest(target)
+        manifest = load_prepare_worker_assignment(target)
         assert manifest.worker_id == worker_id
         assert manifest == manifests[worker_id]
         _assert_worker_assignment(manifest.prepared_metadata, roots)
@@ -102,7 +102,7 @@ def test_prepare_worker_loader_rejects_invalid_manifest(
     path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match=error):
-        load_prepare_worker_manifest(path)
+        load_prepare_worker_assignment(path)
 
 
 @pytest.mark.parametrize(

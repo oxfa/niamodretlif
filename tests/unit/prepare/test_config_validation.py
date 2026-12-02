@@ -9,7 +9,7 @@ from unittest.mock import Mock, call
 import pytest
 from pydantic import BaseModel
 
-from workflow_pipeline.aggregate.config import FilteredOutputConfig
+from workflow_pipeline.prepare.output_config import FilteredOutputConfig
 from workflow_pipeline.prepare.pipeline_config import (
     PipelineConfigLoader,
     RawPipelineConfig,

@@ -8,7 +8,7 @@ import os
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -19,7 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.pipeline_run.settings import require_numbered_worker_id
+from workflow_pipeline.worker.handoff_identity import require_numbered_worker_id
 from workflow_pipeline.worker.cache.repository import CacheSnapshot
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
@@ -214,6 +214,9 @@ class WorkerAggregateManifest(WorkerAggregateModel):
 
     worker_id: StrictStr
     conclusion: Literal["success", "failure"]
+    public_suffix_snapshot_sha256: Annotated[
+        StrictStr, Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    ]
     registrable_domain_results: list[RegistrableDomainResultRow] = Field(
         default_factory=list
     )
@@ -223,13 +226,13 @@ class WorkerAggregateManifest(WorkerAggregateModel):
 
     @model_validator(mode="after")
     def _validate_conclusion(self) -> "WorkerAggregateManifest":
-        identity = {"worker_id", "conclusion"}
+        identity = {"worker_id", "conclusion", "public_suffix_snapshot_sha256"}
         if self.conclusion == "failure":
             if self.model_fields_set != identity | {"failure_reason"} or not (
                 self.failure_reason and self.failure_reason.strip()
             ):
                 raise ValueError(
-                    "failed worker result requires only its failure reason"
+                    "failed worker result requires only its identity, PSL digest and failure reason"
                 )
         else:
             if self.model_fields_set != identity | {

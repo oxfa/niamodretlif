@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import Executor
-from typing import Any
 
-from workflow_pipeline.worker.delegation.lookup import DelegationResult
-from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
+from workflow_pipeline.worker.delegation.lookup import DelegationChecker, DelegationResult
+from workflow_pipeline.worker.host_resolution.lookup import (
+    HostResolutionChecker,
+    HostResolutionResult,
+)
 from workflow_pipeline.worker.ip_location.providers import (
     IPLocationProvider,
     IPLocationResult,
@@ -15,7 +17,7 @@ from workflow_pipeline.worker.ip_location.providers import (
 
 
 async def lookup_delegation_async(
-    checker: Any,
+    checker: DelegationChecker,
     domain: str,
     *,
     executor: Executor | None = None,
@@ -26,7 +28,7 @@ async def lookup_delegation_async(
 
 
 async def lookup_host_resolution_async(
-    checker: Any,
+    checker: HostResolutionChecker,
     host: str,
     *,
     executor: Executor | None = None,

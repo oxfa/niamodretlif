@@ -18,6 +18,7 @@ from tests.support.handoff_test_support import (
     simulate_handoff_download,
     write_prepared_handoffs,
 )
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
@@ -210,6 +211,7 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
     payload = json.loads((state_root / manifest_path).read_text(encoding="utf-8"))
     assert payload == {
         "config_name": "fixture",
+        "public_suffix_snapshot": fixture_public_suffix_snapshot(),
         "excluded_source_hosts": [],
         "output": config["output"],
         "preparation_terminal_rows": prepared.preparation_terminal_rows,

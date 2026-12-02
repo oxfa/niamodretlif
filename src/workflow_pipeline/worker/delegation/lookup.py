@@ -26,6 +26,7 @@ from workflow_pipeline.worker.dns_query.lookup import (
     dns_stage_retry_backoff_base_seconds,
     dns_stage_timeout,
 )
+from workflow_pipeline.worker.routing import delegation_is_actionable
 
 logger = logging.getLogger(__name__)
 
@@ -134,12 +135,7 @@ class DelegationResult:
     @property
     def actionable(self) -> bool:
         """Return whether the domain is delegated and currently actionable."""
-        return self.status in {
-            "ns_records_exist",
-            "ns_nodata",
-            "ns_nxdomain_soa_exists",
-            "ns_retry_exhausted_soa_exists",
-        }
+        return delegation_is_actionable(self.status)
 
 
 @dataclasses.dataclass(frozen=True)

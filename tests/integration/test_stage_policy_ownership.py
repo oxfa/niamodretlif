@@ -12,18 +12,24 @@ from pathlib import Path
 import pytest
 import yaml
 
-def test_prepare_imports_aggregate_output_policy(project_root: Path) -> None:
-    # A fresh interpreter exercises the Prepare-first import order.
+
+def test_stages_share_output_policy_without_reverse_imports(project_root: Path) -> None:
+    # A fresh interpreter makes dependencies loaded by each entry point observable.
     result = subprocess.run(
         [
             sys.executable,
             "-EB",
             "-c",
-            "from workflow_pipeline.prepare import prepare_to_aggregate_manifest\n"
-            "from workflow_pipeline.aggregate import config\n"
-            "assert config.validate_unique_output_paths.__module__ == config.__name__\n"
+            "import sys\n"
+            "from workflow_pipeline.worker.runtime import runner\n"
+            "assert 'workflow_pipeline.prepare' not in sys.modules\n"
+            "assert 'workflow_pipeline.pipeline_run' not in sys.modules\n"
+            "from workflow_pipeline.prepare import pipeline_config, prepare_to_aggregate_manifest\n"
+            "assert 'workflow_pipeline.aggregate' not in sys.modules\n"
+            "from workflow_pipeline.prepare import output_config\n"
+            "assert pipeline_config.AggregateConfig is output_config.AggregateConfig\n"
             "assert prepare_to_aggregate_manifest.validate_unique_output_paths "
-            "is config.validate_unique_output_paths\n",
+            "is output_config.validate_unique_output_paths\n",
         ],
         cwd=project_root / "src",
         capture_output=True,

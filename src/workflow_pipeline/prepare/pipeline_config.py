@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from workflow_pipeline.aggregate.config import AggregateConfig
+from workflow_pipeline.prepare.output_config import AggregateConfig
 from workflow_pipeline.prepare.config import (
     PrepareConfig,
     PrepareSourceSettings,
@@ -16,7 +16,7 @@ from workflow_pipeline.prepare.config import (
     register_source_id,
     validate_enabled_sources,
 )
-from workflow_pipeline.prepare.config_namespace import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.worker.handoff_identity import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.worker.config import WorkerConfig, WorkerSourceSettings
 
 try:

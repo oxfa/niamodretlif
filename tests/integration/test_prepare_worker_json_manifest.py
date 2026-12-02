@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
@@ -21,13 +22,14 @@ from workflow_pipeline.prepare.models import (
     PreparedManualRouting,
     PreparedRootPlan,
 )
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.worker.public_suffix import current_public_suffix_snapshot
+from workflow_pipeline.worker.assignment_manifest import (
     PreparedDelegationProfile,
     PreparedRuntimeMetadata,
     PrepareWorkerManifest,
     WorkerRuntimeHostResolutionProfile,
     WorkerRuntimeIpLocationProfile,
-    load_prepare_worker_manifest,
+    load_prepare_worker_assignment,
     write_prepare_worker_handoff,
 )
 from workflow_pipeline.worker.profiles import (
@@ -95,6 +97,7 @@ def test_projection_and_json_round_trip(
 
     def build(mapping):
         request = WorkerManifestBuildRequest(
+            public_suffix_snapshot=current_public_suffix_snapshot(),
             config_name=config["config_name"],
             runtime=config["worker_runtime"],
             worker_ids=list(roots),
@@ -164,14 +167,16 @@ def _assert_manifest_round_trip(
     assert set(payload) == {
         "worker_id",
         "config_name",
+        "public_suffix_snapshot",
         "runtime_spec",
         "prepared_metadata",
     }
     assert payload["worker_id"] == manifest.worker_id
+    assert payload["public_suffix_snapshot"] == fixture_public_suffix_snapshot()
     metadata = payload["prepared_metadata"]
     assert set(metadata["delegation_roots"]) == set(expected_roots)
     _assert_projected_metadata(metadata, expected_roots)
-    assert load_prepare_worker_manifest(path) == manifest
+    assert load_prepare_worker_assignment(path) == manifest
 
 
 def _assert_projected_metadata(
@@ -297,6 +302,7 @@ def test_loader_rejects_missing_effective_settings(
     )
     worker_id = "worker-01"
     request = WorkerManifestBuildRequest(
+        public_suffix_snapshot=current_public_suffix_snapshot(),
         config_name=config["config_name"],
         runtime=config["worker_runtime"],
         worker_ids=[worker_id],
@@ -307,12 +313,12 @@ def test_loader_rejects_missing_effective_settings(
     assert json.loads(path.read_bytes())["runtime_spec"] == {
         "runtime": config["worker_runtime"]
     }
-    assert load_prepare_worker_manifest(path) == prepared
+    assert load_prepare_worker_assignment(path) == prepared
 
     _remove_manifest_field(path, field)
 
     with pytest.raises(ValueError, match=rf"{re.escape(field)}: field is required"):
-        load_prepare_worker_manifest(path)
+        load_prepare_worker_assignment(path)
 
 
 def _remove_manifest_field(path: Path, field: str) -> None:

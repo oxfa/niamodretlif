@@ -14,7 +14,7 @@ from workflow_pipeline.worker.runtime.contracts import (
 )
 
 if TYPE_CHECKING:
-    from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+    from workflow_pipeline.worker.assignment_manifest import (
         PreparedRuntimeMetadata,
     )
 

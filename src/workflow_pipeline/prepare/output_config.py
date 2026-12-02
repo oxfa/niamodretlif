@@ -1,4 +1,4 @@
-"""Published output settings owned by Aggregate."""
+"""Publish settings shared by Prepare and Aggregate."""
 
 from __future__ import annotations
 

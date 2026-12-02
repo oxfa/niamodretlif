@@ -16,6 +16,7 @@ from tests.support.handoff_test_support import (
     write_prepare_aggregate_fixture,
     write_prepare_worker_fixture,
 )
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
     write_worker_aggregate_manifest,
@@ -204,6 +205,7 @@ def test_worker_upload_uses_emitted_handoff_path(
     worker_id = "worker-03"
     canonical = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
+            public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
             worker_id=worker_id, conclusion="failure",
             failure_reason="stale result",
         ),

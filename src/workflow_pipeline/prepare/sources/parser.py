@@ -56,10 +56,9 @@ import subprocess
 from collections.abc import MutableMapping
 from enum import Enum
 from functools import lru_cache
-from pathlib import Path
 from typing import Iterable, Iterator, Optional, Set
 
-import publicsuffix2
+from workflow_pipeline.worker import domain_names
 
 log = logging.getLogger(__name__)
 
@@ -121,15 +120,6 @@ def validate_ecmascript_regex(pattern: str) -> bool:
         return False
     raise RuntimeError(
         "Node.js ECMAScript regular-expression validator returned unexpected output"
-    )
-
-
-@lru_cache(maxsize=1)
-def _full_public_suffix_list() -> publicsuffix2.PublicSuffixList:
-    """Return the project-owned full PSL snapshot, including PRIVATE rules."""
-    suffix_list_path = Path(__file__).with_name("public_suffix_list.dat")
-    return publicsuffix2.PublicSuffixList(
-        suffix_list_path.read_text(encoding="utf-8").splitlines()
     )
 
 
@@ -220,36 +210,6 @@ class ParsedSourceFile:
     lines: tuple[ParsedSourceLine, ...]
 
 
-class DomainSyntax:
-    """Shared domain syntax and normalization helpers for source-format handlers."""
-
-    domain_regex = re.compile(
-        r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))+$"
-    )
-    single_label_regex = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
-
-    def normalize(self, host: str) -> str:
-        """Return a lowercase ASCII domain token or an empty string."""
-        host = host.lower().rstrip(".")
-        try:
-            return host.encode("idna").decode("ascii")
-        except UnicodeError:
-            return ""
-
-    def is_valid_syntax(self, domain: str) -> bool:
-        """Return whether a normalized domain has valid label structure."""
-        if len(domain) > 253 or not domain:
-            return False
-        return bool(
-            self.domain_regex.match(domain) or self.single_label_regex.match(domain)
-        )
-
-    def looks_like_domain(self, value: str) -> bool:
-        """Return whether a raw token normalizes to a valid domain."""
-        normalized = self.normalize(value)
-        return bool(normalized) and self.is_valid_syntax(normalized)
-
-
 class SourceFormatHandler:
     """Recognize and extract source records under a single grammar."""
 
@@ -260,14 +220,14 @@ class SourceFormatHandler:
         """Classify blanks and comments in a stripped source line."""
         return not value or value.startswith(self.comment_prefixes)
 
-    def parse_syntax(self, line: str, syntax: DomainSyntax) -> SourceItemSyntax | None:
+    def parse_syntax(self, line: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
         """Return ignored, recognized, or invalid syntax for a physical line."""
         value = line.strip()
         if self.is_ignored(value):
             return None
         return self._parse_record(value, syntax) or _UNRECOGNIZED_SOURCE_ITEM
 
-    def _parse_record(self, value: str, syntax: DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
         """Return the structural parse when the record belongs to this grammar."""
         raise NotImplementedError
 
@@ -282,7 +242,7 @@ class DnsmasqFormatHandler(SourceFormatHandler):
     format = InputFileFormat.DNSMASQ
     source_record_pattern = DNSMASQ_SERVER_PATTERN
 
-    def _parse_record(self, value: str, syntax: DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
         if DNSMASQ_DIRECTIVE_PATTERN.match(value) is None:
             return None
         invalid = SourceItemSyntax(
@@ -325,7 +285,7 @@ class AdblockFormatHandler(SourceFormatHandler):
             )
         return super().is_ignored(value)
 
-    def _parse_record(self, value: str, syntax: DomainSyntax) -> SourceItemSyntax:
+    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax:
         if value == self.metadata_header:
             return SourceItemSyntax(
                 item_kind="metadata",
@@ -350,7 +310,7 @@ class AdblockFormatHandler(SourceFormatHandler):
         return self._parse_network_filter(value, pattern_and_options, syntax)
 
     def _parse_network_filter(
-        self, original: str, pattern_and_options: str, syntax: DomainSyntax
+        self, original: str, pattern_and_options: str, syntax: domain_names.DomainSyntax
     ) -> SourceItemSyntax:
         if not pattern_and_options or any(char.isspace() for char in pattern_and_options):
             return SourceItemSyntax(
@@ -380,7 +340,7 @@ class AdblockFormatHandler(SourceFormatHandler):
         return self._parse_network_target(original, pattern, syntax)
 
     def _parse_network_target(
-        self, original: str, pattern: str, syntax: DomainSyntax
+        self, original: str, pattern: str, syntax: domain_names.DomainSyntax
     ) -> SourceItemSyntax:
         item_kind = "exception_network_filter" if original.startswith("@@") else "network_filter"
         anchored_host = self._anchored_host_pattern(pattern)
@@ -445,7 +405,7 @@ class AdblockFormatHandler(SourceFormatHandler):
         )
 
     def _parse_cosmetic(
-        self, value: str, marker: str, syntax: DomainSyntax
+        self, value: str, marker: str, syntax: domain_names.DomainSyntax
     ) -> SourceItemSyntax:
         scope, selector = value.split(marker, 1)
         if not selector:
@@ -516,7 +476,7 @@ class AdblockFormatHandler(SourceFormatHandler):
             values = value.split("|")
             if any(not part for part in values):
                 return f"empty_adblock_modifier_value:{name}"
-            syntax = DomainSyntax()
+            syntax = domain_names.DomainSyntax()
             if any(not syntax.looks_like_domain(
                 scope.removeprefix("~") if name == "domain" else scope
             ) for scope in values):
@@ -559,7 +519,7 @@ class HostsFormatHandler(SourceFormatHandler):
 
     format = InputFileFormat.HOSTS
 
-    def _parse_record(self, value: str, syntax: DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
         parts = value.partition("#")[0].split()
         if len(parts) < 2 or not self._is_valid_hosts_address(parts[0]):
             return None
@@ -591,7 +551,7 @@ class PlainFormatHandler(SourceFormatHandler):
 
     format = InputFileFormat.PLAIN
 
-    def _parse_record(self, value: str, syntax: DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
         if not syntax.looks_like_domain(value):
             return None
         return SourceItemSyntax(
@@ -613,7 +573,7 @@ class SurgeRuleSetFormatHandler(SourceFormatHandler):
         "SRC-PORT", "SUBNET", "URL-REGEX", "USER-AGENT",
     }
 
-    def _parse_record(self, value: str, syntax: DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
         rule_type, separator, host = value.partition(",")
         if not separator:
             return None
@@ -636,7 +596,7 @@ class SurgeDomainSetFormatHandler(SourceFormatHandler):
     format = InputFileFormat.SURGE_DOMAIN_SET
     comment_prefixes = ("#", "!", "//")
 
-    def _parse_record(self, value: str, syntax: DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
         host = value.removeprefix(".")
         if not syntax.looks_like_domain(host):
             return None
@@ -657,7 +617,7 @@ class DomainListParser:
 
     def __init__(self) -> None:
         """Initialize source-format handlers and shared syntax helpers."""
-        self.syntax = DomainSyntax()
+        self.syntax = domain_names.DomainSyntax()
         self._directive_handlers = (
             DnsmasqFormatHandler(),
             SurgeRuleSetFormatHandler(),
@@ -925,8 +885,10 @@ class DomainListParser:
                     )
                 )
                 continue
-            public_suffix_parts = self._public_suffix_parts(normalized)
-            if public_suffix_parts is None:
+            suffix_parts = domain_names.public_suffix_parts(
+                normalized, snapshot=self.syntax.public_suffix_snapshot
+            )
+            if suffix_parts is None:
                 parsed_targets.append(
                     ParsedSourceTarget(
                         host=normalized,
@@ -936,7 +898,7 @@ class DomainListParser:
                     )
                 )
                 continue
-            _public_suffix, registrable_domain = public_suffix_parts
+            _public_suffix, registrable_domain = suffix_parts
             parsed_targets.append(
                 ParsedSourceTarget(
                     host=normalized,
@@ -952,20 +914,3 @@ class DomainListParser:
             error_reason=item.error_reason,
             is_simple_positive_adblock_rule=item.is_simple_positive_adblock_rule,
         )
-
-    def _public_suffix_parts(self, normalized: str) -> tuple[str, str | None] | None:
-        """Return strict PSL suffix and nullable registrable domain."""
-        try:
-            public_suffix_list = _full_public_suffix_list()
-            public_suffix = public_suffix_list.get_tld(normalized, strict=True)
-            root = public_suffix_list.get_sld(normalized, strict=True)
-        except (ValueError, TypeError) as exc:
-            log.debug("Skipped (publicsuffix2 error for %r): %s", normalized, exc)
-            return None
-
-        if public_suffix is None:
-            log.debug("Skipped (no strict public suffix match): %s", normalized)
-            return None
-        suffix = str(public_suffix)
-        registrable_domain = None if normalized == suffix else root
-        return suffix, None if registrable_domain is None else str(registrable_domain)

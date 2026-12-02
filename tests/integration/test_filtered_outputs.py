@@ -19,9 +19,10 @@ from tests.support.handoff_test_support import (
     parsed_source_fixture,
     prepared_source_fixture,
 )
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import validated_worker_assignment
 from tests.support.worker_result_support import actionable_root_row, filtered_input_row
-from workflow_pipeline.aggregate.config import OutputConfig
+from workflow_pipeline.prepare.output_config import OutputConfig
 from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
@@ -45,6 +46,7 @@ from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
 )
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainEntry, DomainListParser
+from workflow_pipeline.worker.public_suffix import current_public_suffix_snapshot
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
@@ -109,6 +111,7 @@ def _successful_worker(worker_id: str, *, inputs: tuple[str, ...]) -> WorkerAggr
     return WorkerAggregateManifest.model_validate({
         "worker_id": worker_id,
         "conclusion": "success",
+        "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
         "registrable_domain_results": [actionable_root_row()] if inputs else [],
         "input_domain_results": [filtered_input_row(host) for host in inputs],
         "cache": None,
@@ -506,6 +509,7 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
     )
     manual_entry = DomainEntry(host="co.uk", registrable_domain=None)
     prepared_inputs = PreparedInputSet(
+        public_suffix_snapshot=current_public_suffix_snapshot(),
         config={
             "config_name": "block",
             "sources": [{"id": "block", "enabled": True}],
@@ -694,6 +698,7 @@ def test_additional_filtered_outputs_are_not_sent_to_worker_runtime(
     entry = DomainEntry(host="ads.example.com", registrable_domain="example.com")
     manifests = WorkerAssignmentPlanner().build_worker_manifests(
         WorkerManifestBuildRequest(
+            public_suffix_snapshot=current_public_suffix_snapshot(),
             config_name=config["config_name"],
             runtime=config["worker_runtime"],
             worker_ids=["worker-1"],

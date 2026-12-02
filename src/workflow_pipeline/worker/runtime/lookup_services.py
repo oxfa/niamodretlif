@@ -5,7 +5,9 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+from collections import Counter
 from collections.abc import Callable, Mapping
+from concurrent.futures import Executor
 from typing import Any
 
 import requests
@@ -20,8 +22,12 @@ from workflow_pipeline.worker.cache.requests import (
     IpLocationCacheIdentity,
     IpLocationCacheWriteRequest,
 )
-from workflow_pipeline.worker.delegation.lookup import DelegationResult
-from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
+from workflow_pipeline.worker.cache.service import AsyncCacheService, WorkerCacheBundle
+from workflow_pipeline.worker.delegation.lookup import DelegationChecker, DelegationResult
+from workflow_pipeline.worker.host_resolution.lookup import (
+    HostResolutionChecker,
+    HostResolutionResult,
+)
 from workflow_pipeline.worker.ip_location.providers import (
     IP_LOCATION_STATUS_CACHE_HIT,
     IPLocationResult,
@@ -54,6 +60,19 @@ _NON_CACHEABLE_DELEGATION_STATUSES = frozenset(
 
 
 @dataclasses.dataclass(frozen=True)
+class RuntimeCacheResources:
+    """Cache handles and counters shared by Worker lookups."""
+
+    bundle: WorkerCacheBundle
+    stats: Counter[str] = dataclasses.field(default_factory=Counter)
+
+    @property
+    def reader(self) -> AsyncCacheService:
+        """Return the reader shared by the lookup services."""
+        return self.bundle.reader
+
+
+@dataclasses.dataclass(frozen=True)
 class IpLocationCachePartition:
     """Cache hits and unique misses for one IP-location lookup."""
 
@@ -81,18 +100,20 @@ class RuntimeDNSCacheLookupService:
     def __init__(
         self,
         *,
-        cache_resources: Any,
-        dns_executors: Any,
+        cache_resources: RuntimeCacheResources,
+        delegation_executor: Executor | None,
+        host_resolution_executor: Executor | None,
         busy_state: BusyStateRecorder,
     ) -> None:
         self.cache_resources = cache_resources
-        self.dns_executors = dns_executors
+        self.delegation_executor = delegation_executor
+        self.host_resolution_executor = host_resolution_executor
         self.busy_state = busy_state
 
     async def lookup_delegation_root_once(
         self,
         *,
-        checker: Any,
+        checker: DelegationChecker,
         registrable_domain: str,
         resolver_key: str,
         cache_ttl_days: Mapping[str, int],
@@ -112,13 +133,13 @@ class RuntimeDNSCacheLookupService:
             result = await lookup_delegation_async(
                 checker,
                 registrable_domain,
-                executor=self.dns_executors.delegation,
+                executor=self.delegation_executor,
             )
         if result.status in _NON_CACHEABLE_DELEGATION_STATUSES:
             return result
         ttl_days = cache_ttl_days["actionable" if result.actionable else "unactionable"]
         async with self.busy_state.track(BusyReason.CACHE_WRITE_QUEUE_PUT):
-            await self.cache_resources.bundle.writers[0].enqueue(
+            await self.cache_resources.bundle.delegation_writer.enqueue(
                 DelegationCacheWriteRequest(
                     identity=CacheIdentity(
                         name=result.domain,
@@ -136,7 +157,7 @@ class RuntimeDNSCacheLookupService:
     async def lookup_host_resolution(
         self,
         *,
-        checker: Any,
+        checker: HostResolutionChecker,
         host: str,
         resolver_key: str,
         cache_ttl_days: Mapping[str, int],
@@ -161,7 +182,7 @@ class RuntimeDNSCacheLookupService:
             result = await lookup_host_resolution_async(
                 checker,
                 host,
-                executor=self.dns_executors.host_resolution,
+                executor=self.host_resolution_executor,
             )
         if result.status in {"timeout", "servfail", "unknown"}:
             return result
@@ -169,7 +190,7 @@ class RuntimeDNSCacheLookupService:
         if ttl_days <= 0:
             return result
         async with self.busy_state.track(BusyReason.CACHE_WRITE_QUEUE_PUT):
-            await self.cache_resources.bundle.writers[1].enqueue(
+            await self.cache_resources.bundle.host_resolution_writer.enqueue(
                 HostResolutionCacheWriteRequest(
                     identity=CacheIdentity(
                         name=result.host,
@@ -193,7 +214,7 @@ class RuntimeIpLocationService:
     def __init__(
         self,
         *,
-        cache_resources: Any,
+        cache_resources: RuntimeCacheResources,
         provider_builder: Callable[..., Any] = build_ip_location_provider,
     ) -> None:
         self.cache_resources = cache_resources
@@ -307,7 +328,7 @@ class RuntimeIpLocationService:
         for result in fetched_results:
             if not result.usable or result.status == IP_LOCATION_STATUS_CACHE_HIT:
                 continue
-            await self.cache_resources.bundle.writers[2].enqueue(
+            await self.cache_resources.bundle.ip_location_writer.enqueue(
                 IpLocationCacheWriteRequest(
                     identity=IpLocationCacheIdentity(
                         provider=provider_name,

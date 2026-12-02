@@ -12,11 +12,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from workflow_pipeline.worker.cache.repository import CacheRepository
-from workflow_pipeline.worker.cache.service import (
-    CacheBundle,
-    build_cache_bundle,
-)
-from workflow_pipeline.worker.delegation.lookup import DelegationResult
+from workflow_pipeline.worker.cache.service import WorkerCacheBundle
+from workflow_pipeline.worker.delegation.lookup import DelegationChecker, DelegationResult
 from workflow_pipeline.worker.dns_query.query_coordinator import (
     DNSQueryCoordinatorState,
 )
@@ -59,6 +56,7 @@ from workflow_pipeline.worker.runtime.contracts import (
 from workflow_pipeline.worker.runtime.dns_factory import RuntimeDNSCheckerFactory
 from workflow_pipeline.worker.runtime.loading import RuntimeItemLoader
 from workflow_pipeline.worker.runtime.lookup_services import (
+    RuntimeCacheResources,
     RuntimeDNSCacheLookupService,
     RuntimeIpLocationService,
 )
@@ -78,7 +76,7 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 )
 
 if TYPE_CHECKING:
-    from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+    from workflow_pipeline.worker.assignment_manifest import (
         PreparedRuntimeMetadata,
     )
 
@@ -140,19 +138,6 @@ class RuntimeInputContext:
 
     config: dict[str, Any]
     prepared_metadata: PreparedRuntimeMetadata
-
-
-@dataclasses.dataclass(frozen=True)
-class RuntimeCacheResources:
-    """Runtime cache handles and counters."""
-
-    bundle: CacheBundle
-    stats: Counter[str] = dataclasses.field(default_factory=Counter)
-
-    @property
-    def reader(self) -> Any:
-        """Return the cache reader facade."""
-        return self.bundle.reader
 
 
 @dataclasses.dataclass(frozen=True)
@@ -327,12 +312,15 @@ class PipelineExecutor:
         cache_path = Path(cache_file)
         cache = CacheRepository.load(cache_path)
         cache.close()
-        cache_bundle = build_cache_bundle(cache_path)
+        cache_bundle = WorkerCacheBundle(cache_path)
         self._resources = RuntimeWorkerResources(
             cache=RuntimeCacheResources(bundle=cache_bundle),
             writer=WorkerResultCollector(assignment=prepared_metadata),
             dns_coordinator_state=DNSQueryCoordinatorState(),
             busy_state=BusyStateRecorder(),
+        )
+        self._dns_factory = RuntimeDNSCheckerFactory(
+            coordinator_state=self._resources.dns_coordinator_state
         )
         stage_concurrency = _runtime_stage_concurrency_counts(stage_payload)
         concurrency_settings = _runtime_stage_concurrency_settings(
@@ -360,7 +348,8 @@ class PipelineExecutor:
         self._lookup_services = RuntimeLookupServices(
             dns_cache=RuntimeDNSCacheLookupService(
                 cache_resources=self._resources.cache,
-                dns_executors=self._dns_executors,
+                delegation_executor=self._dns_executors.delegation,
+                host_resolution_executor=self._dns_executors.host_resolution,
                 busy_state=self.busy_state,
             ),
             ip_location=RuntimeIpLocationService(
@@ -381,11 +370,6 @@ class PipelineExecutor:
     def prepared_metadata(self) -> PreparedRuntimeMetadata:
         """Return validated prepared worker metadata."""
         return self._input_context.prepared_metadata
-
-    @property
-    def cache_bundle(self) -> CacheBundle:
-        """Return runtime cache writer and reader resources."""
-        return self._resources.cache.bundle
 
     @property
     def cache_stats(self) -> Counter[str]:
@@ -437,12 +421,7 @@ class PipelineExecutor:
         self, delegation_profile: Mapping[str, Any], registrable_domain: str
     ) -> DelegationResult:
         """Run or join one root-level delegation lookup."""
-        checker_factory = RuntimeDNSCheckerFactory(
-            coordinator_state=self._resources.dns_coordinator_state
-        )
-        checker = checker_factory.build(
-            checker_factory.config_for_delegation_profile(delegation_profile)
-        )
+        checker = self._dns_factory.build_delegation(delegation_profile)
         resolver_key = checker.delegation_resolver_key()
         task_key = (registrable_domain, resolver_key)
         task = self._delegation_tasks.get(task_key)
@@ -467,7 +446,7 @@ class PipelineExecutor:
     async def _lookup_delegation_root_once(
         self,
         *,
-        checker: Any,
+        checker: DelegationChecker,
         registrable_domain: str,
         resolver_key: str,
         cache_ttl_days: Mapping[str, int],
@@ -487,12 +466,7 @@ class PipelineExecutor:
         host_profile = parsed.host_resolution_profile
         if host_profile is None:
             raise ValueError(f"host resolution is disabled for {parsed.entry.host!r}")
-        checker_factory = RuntimeDNSCheckerFactory(
-            coordinator_state=self._resources.dns_coordinator_state
-        )
-        checker = checker_factory.build(
-            checker_factory.config_for_host_resolution_profile(host_profile)
-        )
+        checker = self._dns_factory.build_host_resolution(host_profile)
         if parsed.entry.registrable_domain is None:
             raise ValueError(
                 f"host resolution requires a registrable root: {parsed.entry.host!r}"
@@ -686,7 +660,7 @@ class PipelineExecutor:
 
     async def _stop_cache_writers(
         self,
-        cache_bundle: CacheBundle,
+        cache_bundle: WorkerCacheBundle,
         cache_tasks: list[asyncio.Task[Any]],
     ) -> None:
         """Drain and stop cache writers after all stage consumers have stopped."""
@@ -746,7 +720,7 @@ class PipelineExecutor:
         )
         cache_tasks = [
             asyncio.create_task(writer.run(), name=f"cache-writer-{index}")
-            for index, writer in enumerate(self.cache_bundle.writers)
+            for index, writer in enumerate(self._resources.cache.bundle.writers)
         ]
         if delegation_uses_adaptive:
             delegation_supervisor: AdaptiveStageSupervisor | None = (
@@ -925,7 +899,7 @@ class PipelineExecutor:
         await self._drain_host_resolution_stage(queue_bundle, tasks)
         await self._drain_ip_location_stage(queue_bundle, tasks)
         await self._drain_result_queue(queue_bundle, tasks.result_task)
-        await self._stop_cache_writers(self.cache_bundle, tasks.cache_tasks)
+        await self._stop_cache_writers(self._resources.cache.bundle, tasks.cache_tasks)
 
     async def run_async(self) -> WorkerDomainResultsEnvelope:
         """Run the prepared assignments through async stage queues."""

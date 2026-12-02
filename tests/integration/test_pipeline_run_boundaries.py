@@ -99,18 +99,17 @@ def test_source_identity_rules_live_with_prepare() -> None:
         prepare_config.validate_enabled_sources([source])
 
 
-def test_prepare_config_and_handoffs_use_the_prepare_namespace_rule() -> None:
+def test_prepare_config_and_handoffs_use_the_shared_namespace_rule() -> None:
     from workflow_pipeline.prepare import (
-        config_namespace,
         pipeline_config,
         prepare_to_aggregate_manifest,
-        prepare_to_worker_manifest,
     )
+    from workflow_pipeline.worker import assignment_manifest, handoff_identity
 
-    pattern = config_namespace.CONFIG_NAMESPACE_PATTERN
+    pattern = handoff_identity.CONFIG_NAMESPACE_PATTERN
     assert pipeline_config.CONFIG_NAMESPACE_PATTERN is pattern
     assert prepare_to_aggregate_manifest.CONFIG_NAMESPACE_PATTERN is pattern
-    assert prepare_to_worker_manifest.CONFIG_NAMESPACE_PATTERN is pattern
+    assert assignment_manifest.CONFIG_NAMESPACE_PATTERN is pattern
 
 
 def test_prepare_owns_config_loading_for_the_batch_lifecycle() -> None:

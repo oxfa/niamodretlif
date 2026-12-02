@@ -10,8 +10,9 @@ from tests.support.handoff_test_support import (
     worker_aggregate_handoff_path,
     write_prepared_batch,
 )
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
-from workflow_pipeline.prepare.prepare_to_worker_manifest import load_prepare_worker_manifest
+from workflow_pipeline.worker.assignment_manifest import load_prepare_worker_assignment
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
     load_worker_aggregate_manifest,
@@ -27,7 +28,7 @@ def test_prepare_manifests_roundtrip_through_their_own_readers(tmp_path: Path):
         worker_id=worker_id, state_root=tmp_path
     )
     assert load_prepare_aggregate_manifest(aggregate) == batch.prepare_aggregate_manifest
-    assert load_prepare_worker_manifest(assignment) == batch.worker_manifests[0].manifest
+    assert load_prepare_worker_assignment(assignment) == batch.worker_manifests[0].manifest
     assert aggregate.read_bytes().endswith(b"\n")
     assert assignment.read_bytes().endswith(b"\n")
 
@@ -35,6 +36,7 @@ def test_prepare_manifests_roundtrip_through_their_own_readers(tmp_path: Path):
 def test_worker_handoff_roundtrip_preserves_utf8_and_trailing_newline(tmp_path: Path):
     manifest = WorkerAggregateManifest(
         worker_id="worker-01",
+        public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
         conclusion="failure",
         failure_reason="域\nfixture",
     )
@@ -62,6 +64,6 @@ def test_producer_json_readers_reject_invalid_documents(tmp_path: Path, text: st
     with pytest.raises(ValueError, match=error):
         load_prepare_aggregate_manifest(path)
     with pytest.raises(ValueError, match=error):
-        load_prepare_worker_manifest(path)
+        load_prepare_worker_assignment(path)
     with pytest.raises(ValueError, match=error):
         load_worker_aggregate_manifest(path, worker_id="worker-01")

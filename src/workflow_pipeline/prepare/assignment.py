@@ -11,7 +11,7 @@ from workflow_pipeline.prepare.models import (
     PreparedInputSet,
     PreparedRootPlan,
 )
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.worker.assignment_manifest import (
     PreparedDelegationProfile,
     PreparedDelegationRootWork,
     PreparedInputDomainWork,
@@ -24,6 +24,10 @@ from workflow_pipeline.prepare.prepare_to_worker_manifest import (
     WorkerRuntimeIpLocationProfile,
     WorkerRuntimeSpec,
     profile_value_key,
+)
+from workflow_pipeline.worker.public_suffix import (
+    PublicSuffixSnapshot,
+    use_public_suffix_snapshot,
 )
 
 logger = logging.getLogger(__name__)
@@ -49,6 +53,7 @@ class WorkerManifestBuildRequest:
     """Inputs needed to build prepare-to-worker manifests for one batch."""
 
     config_name: str
+    public_suffix_snapshot: PublicSuffixSnapshot
     runtime: dict[str, Any]
     worker_ids: list[str]
     worker_root_plans: dict[str, dict[str, PreparedRootPlan]]
@@ -141,20 +146,23 @@ class WorkerAssignmentPlanner:
         """Return the committed prepare-to-worker manifests for participating workers."""
         manifests: list[PreparedWorkerManifest] = []
         for worker_id in request.worker_ids:
+            with use_public_suffix_snapshot(request.public_suffix_snapshot):
+                metadata = self._prepared_runtime_metadata_from_assignment(
+                    root_plans=request.worker_root_plans[worker_id],
+                )
             manifests.append(
                 PreparedWorkerManifest(
                     worker_id=worker_id,
                     manifest=PrepareWorkerManifest(
                         worker_id=worker_id,
+                        public_suffix_snapshot=request.public_suffix_snapshot,
                         runtime_spec=WorkerRuntimeSpec.model_validate(
                             {
                                 "config_name": request.config_name,
                                 "runtime": request.runtime,
                             }
                         ),
-                        prepared_metadata=self._prepared_runtime_metadata_from_assignment(
-                            root_plans=request.worker_root_plans[worker_id],
-                        ),
+                        prepared_metadata=metadata,
                     ),
                 )
             )

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import validated_worker_assignment
 from tests.support.worker_result_support import actionable_root_row, filtered_input_row
 from workflow_pipeline.aggregate.review import (
@@ -156,6 +157,7 @@ def _write_finalized_results(
     result.parent.mkdir(parents=True, exist_ok=True)
     result.write_text(json.dumps({
         **identity, "conclusion": "success", "cache": None,
+        "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
         "registrable_domain_results": roots, "input_domain_results": inputs,
     }))
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import sqlite3
@@ -20,6 +21,7 @@ from tests.support.handoff_test_support import (
     prepare_and_download,
     prepare_aggregate_handoff_path,
     prepare_worker_handoff_path,
+    run_fixture_worker,
     simulate_handoff_download,
     worker_aggregate_handoff_path,
     worker_cache_path,
@@ -30,13 +32,15 @@ from workflow_pipeline.aggregate.review import REVIEW_OUTPUT_COLUMNS
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner, AggregateRunnerServices
 from workflow_pipeline.pipeline_run import commands
-from workflow_pipeline.prepare.prepare_to_worker_manifest import load_prepare_worker_manifest
+from workflow_pipeline.worker.assignment_manifest import load_prepare_worker_assignment
 from workflow_pipeline.worker.cache.repository import (
     CacheRepository,
     snapshot_worker_cache,
 )
+from workflow_pipeline.worker.runtime import runner as worker_runner
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
+    WorkerDomainResultsEnvelope,
     load_worker_aggregate_manifest,
     write_worker_aggregate_manifest,
 )
@@ -122,9 +126,9 @@ def _finish_worker(
     """Create deterministic worker outputs and finalize the handoff."""
     results = results if results is not None else _domain_results_fixture()
     worker_root = tmp_path / "worker"
-    manifest = load_prepare_worker_manifest(
-        prepare_worker_handoff_path(worker_id=WORKER, state_root=worker_root),
-    )
+    assignment = prepare_worker_handoff_path(worker_id=WORKER, state_root=worker_root)
+    manifest = load_prepare_worker_assignment(assignment)
+    digest = json.loads(assignment.read_bytes())["public_suffix_snapshot"]["sha256"]
     assert set(manifest.prepared_metadata.delegation_roots) == {"example.com", "example.net"}
     cache_path = worker_cache_path(worker_root, worker_id=WORKER)
     cache = CacheRepository.load(cache_path)
@@ -154,7 +158,8 @@ def _finish_worker(
     assert snapshot is not None
     write_worker_aggregate_manifest(
         WorkerAggregateManifest(
-            worker_id=WORKER, conclusion="success", cache=snapshot, **results,
+            worker_id=WORKER, conclusion="success", cache=snapshot,
+            public_suffix_snapshot_sha256=digest, **results,
         ),
         worker_aggregate_handoff_path(state_root=worker_root, worker_id=WORKER),
     )
@@ -242,6 +247,51 @@ def test_aggregate_cli_publishes_from_restored_handoffs(prepared_pipeline: Path)
     _finish_worker(prepared_pipeline)
     _download_worker_result(prepared_pipeline)
     _assert_aggregate(prepared_pipeline)
+
+
+@pytest.mark.parametrize("case", ["matching", "mismatch", "missing", "failed"])
+def test_aggregate_checks_the_psl_digest_from_the_worker_run(
+    prepared_pipeline: Path, monkeypatch: pytest.MonkeyPatch, case: str,
+) -> None:
+    worker_root = prepared_pipeline / "worker"
+    assignment = prepare_worker_handoff_path(state_root=worker_root, worker_id=WORKER)
+    payload = json.loads(assignment.read_bytes())
+    snapshot = payload["public_suffix_snapshot"]
+    if case == "mismatch":
+        # Change a rule that leaves this fixture's registrable domains unchanged.
+        snapshot["text"] = snapshot["text"].replace("blogspot.com\n", "tenant.example.org\n")
+        snapshot["sha256"] = hashlib.sha256(snapshot["text"].encode()).hexdigest()
+        assignment.write_text(json.dumps(payload), encoding="utf-8")
+
+    def run_pipeline(*_args, **_kwargs):
+        if case == "failed":
+            raise ValueError("fixture runtime failure")
+        return WorkerDomainResultsEnvelope.model_validate(_domain_results_fixture())
+
+    monkeypatch.setattr(worker_runner, "run_prepared_pipeline", run_pipeline)
+    worker = run_fixture_worker(worker_id=WORKER, state_root=worker_root)
+    assert worker["overall_conclusion"] == ("failure" if case == "failed" else "success")
+    handoff = worker_aggregate_handoff_path(state_root=worker_root, worker_id=WORKER)
+    terminal = json.loads(handoff.read_bytes())
+    if case == "missing":
+        terminal.pop("public_suffix_snapshot_sha256", None)
+        handoff.write_text(json.dumps(terminal), encoding="utf-8")
+    _download_worker_result(prepared_pipeline)
+
+    aggregate_root = prepared_pipeline / "aggregate"
+    publish_root = prepared_pipeline / "rendered"
+    if case in {"mismatch", "missing"}:
+        message = "PSL snapshot digest mismatch" if case == "mismatch" else "public_suffix_snapshot_sha256"
+        with pytest.raises(ValueError, match=message):
+            aggregate_fixture(state_root=aggregate_root, output_root=publish_root)
+        assert not publish_root.exists()
+        assert not (aggregate_root / "worker-cache-merged.sqlite3").exists()
+        if case == "mismatch":
+            assert terminal["public_suffix_snapshot_sha256"] == snapshot["sha256"]
+    else:
+        assert terminal["public_suffix_snapshot_sha256"] == snapshot["sha256"]
+        outcome = aggregate_fixture(state_root=aggregate_root, output_root=publish_root)
+        assert outcome["state"] == ("failed" if case == "failed" else "aggregated")
 
 
 def test_duplicate_final_output_still_merges_cache(

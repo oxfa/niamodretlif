@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.pipeline_run.commands import main
 from workflow_pipeline.worker.delegation.lookup import DelegationDnsEvidence, DelegationResult
 from workflow_pipeline.worker.runtime import lookup_services
@@ -128,6 +129,7 @@ def test_reprepare_requires_worker_results_for_the_new_assignments(
     other_batch = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
             worker_id=WORKER,
+            public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
             conclusion="failure",
             failure_reason="fixture",
         ),
@@ -236,6 +238,7 @@ def test_prepare_retry_invalidates_previous_documents_if_planning_fails(tmp_path
     write_prepared_batch(tmp_path, config_name="block", worker_ids=old_workers)
     result = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
+            public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
             worker_id=WORKER, conclusion="failure", failure_reason="fixture",
         ),
         worker_aggregate_handoff_path(state_root=tmp_path, worker_id=WORKER),

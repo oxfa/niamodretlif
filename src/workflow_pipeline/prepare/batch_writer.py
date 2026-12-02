@@ -20,11 +20,11 @@ from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     aggregate_output_spec_from_config,
     write_prepare_aggregate_handoff,
 )
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.prepare.source_items import SourceItemHandoff
+from workflow_pipeline.worker.assignment_manifest import (
     prepare_worker_handoff_name,
     write_prepare_worker_handoff,
 )
-from workflow_pipeline.prepare.source_items import SourceItemHandoff
 
 
 @dataclass
@@ -82,6 +82,7 @@ class PreparedBatchWriter:
             prepared_inputs=prepared_inputs,
             worker_ids=worker_ids,
         )
+        _require_matching_public_suffix_snapshots(prepared)
         return self._publish(
             prepared, handoff_output=handoff_output, assignments_dir=assignments_dir
         )
@@ -119,6 +120,7 @@ class PreparedBatchWriter:
             config_name=config_name,
             prepare_aggregate_manifest=PrepareAggregateManifest(
                 config_name=config_name,
+                public_suffix_snapshot=prepared_inputs.public_suffix_snapshot,
                 aggregate_output_spec=aggregate_output_spec_from_config(
                     output_config=prepared_inputs.config["output"],
                 ),
@@ -167,6 +169,7 @@ class PreparedBatchWriter:
             worker_manifests=self.assignment_planner.build_worker_manifests(
                 WorkerManifestBuildRequest(
                     config_name=str(prepared_inputs.config["config_name"]),
+                    public_suffix_snapshot=prepared_inputs.public_suffix_snapshot,
                     runtime=prepared_inputs.config["worker_runtime"],
                     worker_ids=worker_ids,
                     worker_root_plans=worker_root_plans,
@@ -178,6 +181,7 @@ class PreparedBatchWriter:
         self, prepared: PreparedBatch, *, handoff_output: Path, assignments_dir: Path,
     ) -> list[str]:
         """Write an already planned batch to the supplied destinations."""
+        _require_matching_public_suffix_snapshots(prepared)
         _invalidate_batch(handoff_output, _prior_handoffs(assignments_dir))
         worker_paths, aggregate_path = self._publish(
             prepared, handoff_output=handoff_output, assignments_dir=assignments_dir,
@@ -190,10 +194,22 @@ class PreparedBatchWriter:
         worker_paths = {}
         for worker in prepared.worker_manifests:
             filename = prepare_worker_handoff_name(worker.worker_id)
-            path = write_prepare_worker_handoff(worker.manifest, assignments_dir / filename)
+            path = write_prepare_worker_handoff(
+                worker.manifest,
+                assignments_dir / filename,
+            )
             worker_paths[worker.worker_id] = path.as_posix()
         path = write_prepare_aggregate_handoff(prepared.prepare_aggregate_manifest, handoff_output)
         return worker_paths, path.as_posix()
+
+
+def _require_matching_public_suffix_snapshots(prepared: PreparedBatch) -> None:
+    expected_digest = prepared.prepare_aggregate_manifest.public_suffix_snapshot.sha256
+    if any(
+        worker.manifest.public_suffix_snapshot.sha256 != expected_digest
+        for worker in prepared.worker_manifests
+    ):
+        raise ValueError("PSL snapshot mismatch in prepared batch")
 
 
 def _prior_handoffs(assignments_dir: Path) -> list[Path]:

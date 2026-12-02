@@ -1,4 +1,4 @@
-"""Prepare-owned manifests consumed by worker jobs."""
+"""Assignment wire contract shared by the Prepare writer and Worker reader."""
 
 from __future__ import annotations
 
@@ -19,9 +19,11 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.pipeline_run.settings import require_numbered_worker_id
-from workflow_pipeline.prepare.config_namespace import CONFIG_NAMESPACE_PATTERN
-from workflow_pipeline.prepare.sources.parser import DomainListParser
+from workflow_pipeline.worker.domain_names import DomainSyntax
+from workflow_pipeline.worker.handoff_identity import (
+    CONFIG_NAMESPACE_PATTERN,
+    require_numbered_worker_id,
+)
 from workflow_pipeline.worker.config import (
     DelegationTTLConfig,
     DNSECSConfig,
@@ -32,8 +34,14 @@ from workflow_pipeline.worker.config import (
 from workflow_pipeline.worker.host_resolution.lookup import (
     validate_host_resolution_cache_ttls,
 )
+from workflow_pipeline.worker.public_suffix import (
+    PublicSuffixSnapshot,
+    use_public_suffix_snapshot,
+)
 from workflow_pipeline.worker.runtime.stage_concurrency import (
+    NONPOSITIVE_STAGE_COUNT_ERROR,
     RuntimeStageConcurrencyAdaptiveConfig,
+    RuntimeStageConcurrencyMinimums,
 )
 
 
@@ -201,7 +209,7 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
 
     @model_validator(mode="after")
     def _validate_assignment(self) -> "PreparedRuntimeMetadata":
-        parser = DomainListParser()
+        syntax = DomainSyntax()
         tables = {
             "delegation": self.profiles.delegation,
             "host_resolution": self.profiles.host_resolution,
@@ -217,13 +225,13 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
             used[stage].add(index)
 
         for root_key, root_work in self.delegation_roots.items():
-            if not parser.matches_plain_target(root_key, root_key):
+            if not syntax.matches_identity(root_key, root_key):
                 raise ValueError(
                     f"delegation_roots key is not a registrable domain: {root_key!r}"
                 )
             record_profile("delegation", root_work.delegation_profile_id, root_key)
             for input_domain, work in root_work.input_domains.items():
-                if not parser.matches_plain_target(input_domain, root_key):
+                if not syntax.matches_identity(input_domain, root_key):
                     raise ValueError(
                         "input domain does not match its registrable root: "
                         f"{input_domain!r} under {root_key!r}"
@@ -287,12 +295,10 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
         return payload
 
 
-class WorkerRuntimeStageConcurrencyMinimumsSpec(PrepareWorkerModel):
+class WorkerRuntimeStageConcurrencyMinimumsSpec(RuntimeStageConcurrencyMinimums):
     """Worker-local async stage concurrency minimums in worker manifests."""
 
-    delegation: int
-    host_resolution: int
-    ip_location: int
+    model_config = ConfigDict(frozen=True)
 
 
 class WorkerRuntimeStageConcurrencyAdaptiveSpec(RuntimeStageConcurrencyAdaptiveConfig):
@@ -327,8 +333,18 @@ class PrepareWorkerManifest(PrepareWorkerModel):
     """Persisted prepare-to-worker runtime manifest."""
 
     worker_id: str
+    public_suffix_snapshot: PublicSuffixSnapshot
     runtime_spec: WorkerRuntimeSpec
     prepared_metadata: PreparedRuntimeMetadata
+
+
+class InvalidWorkerConcurrency(ValueError):
+    """Reject a stage minimum while retaining the Worker identity and PSL digest."""
+
+    def __init__(self, worker_id: str, message: str, *, public_suffix_snapshot_sha256: str) -> None:
+        super().__init__(message)
+        self.worker_id = worker_id
+        self.public_suffix_snapshot_sha256 = public_suffix_snapshot_sha256
 
 
 def prepare_worker_handoff_name(worker_id: str) -> str:
@@ -337,12 +353,13 @@ def prepare_worker_handoff_name(worker_id: str) -> str:
 
 
 def write_prepare_worker_handoff(
-    manifest: PrepareWorkerManifest, config_path: Path
+    manifest: PrepareWorkerManifest, config_path: Path,
 ) -> Path:
     """Publish a source-blind assignment to the supplied file."""
     payload = {
         "worker_id": manifest.worker_id,
         "config_name": manifest.runtime_spec.config_name,
+        "public_suffix_snapshot": manifest.public_suffix_snapshot.model_dump(mode="json"),
         "runtime_spec": {
             "runtime": manifest.runtime_spec.runtime.model_dump(mode="json")
         },
@@ -390,8 +407,8 @@ def _finite_json_float(value: str) -> float:
     return number
 
 
-def load_prepare_worker_manifest(config_path: Path) -> PrepareWorkerManifest:
-    """Load the designated worker's source-blind JSON work manifest."""
+def load_prepare_worker_assignment(config_path: Path) -> PrepareWorkerManifest:
+    """Load the assignment using the snapshot carried in its handoff."""
     if not config_path.is_file():
         raise FileNotFoundError(
             f"prepare worker configuration is missing: {config_path}"
@@ -406,7 +423,7 @@ def load_prepare_worker_manifest(config_path: Path) -> PrepareWorkerManifest:
             )
     except (OSError, RecursionError, ValueError) as exc:
         raise ValueError(f"unable to read JSON handoff {config_path}: {exc}") from exc
-    if not isinstance(payload, dict) or set(payload) != {
+    if not isinstance(payload, dict) or set(payload) - {"public_suffix_snapshot"} != {
         "worker_id",
         "config_name",
         "runtime_spec",
@@ -425,23 +442,35 @@ def load_prepare_worker_manifest(config_path: Path) -> PrepareWorkerManifest:
     runtime = payload["runtime_spec"]
     if not isinstance(runtime, dict) or set(runtime) != {"runtime"}:
         raise ValueError("invalid prepare worker runtime fields")
+    if "public_suffix_snapshot" not in payload:
+        raise ValueError("prepare worker public_suffix_snapshot is required")
     try:
-        manifest = PrepareWorkerManifest.model_validate(
-            {
-                "worker_id": worker_id,
-                "runtime_spec": {**runtime, "config_name": config_name},
-                "prepared_metadata": payload["prepared_metadata"],
-            }
-        )
+        snapshot = PublicSuffixSnapshot.model_validate(payload["public_suffix_snapshot"])
     except ValidationError as exc:
+        raise ValueError(f"invalid prepare worker public_suffix_snapshot: {exc}") from exc
+    try:
+        with use_public_suffix_snapshot(snapshot):
+            manifest = PrepareWorkerManifest.model_validate(
+                {
+                    "worker_id": worker_id,
+                    "public_suffix_snapshot": snapshot,
+                    "runtime_spec": {**runtime, "config_name": config_name},
+                    "prepared_metadata": payload["prepared_metadata"],
+                }
+            )
+    except ValidationError as exc:
+        errors = exc.errors()
         details = "; ".join(
             f"{'.'.join(str(part) for part in error.get('loc', ())) or 'manifest'}: "
             f"{error.get('msg', 'validation failed')}"
-            for error in exc.errors()
+            for error in errors
         )
-        raise ValueError(
-            f"invalid prepare worker configuration {config_path}: {details}"
-        ) from exc
+        message = f"invalid prepare worker configuration {config_path}: {details}"
+        if all(error["type"] == NONPOSITIVE_STAGE_COUNT_ERROR for error in errors):
+            raise InvalidWorkerConcurrency(
+                worker_id, message, public_suffix_snapshot_sha256=snapshot.sha256,
+            ) from exc
+        raise ValueError(message) from exc
     _require_effective_fields(manifest.runtime_spec, "runtime_spec")
     _require_effective_fields(
         manifest.prepared_metadata.profiles, "prepared_metadata.profiles"

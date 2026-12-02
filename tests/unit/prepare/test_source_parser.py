@@ -9,10 +9,10 @@ from workflow_pipeline.prepare.sources.parser import (
     AdblockFormatHandler,
     DomainEntry,
     DomainListParser,
-    DomainSyntax,
     InputFileFormat,
     SourceItemSyntax,
 )
+from workflow_pipeline.worker.domain_names import DomainSyntax
 
 
 def test_plain_and_surge_domain_set_use_literal_host_and_scope() -> None:

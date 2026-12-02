@@ -16,6 +16,7 @@ from tests.support.handoff_test_support import (
     prepare_aggregate_handoff_path,
     write_prepare_aggregate_fixture,
 )
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 
 WORKERS = ("worker-01", "worker-02", "worker-03")
 
@@ -56,6 +57,7 @@ def _worker_download(
     document = {
         "worker_id": "worker-99" if problem == "identity" else worker,
         "conclusion": "success",
+        "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
         "registrable_domain_results": [],
         "input_domain_results": [],
         "cache": None,
@@ -63,6 +65,7 @@ def _worker_download(
     if problem == "failure":
         document = {
             "worker_id": worker,
+            "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
             "conclusion": "failure", "failure_reason": "fixture failure",
         }
     if problem == "retired-batch-field":

@@ -4,6 +4,24 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.public_suffix_test_support import TEST_PSL
+
+
+@pytest.fixture(scope="session")
+def public_suffix_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    root = tmp_path_factory.mktemp("public-suffix-cache")
+    directory = root / "workflow-pipeline"
+    directory.mkdir()
+    (directory / "public_suffix_list.dat").write_text(TEST_PSL, encoding="utf-8")
+    return root
+
+
+@pytest.fixture(autouse=True)
+def use_fixture_public_suffix_cache(
+    monkeypatch: pytest.MonkeyPatch, public_suffix_cache: Path,
+) -> None:
+    monkeypatch.setenv("XDG_CACHE_HOME", str(public_suffix_cache))
+
 
 @pytest.fixture(scope="session")
 def project_root(pytestconfig: pytest.Config) -> Path:

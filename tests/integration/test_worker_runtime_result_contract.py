@@ -14,6 +14,7 @@ from typing import Any, cast
 import pytest
 from pydantic import ValidationError
 
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import (
     collect_filtered_worker_result,
     runtime_stage_settings,
@@ -21,10 +22,10 @@ from tests.support.runtime_stage_support import (
 )
 from tests.support.worker_result_support import actionable_root_row, filtered_input_row
 from workflow_pipeline.pipeline_run.commands import main
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.worker.assignment_manifest import (
     PreparedRuntimeMetadata,
     WorkerRuntimeStageConcurrencyAdaptiveSpec,
-    load_prepare_worker_manifest,
+    load_prepare_worker_assignment,
 )
 from workflow_pipeline.worker.cache.repository import (
     CacheRepository,
@@ -43,12 +44,14 @@ from workflow_pipeline.worker.config import (
     HostResolutionTTLConfig,
 )
 from workflow_pipeline.worker.delegation.lookup import (
+    DelegationChecker,
     DelegationDnsEvidence,
     DelegationResult,
     DelegationSoaEvidence,
 )
 from workflow_pipeline.worker.host_resolution.lookup import (
     HostResolutionAddressEvidence,
+    HostResolutionChecker,
     HostResolutionDnsEvidence,
     HostResolutionResult,
 )
@@ -63,7 +66,6 @@ from workflow_pipeline.worker.runtime.capacity import (
     discover_dns_capacity_groups,
 )
 from workflow_pipeline.worker.runtime.contracts import ParsedInputDomain
-from workflow_pipeline.worker.runtime.dns_factory import RuntimeDNSChecker
 from workflow_pipeline.worker.runtime.loading import RuntimeItemLoader
 from workflow_pipeline.worker.runtime.result_collector import (
     WorkerResultCollector,
@@ -190,6 +192,7 @@ def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
             {
                 **identity,
                 "config_name": CONFIG_NAME,
+                "public_suffix_snapshot": fixture_public_suffix_snapshot(),
                 "runtime_spec": {
                     "runtime": runtime_stage_settings(
                         WorkerRuntimeStageConcurrencyAdaptiveSpec(enabled=False).model_dump(
@@ -237,7 +240,7 @@ def test_worker_manifest_rejects_conflicting_ttls_for_shared_www_lookup(
     )
 
     with pytest.raises(ValueError, match="different host-resolution cache TTLs"):
-        load_prepare_worker_manifest(path)
+        load_prepare_worker_assignment(path)
 
 
 def test_runtime_loader_shares_profile_bodies_across_source_blind_work() -> None:
@@ -379,7 +382,7 @@ def test_run_worker_routes_shared_profile_references(
         return capacity
 
     async def delegation(
-        checker: RuntimeDNSChecker, domain: str, **_: Any
+        checker: DelegationChecker, domain: str, **_: Any
     ) -> DelegationResult:
         delegation_calls.append((domain, checker.delegation_resolver_key()))
         if domain == "example.net":
@@ -395,7 +398,7 @@ def test_run_worker_routes_shared_profile_references(
         )
 
     async def host_resolution(
-        checker: RuntimeDNSChecker, host: str, **_: Any
+        checker: HostResolutionChecker, host: str, **_: Any
     ) -> HostResolutionResult:
         host_calls.append((host, checker.host_resolution_resolver_key()))
         return HostResolutionResult(

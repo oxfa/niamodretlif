@@ -61,9 +61,10 @@ class AggregateReadinessChecker:
                 raise ValueError(f"symlink in Worker result: {path}")
             if not path.is_file():
                 raise ValueError(f"Worker result is not a regular file: {path}")
-            manifests.append(
-                load_worker_aggregate_manifest(path, worker_id=worker_id)
-            )
+            result = load_worker_aggregate_manifest(path, worker_id=worker_id)
+            if result.public_suffix_snapshot_sha256 != prepare.public_suffix_snapshot.sha256:
+                raise ValueError(f"PSL snapshot digest mismatch for Worker {worker_id}")
+            manifests.append(result)
         failed = [
             {"worker_id": manifest.worker_id, "failure_reason": manifest.failure_reason}
             for manifest in manifests

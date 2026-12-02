@@ -7,6 +7,7 @@ from typing import Any
 
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainEntry, ParsedSourceFile
+from workflow_pipeline.worker.public_suffix import PublicSuffixSnapshot
 
 MANUALLY_SELECTED_FOR_FILTERED_SOURCE_ID = "manually_selected_for_filtered"
 MANUALLY_ADDED_SOURCE_ID = "manually_added"
@@ -67,6 +68,7 @@ class PreparedInputSet:
     manual_routing_by_host: dict[str, PreparedManualRouting]
     root_plans: dict[str, PreparedRootPlan]
     preparation_terminal_rows: list[dict[str, Any]]
+    public_suffix_snapshot: PublicSuffixSnapshot
     manually_added_entries: dict[str, DomainEntry] = dataclasses.field(
         default_factory=dict
     )

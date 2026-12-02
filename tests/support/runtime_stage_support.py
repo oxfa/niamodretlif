@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-from workflow_pipeline.prepare.prepare_to_worker_manifest import PreparedRuntimeMetadata
+from workflow_pipeline.worker.assignment_manifest import PreparedRuntimeMetadata
 from workflow_pipeline.worker.config import WorkerSourceSettings
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,

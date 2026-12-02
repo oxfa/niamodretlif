@@ -20,6 +20,7 @@ from tests.support.handoff_test_support import (
     write_prepared_batch,
     write_prepared_handoffs,
 )
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
 from workflow_pipeline.worker.runtime import runner as worker_runner
@@ -147,6 +148,7 @@ def test_worker_with_invalid_assignment_clears_prior_result(tmp_path):
     )
     stale_result = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
+            public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
             worker_id=worker_id, conclusion="failure", failure_reason="old result",
         ),
         worker_aggregate_handoff_path(state_root=tmp_path, worker_id=worker_id),

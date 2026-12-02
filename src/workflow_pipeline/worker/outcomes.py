@@ -4,11 +4,6 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
-from workflow_pipeline.prepare.outcomes import (
-    MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES,
-    PREPARE_ROUTE_REASONS,
-)
-
 ResultRoute = Literal["filtered", "review", "unactionable"]
 
 MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED = (
@@ -16,6 +11,9 @@ MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED = (
 )
 MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED_PUBLIC_SUFFIX = (
     "manually_selected_for_filtered_to_filtered_public_suffix"
+)
+MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES = (
+    "manually_selected_for_filtered_to_review_not_in_sources"
 )
 MANUALLY_ADDED_TO_FILTERED_ACTIONABLE = "manually_added_to_filtered_actionable"
 DELEGATION_TO_HOST_RESOLUTION_NS_RECORDS_EXIST = (
@@ -96,10 +94,10 @@ WORKER_TERMINAL_OUTCOMES: Mapping[str, tuple[ResultRoute, str]] = MappingProxyTy
             "unactionable",
             "delegation NS query returned an empty answer",
         ),
-        # The Worker handoff also accepts this Prepare-defined outcome.
+        # Both stage handoffs accept this outcome code.
         MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES: (
             "review",
-            PREPARE_ROUTE_REASONS[MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES],
+            "manually selected entry was not present in any configured source",
         ),
         DELEGATION_TO_REVIEW_NS_NXDOMAIN_SOA_RETRY_EXHAUSTED: (
             "review",

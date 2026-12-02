@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from workflow_pipeline.worker.cache.constants import (
     DELEGATION_WRITER_QUEUE_SIZE,
@@ -146,17 +146,24 @@ class AsyncCacheService:
         )
 
 
-class CacheWriteDispatcher:
+WriteRequestT = TypeVar("WriteRequestT")
+
+
+class CacheWriteDispatcher(Generic[WriteRequestT]):
     """Own one async cache write queue and its shutdown sentinel."""
 
     def __init__(
-        self, path: Path, handler: Callable[[CacheRepository, Any], None]
+        self,
+        path: Path,
+        handler: Callable[[CacheRepository, WriteRequestT], None],
+        *,
+        maxsize: int = 0,
     ) -> None:
         self.path = path
         self.handler = handler
-        self.queue: asyncio.Queue[Any | None] = asyncio.Queue()
+        self.queue: asyncio.Queue[WriteRequestT | None] = asyncio.Queue(maxsize=maxsize)
 
-    async def enqueue(self, request: Any | None) -> None:
+    async def enqueue(self, request: WriteRequestT | None) -> None:
         """Queue one cache write request or shutdown sentinel."""
         await self.queue.put(request)
 
@@ -180,14 +187,6 @@ class CacheWriteDispatcher:
             cache.close()
 
 
-@dataclass
-class CacheBundle:
-    """Own the worker cache reader and dedicated writer dispatchers."""
-
-    reader: AsyncCacheService
-    writers: list[CacheWriteDispatcher]
-
-
 def _write_delegation(
     cache: CacheRepository, request: DelegationCacheWriteRequest
 ) -> None:
@@ -206,33 +205,43 @@ def _write_ip_location(
     cache.put_ip_location(request)
 
 
-def build_delegation_cache_writer(path: Path) -> CacheWriteDispatcher:
+def build_delegation_cache_writer(
+    path: Path, *, maxsize: int = 0
+) -> CacheWriteDispatcher[DelegationCacheWriteRequest]:
     """Build the async writer responsible for delegation cache rows."""
-    return CacheWriteDispatcher(path, _write_delegation)
+    return CacheWriteDispatcher(path, _write_delegation, maxsize=maxsize)
 
 
-def build_host_resolution_cache_writer(path: Path) -> CacheWriteDispatcher:
+def build_host_resolution_cache_writer(
+    path: Path, *, maxsize: int = 0
+) -> CacheWriteDispatcher[HostResolutionCacheWriteRequest]:
     """Build the async writer responsible for host-resolution cache rows."""
-    return CacheWriteDispatcher(path, _write_host_resolution)
+    return CacheWriteDispatcher(path, _write_host_resolution, maxsize=maxsize)
 
 
-def build_ip_location_cache_writer(path: Path) -> CacheWriteDispatcher:
+def build_ip_location_cache_writer(
+    path: Path, *, maxsize: int = 0
+) -> CacheWriteDispatcher[IpLocationCacheWriteRequest]:
     """Build the async writer responsible for IP-location cache rows."""
-    return CacheWriteDispatcher(path, _write_ip_location)
+    return CacheWriteDispatcher(path, _write_ip_location, maxsize=maxsize)
 
 
-def build_cache_bundle(cache_path: Path) -> CacheBundle:
-    """Create the worker cache reader and dedicated writer dispatchers."""
-    reader = AsyncCacheService(cache_path)
-    delegation_writer = build_delegation_cache_writer(cache_path)
-    delegation_writer.queue = asyncio.Queue(maxsize=DELEGATION_WRITER_QUEUE_SIZE)
-    host_resolution_writer = build_host_resolution_cache_writer(cache_path)
-    host_resolution_writer.queue = asyncio.Queue(
-        maxsize=HOST_RESOLUTION_WRITER_QUEUE_SIZE
-    )
-    ip_location_writer = build_ip_location_cache_writer(cache_path)
-    ip_location_writer.queue = asyncio.Queue(maxsize=IP_LOCATION_WRITER_QUEUE_SIZE)
-    return CacheBundle(
-        reader=reader,
-        writers=[delegation_writer, host_resolution_writer, ip_location_writer],
-    )
+class WorkerCacheBundle:
+    """Own the cache reader and the three named Worker stage writers."""
+
+    def __init__(self, cache_path: Path) -> None:
+        self.reader = AsyncCacheService(cache_path)
+        self.delegation_writer = build_delegation_cache_writer(
+            cache_path, maxsize=DELEGATION_WRITER_QUEUE_SIZE
+        )
+        self.host_resolution_writer = build_host_resolution_cache_writer(
+            cache_path, maxsize=HOST_RESOLUTION_WRITER_QUEUE_SIZE
+        )
+        self.ip_location_writer = build_ip_location_cache_writer(
+            cache_path, maxsize=IP_LOCATION_WRITER_QUEUE_SIZE
+        )
+
+    @property
+    def writers(self) -> tuple[CacheWriteDispatcher[Any], ...]:
+        """Return the stage writers for startup and shutdown."""
+        return self.delegation_writer, self.host_resolution_writer, self.ip_location_writer

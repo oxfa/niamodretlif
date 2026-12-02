@@ -25,10 +25,7 @@ from workflow_pipeline.prepare.models import (
     PreparedRootPlan,
     PreparedSources,
 )
-from workflow_pipeline.prepare.outcomes import (
-    MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES,
-    PREPARE_ROUTE_REASONS,
-)
+from workflow_pipeline.prepare.outcomes import PREPARE_ROUTE_REASONS
 from workflow_pipeline.prepare.sources.jobs import SourceJob, SourceJobFactory
 from workflow_pipeline.prepare.sources.parser import (
     DomainEntry,
@@ -38,10 +35,18 @@ from workflow_pipeline.prepare.sources.parser import (
 from workflow_pipeline.worker.host_resolution.lookup import (
     validate_host_resolution_cache_ttls,
 )
+from workflow_pipeline.worker.outcomes import (
+    MANUALLY_SELECTED_FOR_FILTERED_TO_REVIEW_NOT_IN_SOURCES,
+)
 from workflow_pipeline.worker.profiles import (
     effective_delegation_profile,
     effective_host_resolution_profile,
     effective_ip_location_profile,
+)
+from workflow_pipeline.worker.public_suffix import (
+    PublicSuffixSnapshot,
+    current_public_suffix_snapshot,
+    use_public_suffix_snapshot,
 )
 
 
@@ -137,7 +142,13 @@ class PreparationPlanner:
         jobs = SourceJobFactory().build_jobs(config, source_root=self.source_root)
         if not jobs:
             raise ValueError("config produced no enabled source jobs")
+        snapshot = current_public_suffix_snapshot()
+        with use_public_suffix_snapshot(snapshot):
+            return self._prepare_sources(config, jobs, snapshot)
 
+    def _prepare_sources(
+        self, config: dict[str, Any], jobs: list[SourceJob], snapshot: PublicSuffixSnapshot,
+    ) -> PreparedInputSet:
         state = PreparationState(
             jobs=jobs,
             source_jobs_by_id={job.source_id: job for job in jobs},
@@ -177,6 +188,7 @@ class PreparationPlanner:
             excluded_source_hosts=set(
                 state.manual_inputs.manually_excluded_from_sources_entries
             ),
+            public_suffix_snapshot=snapshot,
         )
 
     def _collect_configured_source_entries(self, state: PreparationState) -> None:

@@ -14,7 +14,7 @@ from workflow_pipeline.worker.runtime.config_validation import (
 )
 
 
-def _runtime_payload() -> dict[str, object]:
+def _runtime_payload() -> dict[str, Any]:
     return {
         "config_name": "worker",
         "cache": {"cache_file": "/state/cache.sqlite"},
@@ -37,6 +37,15 @@ def _runtime_payload() -> dict[str, object]:
 def test_runtime_payload_accepts_exact_canonical_shape() -> None:
     """Runtime payload accepts exact canonical shape."""
     validate_worker_runtime_payload(_runtime_payload())
+
+
+@pytest.mark.parametrize("value", ["1", "1.0", 1.5, True])
+def test_direct_runtime_rejects_noninteger_minimum_inputs(value: object) -> None:
+    payload = _runtime_payload()
+    payload["runtime"]["stage_concurrency"]["minimums"]["delegation"] = value
+
+    with pytest.raises(ValueError, match=r"minimums\.delegation"):
+        validate_worker_runtime_payload(payload)
 
 
 def test_runtime_payload_rejects_a_second_cache_path() -> None:
@@ -64,7 +73,7 @@ def test_runtime_payload_rejects_source_and_publish_fields(field: str, value: ob
 def test_executor_reads_validated_runtime_sections_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+    from workflow_pipeline.worker.assignment_manifest import (
         PreparedRuntimeMetadata,
     )
     from workflow_pipeline.worker.runtime import config_validation

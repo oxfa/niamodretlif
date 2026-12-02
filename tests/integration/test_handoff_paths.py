@@ -1,6 +1,8 @@
 """Contract tests for canonical downloaded handoff paths."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,7 +23,7 @@ from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     load_prepare_aggregate_manifest,
     write_prepare_aggregate_handoff,
 )
-from workflow_pipeline.prepare.prepare_to_worker_manifest import load_prepare_worker_manifest
+from workflow_pipeline.worker.assignment_manifest import load_prepare_worker_assignment
 
 def _prepare_file(root: Path) -> Path:
     write_prepare_aggregate_fixture(root)
@@ -157,7 +159,7 @@ def test_worker_reader_rejects_invalid_runtime_identity(
     document.update(runtime_identity)
     runtime_path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="invalid worker ID|config_name is required|invalid prepare worker configuration"):
-        load_prepare_worker_manifest(runtime_path)
+        load_prepare_worker_assignment(runtime_path)
 
 
 @pytest.mark.parametrize(
@@ -192,7 +194,48 @@ def test_worker_reader_rejects_invalid_runtime_json(
     runtime_path = _worker_file(tmp_path, "worker-01")
     runtime_path.write_text(runtime_config, encoding="utf-8")
     with pytest.raises(ValueError, match="unable to read JSON handoff"):
-        load_prepare_worker_manifest(runtime_path)
+        load_prepare_worker_assignment(runtime_path)
+
+
+@pytest.mark.parametrize("worker_id", ["worker-01", "invalid"])
+def test_worker_cli_reports_invalid_minimum_for_an_identified_worker(
+    tmp_path: Path, project_root: Path, worker_id: str,
+) -> None:
+    assignment = _worker_file(tmp_path, "worker-01")
+    document = json.loads(assignment.read_bytes())
+    document["worker_id"] = worker_id
+    document["runtime_spec"]["runtime"]["stage_concurrency"]["minimums"]["delegation"] = 0
+    assignment.write_text(json.dumps(document), encoding="utf-8")
+    handoff = tmp_path / "worker-01-to-aggregate.json"
+    cache = tmp_path / "worker-cache.sqlite"
+    result = subprocess.run(
+        [
+            sys.executable, str(project_root / "src" / "pipeline_run.py"), "worker",
+            "--prepare-to-worker-handoff", str(assignment),
+            "--worker-to-aggregate-handoff", str(handoff),
+            "--worker-cache", str(cache),
+        ],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+
+    assert result.returncode == 1, result.stderr
+    report = json.loads(result.stdout)
+    assert report["overall_conclusion"] == "failure"
+    assert not cache.exists()
+    if worker_id == "invalid":
+        assert report["worker_id"] is None
+        assert report["handoff_path"] is None
+        assert not handoff.exists()
+    else:
+        assert report["worker_id"] == worker_id
+        assert report["handoff_path"] == str(handoff)
+        assert report["handoff_recording_error"] is None
+        terminal = json.loads(handoff.read_bytes())
+        assert terminal["conclusion"] == "failure"
+        assert terminal["worker_id"] == worker_id
+        assert terminal["public_suffix_snapshot_sha256"] == document["public_suffix_snapshot"]["sha256"]
+        assert terminal["failure_reason"] == report["error_reason"]
+        assert "minimums.delegation" in terminal["failure_reason"]
 
 
 @pytest.mark.parametrize("filename", ["worker-identity.json", "unexpected.txt"])

@@ -4,26 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from pydantic import ValidationError
+
+from workflow_pipeline.worker.runtime.stage_concurrency import (
+    RuntimeStageConcurrencyAdaptiveConfig,
+    RuntimeStageConcurrencyMinimums,
+)
+
 RUNTIME_KEYS = frozenset({"stage_concurrency"})
 STAGE_CONCURRENCY_KEYS = frozenset({"minimums", "adaptive"})
-STAGE_CONCURRENCY_MINIMUM_KEYS = frozenset(
-    {"delegation", "host_resolution", "ip_location"}
-)
-STAGE_CONCURRENCY_ADAPTIVE_KEYS = frozenset(
-    {
-        "enabled",
-        "delegation_enabled",
-        "host_resolution_enabled",
-        "supervisor_interval_seconds",
-        "busy_scale_up_after_seconds",
-        "idle_scale_down_after_seconds",
-        "pressure_window_seconds",
-        "queue_pressure_ratio",
-        "max_concurrency_multiplier",
-        "scale_up_step",
-        "scale_down_step",
-    }
-)
+STAGE_CONCURRENCY_MINIMUM_KEYS = frozenset(RuntimeStageConcurrencyMinimums.model_fields)
+STAGE_CONCURRENCY_ADAPTIVE_KEYS = frozenset(RuntimeStageConcurrencyAdaptiveConfig.model_fields)
 CACHE_KEYS = frozenset({"cache_file"})
 WORKER_RUNTIME_PAYLOAD_KEYS = frozenset({"config_name", "cache", "runtime"})
 
@@ -87,6 +78,14 @@ def validate_worker_runtime_payload(
         expected_keys=STAGE_CONCURRENCY_MINIMUM_KEYS,
         path="runtime.stage_concurrency.minimums",
     )
+    try:
+        validated_minimums = RuntimeStageConcurrencyMinimums.model_validate(minimums, strict=True)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        field = ".".join(str(part) for part in error["loc"])
+        raise ValueError(
+            f"runtime.stage_concurrency.minimums.{field}: {error['msg']}"
+        ) from exc
     adaptive = mapping_payload(
         stage_concurrency["adaptive"], path="runtime.stage_concurrency.adaptive"
     )
@@ -97,4 +96,4 @@ def validate_worker_runtime_payload(
     )
     if not str(cache["cache_file"]).strip():
         raise ValueError("cache.cache_file is required")
-    return cache, stage_concurrency
+    return cache, {"minimums": validated_minimums.model_dump(), "adaptive": adaptive}

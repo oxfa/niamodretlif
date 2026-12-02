@@ -10,9 +10,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.worker.assignment_manifest import (
+    InvalidWorkerConcurrency,
     PreparedRuntimeMetadata,
-    load_prepare_worker_manifest,
+    load_prepare_worker_assignment,
 )
 from workflow_pipeline.worker.cache.repository import snapshot_worker_cache
 from workflow_pipeline.worker.runtime.executor import run_prepared_pipeline_async
@@ -60,7 +61,8 @@ class WorkerBatchRunner:
         handoff = request.result_output.absolute()
         cache = request.worker_cache.absolute()
         cache_files = [cache, Path(f"{cache}-wal"), Path(f"{cache}-shm")]
-        manifest = None
+        worker_id = None
+        snapshot_digest = None
         published_handoff = None
         reason = None
         recording_error = None
@@ -76,7 +78,9 @@ class WorkerBatchRunner:
                 if unexpected:
                     raise ValueError(f"unexpected Worker input files: {sorted(unexpected)}")
             with self._suppress_credential_debug_logs():
-                manifest = load_prepare_worker_manifest(assignment)
+                manifest = load_prepare_worker_assignment(assignment)
+                snapshot_digest = manifest.public_suffix_snapshot.sha256
+                worker_id = manifest.worker_id
                 runtime = {
                     "config_name": manifest.runtime_spec.config_name,
                     "cache": {"cache_file": str(cache)},
@@ -88,14 +92,18 @@ class WorkerBatchRunner:
                     prepared_metadata=manifest.prepared_metadata,
                 )
                 terminal = WorkerAggregateManifest(
-                    worker_id=manifest.worker_id,
+                    worker_id=worker_id,
                     conclusion="success",
+                    public_suffix_snapshot_sha256=snapshot_digest,
                     registrable_domain_results=results.registrable_domain_results,
                     input_domain_results=results.input_domain_results,
                     cache=snapshot_worker_cache(cache),
                 )
             published_handoff = write_worker_aggregate_manifest(terminal, handoff)
         except Exception as exc:
+            if isinstance(exc, InvalidWorkerConcurrency):
+                worker_id = exc.worker_id
+                snapshot_digest = exc.public_suffix_snapshot_sha256
             if isinstance(exc, asyncio.TimeoutError):
                 reason = f"pipeline exceeded max runtime seconds: {request.max_runtime_seconds}"
             else:
@@ -103,13 +111,14 @@ class WorkerBatchRunner:
                     str(exc).strip() or exc.__class__.__name__
                 )
             log.error("Worker failed: %s", reason)
-            if manifest is not None:
+            if worker_id is not None and snapshot_digest is not None:
                 try:
                     published_handoff = write_worker_aggregate_manifest(
                         WorkerAggregateManifest(
-                            worker_id=manifest.worker_id,
+                            worker_id=worker_id,
                             conclusion="failure",
                             failure_reason=reason,
+                            public_suffix_snapshot_sha256=snapshot_digest,
                         ),
                         handoff,
                     )
@@ -117,11 +126,11 @@ class WorkerBatchRunner:
                     recording_error = self._redact_error_reason(str(write_error))
                     log.error(
                         "Worker %s could not record its terminal result: %s",
-                        manifest.worker_id,
+                        worker_id,
                         recording_error,
                     )
         return {
-            "worker_id": manifest.worker_id if manifest is not None else None,
+            "worker_id": worker_id,
             "overall_conclusion": "failure" if reason else "success",
             "error_reason": reason,
             "handoff_path": request.result_output.as_posix() if published_handoff is not None else None,

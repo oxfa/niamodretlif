@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.support import PROJECT_ROOT
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import runtime_stage_settings
 from workflow_pipeline.aggregate.readiness import AggregateReadinessChecker, VerifiedAggregateInputs
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner
@@ -14,7 +15,8 @@ from workflow_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchW
 from workflow_pipeline.prepare.models import PreparedInputSet, PreparedSources
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
-from workflow_pipeline.prepare.prepare_to_worker_manifest import (
+from workflow_pipeline.worker.public_suffix import current_public_suffix_snapshot
+from workflow_pipeline.worker.assignment_manifest import (
     WorkerRuntimeStageConcurrencyAdaptiveSpec,
     prepare_worker_handoff_name,
 )
@@ -118,6 +120,7 @@ def write_prepared_batch(
         source_jobs_by_id=source_jobs_by_id,
     )
     prepared_inputs = PreparedInputSet(
+        public_suffix_snapshot=current_public_suffix_snapshot(),
         config=config,
         sources=PreparedSources(
             jobs_by_id=source_jobs_by_id,
@@ -169,6 +172,7 @@ def write_prepare_aggregate_fixture(archive: Path) -> None:
     path = prepare_aggregate_handoff_path(state_root=archive)
     payload = {
         "config_name": "block",
+        "public_suffix_snapshot": fixture_public_suffix_snapshot(),
         "excluded_source_hosts": [],
         "preparation_terminal_rows": [],
         "worker_ids": [], "manually_added_domains": [],
@@ -193,6 +197,7 @@ def write_prepare_worker_fixture(
     payload = {
         "worker_id": worker_id,
         "config_name": "block",
+        "public_suffix_snapshot": fixture_public_suffix_snapshot(),
         "runtime_spec": {"runtime": runtime_stage_settings(
             WorkerRuntimeStageConcurrencyAdaptiveSpec().model_dump(mode="json")
         )},
@@ -213,6 +218,7 @@ def prepared_source_fixture(
 ) -> PreparedInputSet:
     """Build parsed source inputs without assigned workers or manual rows."""
     return PreparedInputSet(
+        public_suffix_snapshot=current_public_suffix_snapshot(),
         config=config,
         sources=sources,
         manual_routing_by_host={},

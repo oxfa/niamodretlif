@@ -15,7 +15,11 @@ from workflow_pipeline.worker.runtime.constants import (
     DNS_HOST_RESOLUTION_STAGE_CONCURRENCY,
     IP_LOCATION_STAGE_CONCURRENCY,
 )
-from workflow_pipeline.worker.runtime.stage_concurrency import RuntimeStageConcurrencyAdaptiveConfig
+from workflow_pipeline.worker.runtime.stage_concurrency import (
+    RuntimeStageConcurrencyAdaptiveConfig,
+    RuntimeStageConcurrencyMinimums,
+    StageConcurrencyCount,
+)
 
 
 class IpLocationMatchList(BaseModel, extra="forbid"):
@@ -370,19 +374,12 @@ class DNSQueryConfig(BaseModel, extra="forbid"):
         return DNSConfigPolicy().validate_retry_backoff_base_seconds(value)
 
 
-class RuntimeStageConcurrencyMinimumsConfig(BaseModel, extra="forbid"):
+class RuntimeStageConcurrencyMinimumsConfig(RuntimeStageConcurrencyMinimums):
     """Minimum worker-local async stage concurrency counts."""
 
-    delegation: int = DELEGATION_STAGE_CONCURRENCY
-    host_resolution: int = DNS_HOST_RESOLUTION_STAGE_CONCURRENCY
-    ip_location: int = IP_LOCATION_STAGE_CONCURRENCY
-
-    @field_validator("delegation", "host_resolution", "ip_location", mode="after")
-    @classmethod
-    def _validate_stage_concurrency(cls, value: int) -> int:
-        if value < 1:
-            raise ValueError("runtime stage concurrency counts must be >= 1")
-        return value
+    delegation: StageConcurrencyCount = DELEGATION_STAGE_CONCURRENCY
+    host_resolution: StageConcurrencyCount = DNS_HOST_RESOLUTION_STAGE_CONCURRENCY
+    ip_location: StageConcurrencyCount = IP_LOCATION_STAGE_CONCURRENCY
 
 
 class RuntimeStageConcurrencyConfig(BaseModel, extra="forbid"):

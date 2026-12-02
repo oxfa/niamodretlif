@@ -144,6 +144,11 @@ _DELEGATION_TERMINAL_ROUTE_CODES: Mapping[str, str] = MappingProxyType(
 )
 
 
+def delegation_is_actionable(status: str) -> bool:
+    """Return whether the delegation status allows downstream processing."""
+    return status in _DELEGATION_STAGE_ROUTE_CODES
+
+
 class ManualRoutingPolicy:
     """Route manual input decisions."""
 
