@@ -22,26 +22,43 @@ from workflow_pipeline.worker.config import WorkerRuntimeConfig
 from workflow_pipeline.worker.worker_to_aggregate_manifest import InputDomainResultRow
 
 
-def test_stage_cli_exposes_stage_commands() -> None:
-    """Verify stage CLI exposes stage commands."""
-    help_text = build_parser().format_help()
+def test_stage_cli_exposes_stage_commands(capsys: pytest.CaptureFixture[str]) -> None:
+    """Check the advertised stage commands and their long options."""
+    parser = build_parser()
+    help_text = parser.format_help()
     metavar = re.search(r"\{([^}]+)\}", help_text)
     assert metavar is not None
-    commands = set(metavar[1].split(","))
-    assert commands == {"prepare", "worker", "aggregate"}
+    stage_options = {
+        "prepare": {
+            "--config", "--prepare-to-aggregate-handoff",
+            "--prepare-to-worker-handoffs-dir", "--worker-count",
+        },
+        "worker": {
+            "--prepare-to-worker-handoff", "--worker-to-aggregate-handoff", "--worker-cache",
+            "--log-level", "--max-runtime-seconds",
+        },
+        "aggregate": {
+            "--prepare-to-aggregate-handoff", "--worker-handoffs-dir", "--publish-output-dir",
+            "--merged-worker-cache-path", "--log-level",
+        },
+    }
+    assert set(metavar[1].split(",")) == stage_options.keys()
+    for command, options in stage_options.items():
+        with pytest.raises(SystemExit) as exit_info:
+            parser.parse_args([command, "--help"])
+        assert exit_info.value.code == 0
+        usage = capsys.readouterr().out.partition("\n\n")[0]
+        assert set(re.findall(r"--[\w-]+", usage)) == options, command
 
 
 @pytest.mark.parametrize(("command", "retired"), [
-    ("prepare", ("--job-id", "123")),
     ("prepare", ("--run-id", "1")),
     ("prepare", ("--run-attempt", "1")),
     ("prepare", ("--assignments-dir", "assignments")),
     ("prepare", ("--worker-ids-json", '["worker-01"]')),
-    ("worker", ("--job-id", "123")),
     ("worker", ("--assignment", "assigned.json")),
     ("worker", ("--work-dir", "scratch")),
     ("worker", ("--baseline-cache", "baseline.sqlite3")),
-    ("aggregate", ("--job-id", "123")),
     ("aggregate", ("--worker-results-dir", "results")),
     ("aggregate", ("--worker-ids-json", '["worker-01"]')),
     ("prepare", ("--handoff-output", "prepared.json")),

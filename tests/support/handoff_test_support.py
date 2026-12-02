@@ -175,9 +175,9 @@ def prepare_and_download(tmp_path: Path) -> None:
     simulate_handoff_download(preparation, preparation_target.parent)
 
 
-def write_prepare_aggregate_fixture(archive: Path) -> None:
-    """Write a minimal valid prepare-to-aggregate archive."""
-    path = prepare_aggregate_handoff_path(state_root=archive)
+def write_prepare_aggregate_fixture(state_root: Path) -> None:
+    """Write a minimal valid Prepare-to-Aggregate JSON handoff."""
+    path = prepare_aggregate_handoff_path(state_root=state_root)
     payload = {
         "config_name": "block",
         "public_suffix_snapshot": fixture_public_suffix_snapshot(),
@@ -198,10 +198,10 @@ def write_prepare_aggregate_fixture(archive: Path) -> None:
 
 
 def write_prepare_worker_fixture(
-    archive: Path, *, worker_id: str
+    state_root: Path, *, worker_id: str
 ) -> None:
-    """Write a minimal prepare-to-worker archive with a known config name."""
-    path = prepare_worker_handoff_path(worker_id=worker_id, state_root=archive)
+    """Write a minimal Prepare-to-Worker JSON handoff with a known config name."""
+    path = prepare_worker_handoff_path(worker_id=worker_id, state_root=state_root)
     payload = {
         "worker_id": worker_id,
         "config_name": "block",
