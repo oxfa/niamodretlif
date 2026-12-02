@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from abc import ABC, abstractmethod
@@ -23,6 +24,7 @@ from tests.support.handoff_test_support import (
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import (
     collect_filtered_worker_result,
+    lookup_actionable_delegation,
     runtime_stage_settings,
     validated_worker_assignment,
 )
@@ -71,8 +73,10 @@ from workflow_pipeline.worker.runtime.capacity import (
     RuntimeDNSCapacityGroups,
     discover_dns_capacity_groups,
 )
-from workflow_pipeline.worker.runtime.contracts import ParsedInputDomain
+from workflow_pipeline.worker.runtime.constants import DELEGATION_TO_HOST_RESOLUTION_QUEUE_SIZE
+from workflow_pipeline.worker.runtime.contracts import HostResolutionWorkItem, ParsedInputDomain
 from workflow_pipeline.worker.runtime.loading import RuntimeItemLoader
+from workflow_pipeline.worker.runtime.queues import RuntimeQueueSet
 from workflow_pipeline.worker.runtime.result_collector import (
     WorkerResultCollector,
     validate_assignment_coverage,
@@ -208,6 +212,97 @@ def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
         encoding="utf-8",
     )
     return worker_aggregate_handoff_path(state_root=state_root, **identity)
+
+
+def _full_host_queue_assignment(extra_inputs: int) -> PreparedRuntimeMetadata:
+    return PreparedRuntimeMetadata.model_validate({
+        "profiles": {
+            "delegation": [_delegation_profile()],
+            "host_resolution": [
+                _host_resolution_profile(
+                    resolver="system_resolver", resolve_www=False, cache_ttl_days=0,
+                ),
+            ],
+            "ip_location": [],
+        },
+        "delegation_roots": {"example.com": {
+            "delegation_profile_id": 0,
+            "input_domains": {
+                f"host-{slot:04}.example.com": {
+                    **_manual_routing(), "host_resolution_profile_id": 0,
+                }
+                for slot in range(DELEGATION_TO_HOST_RESOLUTION_QUEUE_SIZE + 1 + extra_inputs)
+            },
+        }},
+    })
+
+
+@pytest.mark.parametrize(
+    ("extra_inputs", "fails"),
+    [
+        pytest.param(0, True, id="lookup-error"),
+        pytest.param(1, True, id="blocked-producer-error"),
+        pytest.param(0, False, id="successful-drain"),
+    ],
+)
+def test_worker_drains_full_static_host_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_inputs: int, fails: bool,
+) -> None:
+    """Report a host lookup failure promptly or finish all queued lookups."""
+    assignment = _full_host_queue_assignment(extra_inputs)
+    failure = RuntimeError("fixture host lookup failed")
+
+    async def run_worker() -> WorkerDomainResultsEnvelope:
+        queues = RuntimeQueueSet.create()
+        host_queue = queues.delegation_to_host_resolution
+        original_put = host_queue.put
+        queue_full = asyncio.Event()
+
+        async def observe_enqueue(item: HostResolutionWorkItem | None) -> None:
+            await original_put(item)
+            if item is not None and host_queue.full():
+                queue_full.set()
+
+        async def resolve(_checker: HostResolutionChecker, host: str, **_: Any):
+            await queue_full.wait()
+            if fails:
+                raise failure
+            return HostResolutionResult(
+                host=host,
+                dns=HostResolutionDnsEvidence(a_exists=True),
+                addresses=HostResolutionAddressEvidence(ipv4_addresses=["192.0.2.1"]),
+            )
+
+        monkeypatch.setattr(RuntimeQueueSet, "create", lambda: queues)
+        monkeypatch.setattr(host_queue, "put", observe_enqueue)
+        monkeypatch.setattr(
+            lookup_services, "lookup_delegation_async", lookup_actionable_delegation,
+        )
+        monkeypatch.setattr(lookup_services, "lookup_host_resolution_async", resolve)
+        worker = executor.PipelineExecutor(
+            {
+                "config_name": CONFIG_NAME,
+                "cache": {"cache_file": str(tmp_path / "cache.sqlite")},
+                "runtime": runtime_stage_settings(
+                    WorkerRuntimeStageConcurrencyAdaptiveSpec(enabled=False).model_dump(mode="json")
+                ),
+            },
+            prepared_metadata=assignment,
+        )
+        try:
+            return await asyncio.wait_for(worker.run_async(), timeout=2 if fails else 10)
+        finally:
+            worker.close()
+
+    if fails:
+        with pytest.raises(RuntimeError, match="fixture host lookup failed") as error:
+            asyncio.run(run_worker())
+        assert error.value is failure
+    else:
+        result = asyncio.run(run_worker())
+        assert {row.input_domain for row in result.input_domain_results} == (
+            assignment.validated_input_domains_by_root()["example.com"]
+        )
 
 
 def _envelope(input_domain: str = "example.com") -> dict[str, list[dict[str, object]]]:

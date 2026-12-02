@@ -916,9 +916,12 @@ class PipelineExecutor:
         self._log_run_start()
         tasks = await self._start_runtime_tasks(queue_bundle)
         drain_task = asyncio.create_task(self._drain_runtime(queue_bundle, tasks))
+        static_host_tasks = (
+            tasks.host_resolution_tasks if tasks.supervisors.host_resolution is None else []
+        )
         try:
-            # A dead writer may leave producers blocked before shutdown begins.
-            await asyncio.gather(drain_task, *tasks.cache_tasks)
+            # A failed consumer can leave another stage blocked on a full queue.
+            await asyncio.gather(drain_task, *tasks.cache_tasks, *static_host_tasks)
             logger.debug("Async pipeline cache writers stopped")
             results = self._resources.writer.finish()
             logger.info(
