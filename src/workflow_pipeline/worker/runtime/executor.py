@@ -668,9 +668,8 @@ class PipelineExecutor:
     async def _stop_cache_writers(
         self,
         cache_bundle: WorkerCacheBundle,
-        cache_tasks: list[asyncio.Task[Any]],
     ) -> None:
-        """Drain and stop cache writers after all stage consumers have stopped."""
+        """Drain cache writes and signal writer shutdown after the producers stop."""
         logger.debug("Async pipeline waiting for cache writer queues to drain")
         for writer in cache_bundle.writers:
             await writer.join()
@@ -679,8 +678,6 @@ class PipelineExecutor:
         )
         for writer in cache_bundle.writers:
             await writer.enqueue(None)
-        await asyncio.gather(*cache_tasks)
-        logger.debug("Async pipeline cache writers stopped")
 
     def _log_run_start(self) -> None:
         """Log queue and adaptive settings for one runtime run."""
@@ -888,15 +885,19 @@ class PipelineExecutor:
         await result_task
         logger.debug("Async pipeline result_queue drained and writer stopped")
 
-    async def _cancel_runtime_tasks(self, tasks: RuntimeRunTasks) -> None:
+    async def _cancel_runtime_tasks(
+        self, tasks: RuntimeRunTasks, drain_task: asyncio.Task[None],
+    ) -> None:
+        drain_task.cancel()
         if tasks.supervisors.delegation is not None:
             await tasks.supervisors.delegation.cancel()
         if tasks.supervisors.host_resolution is not None:
             await tasks.supervisors.host_resolution.cancel()
-        for task in tasks.all_tasks():
+        workers = tasks.all_tasks()
+        for task in workers:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks.all_tasks(), return_exceptions=True)
+        await asyncio.gather(drain_task, *workers, return_exceptions=True)
 
     async def _drain_runtime(
         self, queue_bundle: RuntimeQueueSet, tasks: RuntimeRunTasks
@@ -906,7 +907,7 @@ class PipelineExecutor:
         await self._drain_host_resolution_stage(queue_bundle, tasks)
         await self._drain_ip_location_stage(queue_bundle, tasks)
         await self._drain_result_queue(queue_bundle, tasks.result_task)
-        await self._stop_cache_writers(self._resources.cache.bundle, tasks.cache_tasks)
+        await self._stop_cache_writers(self._resources.cache.bundle)
 
     async def run_async(self) -> WorkerDomainResultsEnvelope:
         """Run the prepared assignments through async stage queues."""
@@ -914,8 +915,11 @@ class PipelineExecutor:
         queue_bundle = RuntimeQueueSet.create()
         self._log_run_start()
         tasks = await self._start_runtime_tasks(queue_bundle)
+        drain_task = asyncio.create_task(self._drain_runtime(queue_bundle, tasks))
         try:
-            await self._drain_runtime(queue_bundle, tasks)
+            # A dead writer may leave producers blocked before shutdown begins.
+            await asyncio.gather(drain_task, *tasks.cache_tasks)
+            logger.debug("Async pipeline cache writers stopped")
             results = self._resources.writer.finish()
             logger.info(
                 "Pipeline emitted counts=%s cache_counts=%s",
@@ -923,8 +927,8 @@ class PipelineExecutor:
                 dict(sorted(self.cache_stats.items())),
             )
             return results
-        except Exception:
-            await self._cancel_runtime_tasks(tasks)
+        except (Exception, asyncio.CancelledError):
+            await self._cancel_runtime_tasks(tasks, drain_task)
             raise
 
     def run(self) -> WorkerDomainResultsEnvelope:

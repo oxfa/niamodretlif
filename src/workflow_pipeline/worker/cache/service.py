@@ -7,9 +7,11 @@ import contextlib
 import logging
 import sqlite3
 from collections.abc import Callable
+from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import Lock
 from typing import Any, Generic, TypeVar
 
 from workflow_pipeline.worker.cache.constants import (
@@ -180,11 +182,45 @@ class CacheWriteDispatcher(Generic[WriteRequestT]):
                 try:
                     if request is None:
                         return
-                    await asyncio.to_thread(self.handler, cache, request)
+                    await self._write_request(cache, request)
                 finally:
                     self.queue.task_done()
         finally:
             cache.close()
+
+    async def _write_request(self, cache: CacheRepository, request: WriteRequestT) -> None:
+        context = copy_context()
+        start_lock = Lock()
+        claimed = False
+
+        def claim_write() -> bool:
+            nonlocal claimed
+            with start_lock:
+                if claimed:
+                    return False
+                claimed = True
+                return True
+
+        def write_in_context() -> None:
+            if claim_write():
+                context.run(self.handler, cache, request)
+
+        write = asyncio.get_running_loop().run_in_executor(None, write_in_context)
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:
+            if claim_write():
+                write.cancel()
+                raise
+            # The thread can still use the connection after the dispatcher is cancelled.
+            while not write.done():
+                try:
+                    await asyncio.wait((write,))
+                except asyncio.CancelledError:
+                    continue
+            if not write.cancelled():
+                write.exception()
+            raise
 
 
 def _write_delegation(
