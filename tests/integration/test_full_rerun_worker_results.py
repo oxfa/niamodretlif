@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TypedDict
 
@@ -26,23 +27,27 @@ WORKERS = ("worker-01", "worker-02", "worker-03")
 @pytest.mark.parametrize("job_id", ["run_workers", "aggregate_and_publish"])
 @pytest.mark.parametrize(
     ("prepared_profile", "prepared_attempt", "accepted"),
-    [("direct", 1, False), ("direct", 2, True), ("block", 2, False)],
+    [("direct", "1", False), ("direct", "2", True), ("block", "2", False),
+     ("direct", "", False)],
 )
 def test_job_requires_prepare_from_current_attempt(
     project_root, job_id, prepared_profile, prepared_attempt, accepted
 ):
     """Verify job requires prepare from current attempt."""
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow = project_root / ".github/workflows/_pipeline-run.yml"
     job = yaml.safe_load(workflow.read_text())["jobs"][job_id]
     step = job["steps"][0]
-    assert step["env"]["PREPARED_BATCH_ID"] == "${{ needs.prepare_run.outputs.batch_id }}"
+    assert step["env"] == {
+        "PREPARE_ATTEMPT": "${{ needs.prepare_run.outputs.prepare_attempt }}",
+        "PREPARED_PROFILE": "${{ needs.prepare_run.outputs.prepared_profile }}",
+    }
     result = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
         env={
-            "GITHUB_RUN_ID": "123",
             "GITHUB_RUN_ATTEMPT": "2",
             "CONFIG_NAME": "direct",
-            "PREPARED_BATCH_ID": f"batch-{prepared_profile}-123-attempt-{prepared_attempt}",
+            "PREPARE_ATTEMPT": prepared_attempt,
+            "PREPARED_PROFILE": prepared_profile,
         },
         capture_output=True,
         text=True,
@@ -61,7 +66,7 @@ class _WorkerHandoffDocument(TypedDict, total=False):
     input_domain_results: list[dict[str, object]]
     cache: dict[str, str] | None
     failure_reason: str
-    batch_id: str
+    run_id: str
 
 
 def _worker_download(
@@ -82,8 +87,8 @@ def _worker_download(
             "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
             "conclusion": "failure", "failure_reason": "fixture failure",
         }
-    if problem == "retired-batch-field":
-        document["batch_id"] = "batch-direct-123-attempt-1"
+    if problem == "unexpected-run-id":
+        document["run_id"] = "123"
     if problem == "invalid-cache":
         document["cache"] = {"sqlite_base64": "invalid!", "sha256": "0" * 64}
     if problem == "schema":
@@ -115,8 +120,8 @@ def _prepare_downloads(state_root: Path, workers: tuple[str, ...]) -> Path:
 
 
 @pytest.mark.parametrize("count", [1, 3])
-def test_aggregate_reads_complete_batch_from_download_directory(tmp_path, count):
-    """Verify aggregate reads complete batch from download directory."""
+def test_aggregate_reads_complete_run_from_download_directory(tmp_path, count):
+    """Verify aggregate reads a complete run from the download directory."""
     workers = WORKERS[:count]
     downloads = _prepare_downloads(tmp_path, workers)
     expected = dict(_worker_download(downloads, worker) for worker in workers)
@@ -131,7 +136,7 @@ def test_aggregate_reads_complete_batch_from_download_directory(tmp_path, count)
     ("problem", "error"),
     [
         ("missing", "missing"), ("name", "unexpected"),
-        ("identity", "mismatch"), ("retired-batch-field", "Extra inputs"), ("json", "JSON"),
+        ("identity", "mismatch"), ("unexpected-run-id", "Extra inputs"), ("json", "JSON"),
         ("zip", "unexpected"), ("directory", "not a regular file"),
         ("extra", "unexpected"), ("symlink", "symlink"),
         ("schema", "requires typed outcomes"), ("unlisted-worker", "unexpected"),
@@ -171,7 +176,7 @@ def test_worker_failure_download_prevents_aggregation(tmp_path):
 @pytest.mark.parametrize("case", ["fresh", "existing", "file", "symlink", "dangling-symlink"])
 def test_fresh_handoff_directory_protects_download_destination(project_root, tmp_path, case):
     """Verify fresh handoff directory protects download destination."""
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow = project_root / ".github/workflows/_pipeline-run.yml"
     config = yaml.safe_load(workflow.read_text())
     jobs = config["jobs"]
     assert config["env"]["HANDOFFS_DIR"] == "handoffs"
@@ -227,9 +232,10 @@ def test_invalid_embedded_cache_is_skipped_during_aggregation(tmp_path):
     assert outcome["cache_merge_summary"]["merged_cache_count"] == 0
 
 
-def test_aggregate_workflow_consumes_current_batch_in_place(project_root, tmp_path):
-    """Verify aggregate workflow consumes current batch in place."""
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+@pytest.mark.parametrize("count", [1, 3])
+def test_aggregate_workflow_consumes_current_attempt_in_place(project_root, tmp_path, count):
+    """Restore the current attempt's downloaded JSON before invoking Aggregate."""
+    workflow = project_root / ".github/workflows/_pipeline-run.yml"
     config = yaml.safe_load(workflow.read_text())
     steps = config["jobs"]["aggregate_and_publish"]["steps"]
     configuration = next(
@@ -238,20 +244,39 @@ def test_aggregate_workflow_consumes_current_batch_in_place(project_root, tmp_pa
     download = next(step for step in steps if step.get("name") == "Download Worker results")
     assert download["uses"] == "actions/download-artifact@v8"
     assert download["with"] == {
-        "pattern": "worker-*-to-aggregate-${{ needs.prepare_run.outputs.batch_id }}",
+        "pattern": "worker-*-to-aggregate-attempt-${{ github.run_attempt }}.json",
         "path": "${{ env.HANDOFFS_DIR }}",
         "merge-multiple": True,
+        "skip-decompress": True,
         "digest-mismatch": "error",
     }
     assert steps.index(configuration) < steps.index(download)
     aggregate = next(step for step in steps if step.get("id") == "aggregate_state")
-    assert "WORKER_IDS_JSON" not in aggregate["env"]
-    assert "BATCH_DIRECTORY" not in aggregate["env"]
-    assert "BATCH_ID" not in aggregate["env"]
-    assert steps.index(download) < steps.index(aggregate)
-    worker_id = WORKERS[0]
-    downloads = _prepare_downloads(tmp_path, (worker_id,)).rename(tmp_path / "handoffs")
-    _worker_download(downloads, worker_id)
+    assert aggregate["env"] == {
+        "PUBLISH_WORKTREE": "${{ steps.prepare_publish_worktree.outputs.path }}",
+    }
+    prepared = next(step for step in steps if step.get("name") == "Download Prepare handoff")
+    restore = next(step for step in steps if step.get("id") == "restore_aggregate_handoffs")
+    assert steps.index(prepared) < steps.index(download) < steps.index(restore)
+    assert steps.index(restore) < steps.index(aggregate)
+    workers = WORKERS[:count]
+    downloads = _prepare_downloads(tmp_path, workers).rename(tmp_path / "handoffs")
+    expected = dict(_worker_download(downloads, worker_id) for worker_id in workers)
+    expected["prepare-to-aggregate.json"] = (downloads / "prepare-to-aggregate.json").read_bytes()
+    selector = download["with"]["pattern"].replace("${{ github.run_attempt }}", "2")
+    for filename in expected:
+        wire_name = f"{Path(filename).stem}-attempt-2.json"
+        (downloads / filename).rename(downloads / wire_name)
+        if filename.startswith("worker-"):
+            assert fnmatchcase(wire_name, selector)
+    assert not fnmatchcase("worker-01-to-aggregate-attempt-1.json", selector)
+    assert not fnmatchcase("worker-01-to-aggregate-attempt-12.json", selector)
+    restored = run_bash_step(
+        restore["run"], flags=("-eo", "pipefail"), cwd=tmp_path,
+        env={**os.environ, "HANDOFFS_DIR": "handoffs", "GITHUB_RUN_ATTEMPT": "2"},
+    )
+    assert restored.returncode == 0, restored.stderr
+    assert {file.name: file.read_bytes() for file in downloads.iterdir()} == expected
     python_cli = shlex.join([sys.executable, str(project_root / "src/pipeline_run.py")])
     script = aggregate["run"].replace("./src/pipeline_run.py", python_cli)
     script = script.replace("${{ inputs.aggregate_log_level }}", "warning")

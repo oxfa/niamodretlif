@@ -118,7 +118,7 @@ def _record_worker_failure(
     return recorded, None
 
 
-def run_worker_batch(request: WorkerRunRequest) -> dict[str, Any]:
+def run_worker(request: WorkerRunRequest) -> dict[str, Any]:
     """Process one assignment and publish its terminal outcome."""
     assignment = request.assignment.absolute()
     handoff = request.result_output.absolute()

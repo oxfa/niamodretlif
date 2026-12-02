@@ -20,7 +20,7 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 
 @dataclasses.dataclass(frozen=True)
 class VerifiedAggregateInputs:
-    """Prepared inputs and finalized worker manifests checked for one batch."""
+    """Prepared inputs and finalized worker manifests checked for one run."""
 
     prepare_manifest: PrepareAggregateManifest
     source_items: SourceItemHandoff

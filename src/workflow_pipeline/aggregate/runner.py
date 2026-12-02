@@ -1,4 +1,4 @@
-"""Aggregate batch coordination owner."""
+"""Coordinate the Aggregate stage."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 @dataclasses.dataclass
 class AggregateRunnerServices:
-    """Collaborators used by aggregate batch execution."""
+    """Collaborators used by the Aggregate stage."""
 
     readiness_checker: Callable[
         [Path, Path], tuple[dict[str, Any], VerifiedAggregateInputs | None]
@@ -41,7 +41,7 @@ class AggregateRunnerServices:
     )
 
 
-class AggregateBatchRunner:
+class AggregateRunner:
     """Coordinate aggregate readiness, output merge, and cache merge."""
 
     def __init__(self, services: AggregateRunnerServices | None = None) -> None:

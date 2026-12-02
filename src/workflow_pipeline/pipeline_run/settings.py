@@ -1,4 +1,4 @@
-"""Batch identity and worker roster inputs for the stage CLI."""
+"""Settings and Worker roster inputs for the stage CLI."""
 
 from __future__ import annotations
 

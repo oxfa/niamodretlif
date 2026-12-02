@@ -1,4 +1,4 @@
-"""Create a prepared batch with real source and output fixtures."""
+"""Create a prepared run with real source and output fixtures."""
 
 from __future__ import annotations
 
@@ -10,8 +10,8 @@ from tests.support import PROJECT_ROOT
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import runtime_stage_settings
 from workflow_pipeline.aggregate.readiness import check_aggregate_readiness, VerifiedAggregateInputs
-from workflow_pipeline.aggregate.runner import AggregateBatchRunner
-from workflow_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
+from workflow_pipeline.aggregate.runner import AggregateRunner
+from workflow_pipeline.prepare.run_writer import PreparedRun, PreparedRunWriter
 from workflow_pipeline.prepare.models import PreparedInputSet, PreparedManualInputs, PreparedSources
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
@@ -22,7 +22,7 @@ from workflow_pipeline.worker.assignment_manifest import (
 )
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainListParser, ParsedSourceFile
-from workflow_pipeline.worker.runtime.runner import WorkerRunRequest, run_worker_batch
+from workflow_pipeline.worker.runtime.runner import WorkerRunRequest, run_worker
 from workflow_pipeline.worker.worker_to_aggregate_manifest import worker_aggregate_handoff_name
 
 WORKER = "worker-1"
@@ -49,7 +49,7 @@ def worker_cache_path(state_root: Path, *, worker_id: str) -> Path:
 
 
 def write_prepared_handoffs(
-    writer: PreparedBatchWriter, prepared: PreparedBatch, *, state_root: Path,
+    writer: PreparedRunWriter, prepared: PreparedRun, *, state_root: Path,
 ) -> list[str]:
     """Publish prepared fixture handoffs to the given state directory."""
     handoff = prepare_aggregate_handoff_path(state_root)
@@ -71,7 +71,7 @@ def aggregate_fixture(
 ) -> dict[str, Any]:
     """Run Aggregate with the chosen fixture state and output root."""
     handoff = prepare_aggregate_handoff_path(state_root)
-    return AggregateBatchRunner().run(
+    return AggregateRunner().run(
         prepare_handoff=handoff, worker_handoffs_dir=handoff.parent, output_root=output_root,
         cache_output=state_root / "worker-cache-merged.sqlite3",
     )
@@ -82,7 +82,7 @@ def run_fixture_worker(
     max_runtime_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Run a fixture Worker through its assignment and terminal handoff."""
-    return run_worker_batch(WorkerRunRequest(
+    return run_worker(WorkerRunRequest(
         assignment=prepare_worker_handoff_path(state_root=state_root, worker_id=worker_id),
         result_output=worker_aggregate_handoff_path(state_root=state_root, worker_id=worker_id),
         worker_cache=worker_cache_path(state_root, worker_id=worker_id),
@@ -90,9 +90,9 @@ def run_fixture_worker(
     ))
 
 
-def write_prepared_batch(
+def write_prepared_run(
     prepare_root: Path, *, config_name: str, worker_ids: list[str]
-) -> PreparedBatch:
+) -> PreparedRun:
     """Write preparation output for a local source and its Worker assignments."""
     config = PipelineConfigLoader().load(
         PROJECT_ROOT / "config" / f"{config_name}.yaml"
@@ -140,7 +140,7 @@ def write_prepared_batch(
         root_plans=root_plans,
         preparation_terminal_rows=[],
     )
-    writer = PreparedBatchWriter()
+    writer = PreparedRunWriter()
     prepared = writer.from_prepared_inputs(
         prepared_inputs=prepared_inputs, worker_ids=worker_ids
     )
@@ -157,11 +157,11 @@ def simulate_handoff_download(upload: Path, destination: Path) -> Path:
 
 
 def prepare_and_download(tmp_path: Path) -> None:
-    """Download actual Prepare outputs into separate Worker and Aggregate batch directories."""
+    """Download actual Prepare outputs into separate Worker and Aggregate handoff directories."""
     prepare_root = tmp_path / "prepare"
     worker_root = tmp_path / "worker"
     aggregate_root = tmp_path / "aggregate"
-    write_prepared_batch(prepare_root, config_name="block", worker_ids=[WORKER])
+    write_prepared_run(prepare_root, config_name="block", worker_ids=[WORKER])
 
     assignment = prepare_worker_handoff_path(
         state_root=prepare_root, worker_id=WORKER,

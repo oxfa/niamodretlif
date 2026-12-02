@@ -20,13 +20,13 @@ from tests.support.handoff_test_support import (
     simulate_handoff_download,
     worker_aggregate_handoff_path,
     write_prepare_worker_fixture,
-    write_prepared_batch,
+    write_prepared_run,
     write_prepared_handoffs,
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import lookup_actionable_delegation
 from workflow_pipeline.pipeline_run.commands import main
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
 from workflow_pipeline.worker.runtime import lookup_services
 from workflow_pipeline.worker.runtime import runner as worker_runner
@@ -40,7 +40,7 @@ def test_restored_prepare_handoff_requires_original_source_text(tmp_path):
     """Verify restored prepare handoff requires original source text."""
     source_root = tmp_path / "prepared"
     workers = ["worker-01", "worker-02", "worker-03"]
-    write_prepared_batch(source_root, config_name="block", worker_ids=workers)
+    write_prepared_run(source_root, config_name="block", worker_ids=workers)
     target = prepare_aggregate_handoff_path(state_root=tmp_path / "aggregate")
     upload = prepare_aggregate_handoff_path(state_root=source_root)
     member = simulate_handoff_download(upload, target.parent)
@@ -74,7 +74,7 @@ def _step_run_references_host(step, expected_host):
 
 def _worker_network_step(project_root):
     workflow = yaml.safe_load(
-        (project_root / ".github/workflows/_pipeline-run-batch.yml").read_text()
+        (project_root / ".github/workflows/_pipeline-run.yml").read_text()
     )
     worker_job = workflow["jobs"]["run_workers"]
     worker_steps = worker_job["steps"]
@@ -89,7 +89,7 @@ def _worker_network_step(project_root):
     ]
     diagnostic_paths = ["${{ env.WORKER_LOG_PATH }}", "${{ env.WORKER_CACHE_LOG_PATH }}"]
     assert [step["with"]["path"] for step in uploads] == [
-        "${{ needs.prepare_run.outputs.batch_id }}-" + path for path in diagnostic_paths
+        "attempt-${{ github.run_attempt }}-" + path for path in diagnostic_paths
     ]
     stage = next(
         step for step in worker_steps if step.get("name") == "Stage Worker diagnostics for upload"
@@ -119,7 +119,6 @@ def _worker_network_step(project_root):
 def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, tmp_path):
     """Verify workflow uploads diagnostics after worker failure report."""
     network = _worker_network_step(project_root)
-    batch_id = "batch-direct-123-attempt-1"
     curl = tmp_path / "curl"
     curl.write_text(
         '#!/bin/bash\n'
@@ -140,7 +139,8 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
             **os.environ,
             "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
             "WORKER_ID": "worker-01",
-            "BATCH_ID": batch_id,
+            "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "1",
             "WORKER_LOG_PATH": str(worker_log),
         },
         capture_output=True, text=True, check=False,
@@ -148,8 +148,8 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
     assert result.returncode == 0, result.stderr
     address_log = (
         "=== Runner public network addresses ===\n"
-        f"worker runner public address worker_id=worker-01 batch_id={batch_id} ipv4=192.0.2.1\n"
-        f"worker runner public address worker_id=worker-01 batch_id={batch_id} ipv6=unavailable\n"
+        "worker runner public address worker_id=worker-01 run_id=123 run_attempt=1 ipv4=192.0.2.1\n"
+        "worker runner public address worker_id=worker-01 run_id=123 run_attempt=1 ipv6=unavailable\n"
     )
     assert worker_log.read_text(encoding="utf-8") == "worker output\n" + address_log
     assert result.stdout == address_log
@@ -215,12 +215,12 @@ def test_worker_reports_cache_snapshot_allocation_failure(tmp_path, monkeypatch,
     assert terminal["public_suffix_snapshot_sha256"] == fixture_public_suffix_snapshot()["sha256"]
 
 
-def test_retry_does_not_publish_stale_batch_when_worker_write_fails(
+def test_retry_does_not_publish_stale_handoffs_when_worker_write_fails(
     tmp_path, monkeypatch
 ):
-    """Verify retry does not publish stale batch when worker write fails."""
+    """Verify retry does not publish stale handoffs when worker write fails."""
     workers = ["worker-01", "worker-02", "worker-03"]
-    prepared = write_prepared_batch(tmp_path, config_name="block", worker_ids=workers)
+    prepared = write_prepared_run(tmp_path, config_name="block", worker_ids=workers)
     real_replace = os.replace
     broken = prepare_worker_handoff_path(
         worker_id="worker-02",
@@ -234,7 +234,7 @@ def test_retry_does_not_publish_stale_batch_when_worker_write_fails(
 
     monkeypatch.setattr(os, "replace", interrupt)
     with pytest.raises(OSError, match="interrupted replacement"):
-        write_prepared_handoffs(PreparedBatchWriter(), prepared, state_root=tmp_path)
+        write_prepared_handoffs(PreparedRunWriter(), prepared, state_root=tmp_path)
     assert not prepare_aggregate_handoff_path(
         state_root=tmp_path
     ).exists()
@@ -263,17 +263,17 @@ def _deliver_worker_result(tmp_path, prepared, download_dir, worker_id, monkeypa
     simulate_handoff_download(result_upload, download_dir)
 
 
-def test_batch_with_three_workers_reaches_aggregate_with_validated_results(
+def test_run_with_three_workers_reaches_aggregate_with_validated_results(
     tmp_path, monkeypatch
 ):
-    """Verify batch with three workers reaches aggregate with validated results."""
+    """Verify a run with three Workers reaches aggregate with validated results."""
     monkeypatch.setattr(
         lookup_services, "lookup_delegation_async", lookup_actionable_delegation
     )
     workers = ["worker-01", "worker-02", "worker-03"]
     prepared = tmp_path / "prepared"
     aggregate_root = tmp_path / "aggregate"
-    write_prepared_batch(prepared, config_name="block", worker_ids=workers)
+    write_prepared_run(prepared, config_name="block", worker_ids=workers)
     prepare_upload = prepare_aggregate_handoff_path(state_root=prepared)
     prepare_target = prepare_aggregate_handoff_path(state_root=aggregate_root)
     simulate_handoff_download(prepare_upload, prepare_target.parent)
@@ -310,7 +310,7 @@ def test_direct_worker_protects_http_debug_logs_and_restores_logging(
 ):
     """Redact Worker failure handoffs and restore the HTTP logger after execution."""
     workers = ["worker-01", "worker-02"]
-    write_prepared_batch(tmp_path, config_name="block", worker_ids=workers)
+    write_prepared_run(tmp_path, config_name="block", worker_ids=workers)
     worker_id = workers[-1]
     worker_root = tmp_path / worker_id
     assignment = prepare_worker_handoff_path(state_root=tmp_path, worker_id=worker_id)

@@ -38,7 +38,7 @@ def test_terminal_failure_requires_the_public_suffix_digest(tmp_path):
 
 
 @pytest.mark.parametrize("changes", [
-    {"worker_id": "worker-2"}, {"batch_id": "other"}, {"extra": "field"},
+    {"worker_id": "worker-2"}, {"run_id": "other"}, {"extra": "field"},
     {"failure_reason": " "}, {"cache": None},
 ])
 def test_terminal_failure_rejects_invalid_documents(tmp_path, changes):

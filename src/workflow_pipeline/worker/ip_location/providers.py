@@ -314,7 +314,7 @@ class RequestsIPLocationProvider:
 
 
 class IPInfoLiteProvider(RequestsIPLocationProvider):
-    """IPinfo Lite implementation with country-only data and batch/lite support."""
+    """IPinfo Lite implementation with country-only data and bulk lookup support."""
 
     provider_name = PROVIDER_IPINFO_LITE
 
@@ -392,7 +392,7 @@ class IPInfoLiteProvider(RequestsIPLocationProvider):
         return result
 
     def lookup_ips(self, ips: list[str]) -> list[IPLocationResult]:
-        """Return IPinfo Lite results with documented batch/lite chunking."""
+        """Return IPinfo Lite results with documented bulk lookup limits."""
         if not ips:
             return []
         if len(ips) == 1:
@@ -405,7 +405,7 @@ class IPInfoLiteProvider(RequestsIPLocationProvider):
         return results
 
     def _lookup_ip_chunk(self, chunk: list[str]) -> list[IPLocationResult]:
-        """Return one batch/lite chunk in input order."""
+        """Return one bulk lookup chunk in input order."""
         token_suffix = f"?token={self.token}" if self.token else ""
         url = f"https://api.ipinfo.io/batch/lite{token_suffix}"
         logger.debug("IPinfo Lite bulk lookup for %d IPs", len(chunk))

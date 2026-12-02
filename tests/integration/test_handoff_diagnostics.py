@@ -12,7 +12,7 @@ from tests.support.handoff_test_support import (
     prepare_worker_handoff_path,
     simulate_handoff_download,
     worker_aggregate_handoff_path,
-    write_prepared_batch,
+    write_prepared_run,
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import lookup_actionable_delegation
@@ -94,7 +94,7 @@ def test_prepare_invalidates_each_prepare_manifest_once(
     tmp_path, local_prepare_config, monkeypatch
 ):
     """Verify prepare invalidates each prepare manifest once."""
-    write_prepared_batch(tmp_path, config_name="block", worker_ids=[WORKER])
+    write_prepared_run(tmp_path, config_name="block", worker_ids=[WORKER])
     completion = prepare_aggregate_handoff_path(state_root=tmp_path)
     assignment = prepare_worker_handoff_path(
         worker_id=WORKER, state_root=tmp_path
@@ -138,7 +138,7 @@ def test_reprepare_requires_worker_results_for_the_new_assignments(
         == "ready_success"
     )
 
-    other_batch = write_worker_aggregate_manifest(
+    other_worker_result = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
             worker_id=WORKER,
             public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
@@ -147,7 +147,7 @@ def test_reprepare_requires_worker_results_for_the_new_assignments(
         ),
         worker_aggregate_handoff_path(state_root=tmp_path / "other-attempt", worker_id=WORKER),
     )
-    previous = other_batch.read_bytes()
+    previous = other_worker_result.read_bytes()
     config = json.loads(local_prepare_config.read_text(encoding="utf-8"))
     config["worker"]["defaults"]["host_resolution"]["enabled"] = True
     local_prepare_config.write_text(json.dumps(config), encoding="utf-8")
@@ -161,7 +161,7 @@ def test_reprepare_requires_worker_results_for_the_new_assignments(
         worker_id=worker_id, state_root=tmp_path,
     ).name for worker_id in next_workers]
     assert str(error.value) == f"handoff file set mismatch: missing={missing!r} unexpected=[]"
-    assert other_batch.read_bytes() == previous
+    assert other_worker_result.read_bytes() == previous
 
 
 def test_reprepare_clears_dropped_worker_assignments(tmp_path, local_prepare_config):
@@ -198,11 +198,11 @@ def test_reprepare_clears_dropped_worker_assignments(tmp_path, local_prepare_con
 
 def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
     """Verify prepare diagnostics have their own best effort upload."""
-    jobs = yaml.safe_load((project_root / ".github/workflows/_pipeline-run-batch.yml").read_text())[
+    jobs = yaml.safe_load((project_root / ".github/workflows/_pipeline-run.yml").read_text())[
         "jobs"
     ]
     steps = jobs["prepare_run"]["steps"]
-    data = next(step for step in steps if step.get("name") == "Upload prepared batch artifact")
+    data = next(step for step in steps if step.get("name") == "Upload Prepare handoff for Aggregate")
     assert data["with"]["if-no-files-found"] == "error"
     assert "if" not in data
     diagnostics = [
@@ -217,7 +217,7 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
     assert stage["continue-on-error"] is True
     assert steps.index(stage) < steps.index(diagnostics[0])
     assert [step["with"]["path"] for step in diagnostics] == [
-        "${{ steps.identity.outputs.batch_id }}-" + name for name in files
+        "attempt-${{ github.run_attempt }}-" + name for name in files
     ]
     for step in diagnostics:
         assert step["if"] == "${{ !cancelled() }}"
@@ -225,7 +225,7 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
 
 
 @pytest.mark.parametrize("invalid_payload", [
-    {"batch_id": "another-batch"},
+    {"run_id": "another-run"},
     {"config_name": "../block"},
     {"config_name": None},
     {"output": {}},
@@ -255,7 +255,7 @@ def test_prepare_rejects_invalid_aggregate_json_before_emitting_path(
 def test_prepare_retry_invalidates_previous_documents_if_planning_fails(tmp_path):
     """Verify prepare retry invalidates previous documents if planning fails."""
     old_workers = [WORKER, "worker-02"]
-    write_prepared_batch(tmp_path, config_name="block", worker_ids=old_workers)
+    write_prepared_run(tmp_path, config_name="block", worker_ids=old_workers)
     result = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
             public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],

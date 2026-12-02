@@ -13,7 +13,7 @@ from workflow_pipeline.aggregate.review import (
     ReviewRowProjector,
     write_projected_review_rows,
 )
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.config import InputConfig
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
@@ -36,11 +36,11 @@ def test_public_suffix_item_preserves_provenance_without_review(
             type="file", location=str(source), format="plain", label=label
         ).model_dump()
         prepared = PreparationPlanner(source_root=project_root).prepare_config(config)
-        writer = PreparedBatchWriter()
-        batch = writer.from_prepared_inputs(
+        writer = PreparedRunWriter()
+        prepared_run = writer.from_prepared_inputs(
             prepared_inputs=prepared, worker_ids=["worker-1"]
         )
-        write_prepared_handoffs(writer, batch, state_root=tmp_path)
+        write_prepared_handoffs(writer, prepared_run, state_root=tmp_path)
         result = load_prepare_aggregate_manifest(
             prepare_aggregate_handoff_path(state_root=tmp_path),
         )

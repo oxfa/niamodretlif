@@ -30,7 +30,7 @@ from tests.support.handoff_test_support import (
 from tests.support.worker_result_support import actionable_root_row
 from workflow_pipeline.aggregate.review import REVIEW_OUTPUT_COLUMNS
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
-from workflow_pipeline.aggregate.runner import AggregateBatchRunner, AggregateRunnerServices
+from workflow_pipeline.aggregate.runner import AggregateRunner, AggregateRunnerServices
 from workflow_pipeline.pipeline_run import commands
 from workflow_pipeline.worker.assignment_manifest import load_prepare_worker_assignment
 from workflow_pipeline.worker.cache.repository import (
@@ -170,7 +170,7 @@ def _finish_worker(
 
 
 def _download_worker_result(tmp_path: Path) -> None:
-    """Simulate the official download of the Worker result directly into Aggregate's batch."""
+    """Simulate the official download of the Worker result directly into Aggregate's handoff directory."""
     upload = worker_aggregate_handoff_path(
         state_root=tmp_path / "worker", worker_id=WORKER,
     )
@@ -318,10 +318,10 @@ def test_duplicate_final_output_still_merges_cache(
             super().validate_unique_result_rows([*sections, ("duplicate", [next(iter(rows))])])
 
     root = prepared_pipeline / "aggregate"
-    runner = AggregateBatchRunner(
+    runner = AggregateRunner(
         AggregateRunnerServices(output_merger=DuplicateResultMerger())
     )
-    monkeypatch.setattr(commands, "AggregateBatchRunner", lambda: runner)
+    monkeypatch.setattr(commands, "AggregateRunner", lambda: runner)
     cache = prepared_pipeline / "cache/merged.sqlite3"
     handoff = prepare_aggregate_handoff_path(state_root=root)
     status = commands.main([

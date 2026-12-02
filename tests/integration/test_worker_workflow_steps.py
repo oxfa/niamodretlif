@@ -114,7 +114,7 @@ def test_worker_step_exports_cli_result(
 
 
 def _worker_log_environment(project_root: Path) -> dict[str, str]:
-    workflow_path = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow_path = project_root / ".github/workflows/_pipeline-run.yml"
     job = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))["jobs"]["run_workers"]
     return {
         key: value.replace("${{ matrix.worker_id }}", "worker-01")
@@ -123,8 +123,46 @@ def _worker_log_environment(project_root: Path) -> dict[str, str]:
     }
 
 
+@pytest.mark.parametrize("current_present", [False, True])
+def test_worker_restores_only_current_raw_assignment(
+    project_root: Path, tmp_path: Path, current_present: bool,
+) -> None:
+    """Restore the selected attempt's JSON bytes at the Worker CLI input path."""
+    workflow_path = project_root / ".github/workflows/_pipeline-run.yml"
+    steps = yaml.safe_load(workflow_path.read_text())["jobs"]["run_workers"]["steps"]
+    download = next(step for step in steps if step.get("id") == "download_worker_input")
+    restore = next(step for step in steps if step.get("id") == "restore_worker_assignment")
+    process = next(step for step in steps if step.get("id") == "process")
+    assert steps.index(download) < steps.index(restore) < steps.index(process)
+    assert restore["env"]["WORKER_ID"] == "${{ matrix.worker_id }}"
+    downloads = tmp_path / "handoffs"
+    downloads.mkdir()
+    old = downloads / "prepare-to-worker-01-attempt-1.json"
+    old.write_bytes(b'{"worker_id":"worker-01","attempt":1}\n')
+    current = downloads / "prepare-to-worker-01-attempt-2.json"
+    expected = b'{"worker_id":"worker-01","attempt":2}\n'
+    if current_present:
+        current.write_bytes(expected)
+    result = run_bash_step(
+        restore["run"], cwd=tmp_path, flags=("-eo", "pipefail"),
+        env={
+            **os.environ, "HANDOFFS_DIR": "handoffs", "GITHUB_RUN_ATTEMPT": "2",
+            "WORKER_ID": "worker-01",
+        },
+    )
+    assignment = downloads / "prepare-to-worker-01.json"
+    if current_present:
+        assert result.returncode == 0, result.stderr
+        assert assignment.read_bytes() == expected
+    else:
+        assert result.returncode != 0
+        assert not assignment.exists()
+    assert old.read_bytes() == b'{"worker_id":"worker-01","attempt":1}\n'
+    assert not current.exists()
+
+
 def _worker_step_script(project_root: Path, step_id: str) -> str:
-    workflow_path = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow_path = project_root / ".github/workflows/_pipeline-run.yml"
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["run_workers"]["steps"]
     script = next(step["run"] for step in steps if step.get("id") == step_id)

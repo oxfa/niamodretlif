@@ -13,8 +13,8 @@ permissions:
   actions: read
 
 jobs:
-  batch:
-    uses: ./.github/workflows/_pipeline-run-batch.yml
+  run_pipeline:
+    uses: ./.github/workflows/_pipeline-run.yml
     with:
       config_path: config/block.yaml
       worker_count: 18

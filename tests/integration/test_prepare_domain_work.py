@@ -21,7 +21,7 @@ from tests.support.handoff_test_support import (
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
@@ -171,10 +171,10 @@ def test_unmatched_public_suffix_manual_addition_stays_in_aggregate_inputs(
     manual_path.write_text("co.uk\n", encoding="utf-8")
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
-    batch = PreparedBatchWriter().from_prepared_inputs(
+    prepared_run = PreparedRunWriter().from_prepared_inputs(
         prepared_inputs=prepared, worker_ids=[]
     )
-    manual_domains = batch.prepare_aggregate_manifest.manually_added_domains
+    manual_domains = prepared_run.prepare_aggregate_manifest.manually_added_domains
 
     assert manual_domains == [ManuallyAddedDomain(host="co.uk", registrable_domain=None)]
     assert isinstance(prepared.preparation_terminal_rows, list)
@@ -195,19 +195,19 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
 
-    batch = PreparedBatchWriter().from_prepared_inputs(
+    prepared_run = PreparedRunWriter().from_prepared_inputs(
         prepared_inputs=prepared, worker_ids=[]
     )
     assert [
         row["host"]
-        for row in batch.prepare_aggregate_manifest.preparation_terminal_rows
+        for row in prepared_run.prepare_aggregate_manifest.preparation_terminal_rows
     ] == ["manual.example.net"]
     assert [row["host"] for row in prepared.preparation_terminal_rows] == [
         "manual.example.net"
     ]
     assert prepared.preparation_terminal_rows[0]["source_input_label"] == selection
     state_root = tmp_path / "prepare"
-    written = write_prepared_handoffs(PreparedBatchWriter(), batch, state_root=state_root)
+    written = write_prepared_handoffs(PreparedRunWriter(), prepared_run, state_root=state_root)
     manifest_path = prepare_aggregate_handoff_path(state_root).as_posix()
     assert manifest_path in written
     payload = json.loads((state_root / manifest_path).read_text(encoding="utf-8"))
@@ -218,9 +218,9 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
         "output": config["output"],
         "preparation_terminal_rows": prepared.preparation_terminal_rows,
         "worker_ids": [],
-        "source_metadata": batch.prepare_aggregate_manifest.source_metadata,
-        "source_records": batch.prepare_aggregate_manifest.source_records,
-        "source_diagnostics": batch.prepare_aggregate_manifest.source_diagnostics,
+        "source_metadata": prepared_run.prepare_aggregate_manifest.source_metadata,
+        "source_records": prepared_run.prepare_aggregate_manifest.source_records,
+        "source_diagnostics": prepared_run.prepare_aggregate_manifest.source_diagnostics,
         "manually_added_domains": [],
 
     }
@@ -229,7 +229,7 @@ def test_unmatched_manual_selection_remains_prepare_review(tmp_path: Path) -> No
     target = prepare_aggregate_handoff_path(state_root=aggregate_root)
     assert simulate_handoff_download(upload, target.parent) == target
     persisted = load_prepare_aggregate_manifest(target)
-    assert persisted == batch.prepare_aggregate_manifest
+    assert persisted == prepared_run.prepare_aggregate_manifest
 
 
 def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> None:
@@ -243,22 +243,22 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
     addition = tmp_path / "operator-additions.list"
     addition.write_text(f"{host}\n", encoding="utf-8")
     inputs = PreparationPlanner(source_root=tmp_path).prepare_config(config)
-    batch = PreparedBatchWriter().from_prepared_inputs(
+    prepared_run = PreparedRunWriter().from_prepared_inputs(
         prepared_inputs=inputs, worker_ids=["worker-1"]
     )
-    root = batch.worker_manifests[0].manifest.prepared_metadata.delegation_roots["example.com"]
+    root = prepared_run.worker_manifests[0].manifest.prepared_metadata.delegation_roots["example.com"]
     assert list(root.input_domains) == [host]
     assert root.input_domains[host].manual_routing.manually_added is True
-    assert isinstance(batch.prepare_aggregate_manifest.manually_added_domains, list)
-    assert not batch.prepare_aggregate_manifest.manually_added_domains
+    assert isinstance(prepared_run.prepare_aggregate_manifest.manually_added_domains, list)
+    assert not prepared_run.prepare_aggregate_manifest.manually_added_domains
 
     merger = AggregateOutputMerger()
     routes = {host: "filtered"}
     assert not merger.eligible_manual_hosts(
-        batch.prepare_aggregate_manifest.manually_added_domains, routes
+        prepared_run.prepare_aggregate_manifest.manually_added_domains, routes
     )
     eligible = merger.eligible_source_items(
-        batch.prepare_aggregate_manifest.replay_sources(), routes
+        prepared_run.prepare_aggregate_manifest.replay_sources(), routes
     )
     for output_format, expected in (
         ("plain", b""), ("hosts", b""), ("adblock", f"{rule}\n".encode())
@@ -357,36 +357,36 @@ def test_manual_selection_and_exclusion_conflict_remains_rejected(
     ("content", "retained_count"),
     [("[Adblock Plus 2.0]\n", 1), ("/example.*/\n", 1), ("||fake.invalid^\n", 0)],
 )
-def test_prepare_batch_gate_uses_retained_records(
+def test_prepare_run_gate_uses_retained_records(
     tmp_path: Path,
     content: str,
     retained_count: int,
 ) -> None:
-    """Prepare batch gate uses retained records."""
+    """Prepare input gate uses retained records."""
     config = _config(
         tmp_path, [{"id": "block", "format": "adblock", "content": content}]
     )
     inputs = PreparationPlanner(source_root=tmp_path).prepare_config(config)
     assert isinstance(inputs.root_plans, dict) and not inputs.root_plans
-    writer = PreparedBatchWriter()
+    writer = PreparedRunWriter()
     if not retained_count:
         with pytest.raises(ValueError, match="no input lines"):
             writer.from_prepared_inputs(
                 prepared_inputs=inputs, worker_ids=[]
             )
         return
-    batch = writer.from_prepared_inputs(
+    prepared_run = writer.from_prepared_inputs(
         prepared_inputs=inputs, worker_ids=[]
     )
-    assert batch.prepare_aggregate_manifest.replay_sources().retained_line_count == retained_count
+    assert prepared_run.prepare_aggregate_manifest.replay_sources().retained_line_count == retained_count
 
 
 @pytest.mark.parametrize("with_manual_review", [False, True])
-def test_prepare_only_batch_publishes_native_records_and_terminal_review(
+def test_prepare_only_run_publishes_native_records_and_terminal_review(
     tmp_path: Path,
     with_manual_review: bool,
 ) -> None:
-    """Prepare only batch publishes native records and terminal review."""
+    """A Prepare-only run publishes native records and terminal review."""
     manual_inputs = (
         {"manually_selected_for_filtered": "selected.list"} if with_manual_review else None
     )
@@ -400,7 +400,7 @@ def test_prepare_only_batch_publishes_native_records_and_terminal_review(
     if with_manual_review:
         (tmp_path / "selected.list").write_text("manual.example.net\n", encoding="utf-8")
     prepare_root = tmp_path / "prepare"
-    _write_prepare_only_batch(tmp_path, prepare_root, config)
+    _write_prepare_only_run(tmp_path, prepare_root, config)
     aggregate_root = tmp_path / "aggregate"
     upload = prepare_aggregate_handoff_path(state_root=prepare_root)
     target = prepare_aggregate_handoff_path(state_root=aggregate_root)
@@ -426,10 +426,10 @@ def test_prepare_only_batch_publishes_native_records_and_terminal_review(
         assert not review.exists()
 
 
-def _write_prepare_only_batch(
+def _write_prepare_only_run(
     source_root: Path, prepare_root: Path, config: dict[str, Any]
 ) -> None:
-    writer = PreparedBatchWriter()
+    writer = PreparedRunWriter()
     prepared = writer.from_prepared_inputs(
         prepared_inputs=PreparationPlanner(source_root=source_root).prepare_config(config),
         worker_ids=[],
@@ -442,12 +442,12 @@ def test_aggregate_readiness_checks_standalone_manual_domain(tmp_path: Path) -> 
     config = _config(
         tmp_path, [{"id": "block", "format": "adblock", "content": "/example.*/\n"}]
     )
-    writer = PreparedBatchWriter()
-    batch = writer.from_prepared_inputs(
+    writer = PreparedRunWriter()
+    prepared_run = writer.from_prepared_inputs(
         prepared_inputs=PreparationPlanner(source_root=tmp_path).prepare_config(config),
         worker_ids=[],
     )
-    write_prepared_handoffs(writer, batch, state_root=tmp_path)
+    write_prepared_handoffs(writer, prepared_run, state_root=tmp_path)
     path = prepare_aggregate_handoff_path(state_root=tmp_path)
     document = json.loads(path.read_text(encoding="utf-8"))
     document["manually_added_domains"] = [{"host": "example.com", "registrable_domain": None}]

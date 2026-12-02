@@ -26,11 +26,11 @@ from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.assignment import (
-    PreparedBatchPlanningInputs,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
+    WorkerPlanningInputs,
 )
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.models import (
     PreparedInputDomainPlan,
     PreparedInputSet,
@@ -554,18 +554,18 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
         ),
     )
 
-    batch_writer = PreparedBatchWriter()
-    batch = batch_writer.from_prepared_inputs(
+    run_writer = PreparedRunWriter()
+    prepared_run = run_writer.from_prepared_inputs(
         prepared_inputs=prepared_inputs,
         worker_ids=[],
     )
-    write_prepared_handoffs(batch_writer, batch, state_root=tmp_path)
+    write_prepared_handoffs(run_writer, prepared_run, state_root=tmp_path)
     persisted_manifest = load_prepare_aggregate_manifest(
         prepare_aggregate_handoff_path(state_root=tmp_path),
     )
 
     assert (
-        batch.prepare_aggregate_manifest.source_records[0]["original_text"]
+        prepared_run.prepare_aggregate_manifest.source_records[0]["original_text"]
         == "||source.example.com^"
     )
     assert persisted_manifest.manually_added_domains == [
@@ -577,7 +577,7 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
     assert persisted_manifest.excluded_source_hosts == ["source.example.com"]
 
 
-def test_batch_emits_empty_manifests_for_every_configured_worker(
+def test_prepare_emits_empty_manifests_for_every_configured_worker(
     tmp_path: Path, project_root: Path,
 ) -> None:
     """Keep worker artifacts present even when no root is assigned."""
@@ -599,23 +599,23 @@ def test_batch_emits_empty_manifests_for_every_configured_worker(
         config, parsed_source_fixture(source_job, parsed_source_file)
     )
 
-    batch_writer = PreparedBatchWriter()
-    batch = batch_writer.from_prepared_inputs(
+    run_writer = PreparedRunWriter()
+    prepared_run = run_writer.from_prepared_inputs(
         prepared_inputs=prepared_inputs,
         worker_ids=["worker-1", "worker-2", "worker-3"],
     )
-    committed_paths = write_prepared_handoffs(batch_writer, batch, state_root=tmp_path)
+    committed_paths = write_prepared_handoffs(run_writer, prepared_run, state_root=tmp_path)
 
-    assert [manifest.worker_id for manifest in batch.worker_manifests] == [
+    assert [manifest.worker_id for manifest in prepared_run.worker_manifests] == [
         "worker-1",
         "worker-2",
         "worker-3",
     ]
     assert all(
         not manifest.manifest.prepared_metadata.delegation_roots
-        for manifest in batch.worker_manifests
+        for manifest in prepared_run.worker_manifests
     )
-    assert len(batch.prepare_aggregate_manifest.worker_ids) == 3
+    assert len(prepared_run.prepare_aggregate_manifest.worker_ids) == 3
     names = {Path(path).name for path in committed_paths}
     assert names == {
         "prepare-to-aggregate.json",
@@ -649,7 +649,7 @@ def test_worker_assignment_balances_unique_input_domain_counts() -> None:
         )
         for root, count in input_counts.items()
     }
-    planning_inputs = PreparedBatchPlanningInputs(
+    planning_inputs = WorkerPlanningInputs(
         root_plans=root_plans,
     )
 

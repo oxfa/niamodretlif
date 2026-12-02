@@ -54,7 +54,7 @@ from workflow_pipeline.worker.public_suffix import (
 
 @dataclasses.dataclass
 class _SourceParseProgress:
-    """Source parse outputs and their entry count while planning a batch."""
+    """Source parse outputs and their entry count while planning a run."""
 
     entry_count: int = 0
     files: dict[str, ParsedSourceFile] = dataclasses.field(default_factory=dict)

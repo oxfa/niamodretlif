@@ -27,8 +27,8 @@ permissions:
 # manually_excluded_from_sources removes matching source domains before worker
 # manifests and emits no output rows; non-matches are silent no-ops.
 jobs:
-  batch:
-    uses: ./.github/workflows/_pipeline-run-batch.yml
+  run_pipeline:
+    uses: ./.github/workflows/_pipeline-run.yml
     with:
       config_path: config/direct.yaml
       # Stage-specific resolver weights for enabled DNS stages control
@@ -38,7 +38,7 @@ jobs:
       worker_count: 18
     secrets: inherit
   dispatch_block:
-    needs: batch
+    needs: run_pipeline
     if: ${{ success() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     permissions:

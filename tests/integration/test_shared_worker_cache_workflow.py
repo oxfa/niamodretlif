@@ -20,9 +20,9 @@ def _load_job(project_root: Path, workflow: str, job: str) -> dict:
     return yaml.safe_load(path.read_text())["jobs"][job]
 
 
-def _batch_step(project_root: Path, job: str, step_id: str) -> dict:
+def _pipeline_step(project_root: Path, job: str, step_id: str) -> dict:
     return next(
-        step for step in _load_job(project_root, "_pipeline-run-batch.yml", job)["steps"]
+        step for step in _load_job(project_root, "_pipeline-run.yml", job)["steps"]
         if step.get("id") == step_id
     )
 
@@ -82,7 +82,7 @@ def test_prepare_selects_one_exact_shared_cache_key(
     project_root: Path, tmp_path: Path, scenario: str
 ) -> None:
     """Verify prepare selects one exact shared cache key."""
-    step = _batch_step(project_root, "prepare_run", "select_worker_cache")
+    step = _pipeline_step(project_root, "prepare_run", "select_worker_cache")
     pages = [[_entry(1, PREVIOUS, 1)], [
         _entry(2, LATEST, 2),
         _entry(3, "worker-cache-1796126402-extra", 3),
@@ -112,7 +112,7 @@ def test_aggregate_verifies_the_saved_key_before_publication(
     project_root: Path, tmp_path: Path, present: bool
 ) -> None:
     """Verify aggregate verifies the saved key before publication."""
-    step = _batch_step(project_root, "aggregate_and_publish", "confirm_worker_cache")
+    step = _pipeline_step(project_root, "aggregate_and_publish", "confirm_worker_cache")
     pages = [[_entry(1, LATEST, 2, PREVIEW), _entry(2, LATEST + "0", 2)]]
     if present:
         pages.append([_entry(3, LATEST, 2)])
@@ -127,7 +127,7 @@ def test_aggregate_verifies_the_saved_key_before_publication(
     ) in log
     assert f"ref={MAIN}" in (tmp_path / "list-calls").read_text()
     assert f"key={LATEST}" in (tmp_path / "list-calls").read_text()
-    steps = _load_job(project_root, "_pipeline-run-batch.yml", "aggregate_and_publish")["steps"]
+    steps = _load_job(project_root, "_pipeline-run.yml", "aggregate_and_publish")["steps"]
     names = [step.get("name") for step in steps]
     save_index = names.index("Save merged Worker cache")
     assert save_index < steps.index(step) < names.index("Push published state")
@@ -147,7 +147,7 @@ def test_aggregate_generates_a_fresh_unix_seconds_key(
     project_root: Path, tmp_path: Path, timestamps: list[str], expected: str | None
 ) -> None:
     """Verify aggregate generates a fresh unix seconds key."""
-    step = _batch_step(project_root, "aggregate_and_publish", "inspect_merged_worker_cache")
+    step = _pipeline_step(project_root, "aggregate_and_publish", "inspect_merged_worker_cache")
     (tmp_path / "aggregate.json").write_text(
         json.dumps({"cache_merge_summary": {"merged_cache_count": 1}})
     )
@@ -284,20 +284,19 @@ esac
     ]
 
 
-@pytest.mark.parametrize("profile", ["direct", "block"])
-def test_batch_identity_disambiguates_diagnostics_and_handoffs(
-    project_root: Path, tmp_path: Path, profile: str
+@pytest.mark.parametrize(("profile", "attempt"), [("direct", "1"), ("block", "2")])
+def test_run_attempt_disambiguates_diagnostics(
+    project_root: Path, tmp_path: Path, profile: str, attempt: str
 ) -> None:
-    """Verify batch identity disambiguates diagnostics and handoffs."""
-    step = _batch_step(project_root, "prepare_run", "identity")
+    """Verify diagnostic artifact filenames use the run attempt as a prefix."""
+    step = _pipeline_step(project_root, "prepare_run", "identity")
     result = _run_step(
         tmp_path, step["run"],
-        CONFIG_PATH=f"config/{profile}.yaml", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
+        CONFIG_PATH=f"config/{profile}.yaml", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT=attempt,
     )
     assert result.returncode == 0, result.stderr
-    batch_id = f"batch-{profile}-123-attempt-2"
-    assert (tmp_path / "outputs").read_text() == f"batch_id={batch_id}\n"
-    prepare = _load_job(project_root, "_pipeline-run-batch.yml", "prepare_run")
+    assert (tmp_path / "outputs").read_text() == f"profile={profile}\nprepare_attempt={attempt}\n"
+    prepare = _load_job(project_root, "_pipeline-run.yml", "prepare_run")
     stage = next(
         step
         for step in prepare["steps"]
@@ -307,22 +306,21 @@ def test_batch_identity_disambiguates_diagnostics_and_handoffs(
     log.write_text("Prepare diagnostic\n")
     result = _run_step(
         tmp_path, stage["run"],
-        BATCH_ID=batch_id, DIAGNOSTIC_PATHS=stage["env"]["DIAGNOSTIC_PATHS"],
+        GITHUB_RUN_ATTEMPT=attempt, DIAGNOSTIC_PATHS=stage["env"]["DIAGNOSTIC_PATHS"],
     )
     assert result.returncode == 0, result.stderr
     assert {path.name for path in tmp_path.glob("*.log")} == {
         "prepare.log",
-        f"{batch_id}-prepare.log",
+        f"attempt-{attempt}-prepare.log",
     }
-    assert (tmp_path / f"{batch_id}-prepare.log").read_bytes() == b"Prepare diagnostic\n"
-    for job, id_expression in (
-        ("prepare_run", "steps.identity.outputs.batch_id"),
-        ("run_workers", "needs.prepare_run.outputs.batch_id"),
-        ("aggregate_and_publish", "needs.prepare_run.outputs.batch_id"),
-    ):
-        steps = _load_job(project_root, "_pipeline-run-batch.yml", job)["steps"]
-        uploads = [step for step in steps if step.get("uses") == "actions/upload-artifact@v7"]
+    assert (tmp_path / f"attempt-{attempt}-prepare.log").read_bytes() == b"Prepare diagnostic\n"
+    for job in ("prepare_run", "run_workers", "aggregate_and_publish"):
+        steps = _load_job(project_root, "_pipeline-run.yml", job)["steps"]
+        uploads = [
+            step for step in steps
+            if step.get("uses") == "actions/upload-artifact@v7"
+            and (step.get("continue-on-error") or job == "aggregate_and_publish")
+        ]
         assert uploads
         for upload in uploads:
-            field = "name" if upload["with"]["archive"] else "path"
-            assert id_expression in upload["with"][field]
+            assert upload["with"]["path"].startswith("attempt-${{ github.run_attempt }}-")

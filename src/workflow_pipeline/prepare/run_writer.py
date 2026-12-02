@@ -1,4 +1,4 @@
-"""Prepare-step batch planning and artifact writing owner."""
+"""Plan and write handoffs for the Prepare stage."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from workflow_pipeline.prepare.assignment import (
-    PreparedBatchPlanningInputs,
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
+    WorkerPlanningInputs,
 )
 from workflow_pipeline.prepare.models import PreparedInputSet
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
@@ -28,8 +28,8 @@ from workflow_pipeline.worker.assignment_manifest import (
 
 
 @dataclass
-class PreparedBatch:
-    """All committed batch artifacts written by the prepare step."""
+class PreparedRun:
+    """All committed handoffs written by the prepare step."""
 
     config_name: str
     prepare_aggregate_manifest: PrepareAggregateManifest
@@ -41,7 +41,7 @@ class _WorkerAssignmentArtifacts:
     worker_manifests: list[PreparedWorkerManifest]
 
 
-class PreparedBatchWriter:
+class PreparedRunWriter:
     """Plan and publish prepare-owned worker and aggregate handoffs."""
 
     def __init__(
@@ -53,7 +53,7 @@ class PreparedBatchWriter:
         self.assignment_planner = assignment_planner or WorkerAssignmentPlanner()
         self.preparation_planner = preparation_planner
 
-    def prepare_batch(
+    def prepare_run(
         self,
         *,
         config_path: Path,
@@ -61,7 +61,7 @@ class PreparedBatchWriter:
         assignments_dir: Path,
         worker_ids: list[str],
     ) -> tuple[dict[str, str], str]:
-        """Prepare a batch and return its Worker and Aggregate handoff paths."""
+        """Prepare a run and return its Worker and Aggregate handoff paths."""
         stale_paths = _prior_handoffs(assignments_dir)
         assignment_paths = {
             assignments_dir / prepare_worker_handoff_name(worker_id)
@@ -69,10 +69,10 @@ class PreparedBatchWriter:
         }
         output_paths = {path.resolve() for path in stale_paths + list(assignment_paths)}
         if handoff_output.resolve() in output_paths:
-            raise ValueError("Prepare handoff output overlaps a batch handoff")
+            raise ValueError("Prepare handoff output overlaps a Worker handoff")
         if config_path.resolve() in {handoff_output.resolve(), *output_paths}:
             raise ValueError("Prepare outputs overlap the configuration file")
-        _invalidate_batch(handoff_output, stale_paths)
+        _invalidate_handoffs(handoff_output, stale_paths)
         config = PipelineConfigLoader().load(config_path)
         preparation_planner = self.preparation_planner or PreparationPlanner(
             source_root=Path.cwd()
@@ -92,8 +92,8 @@ class PreparedBatchWriter:
         *,
         prepared_inputs: PreparedInputSet,
         worker_ids: list[str],
-    ) -> PreparedBatch:
-        """Build a batch from already-prepared input metadata."""
+    ) -> PreparedRun:
+        """Build run handoffs from already-prepared input metadata."""
         config_name = str(prepared_inputs.config["config_name"])
         source_item_handoff = SourceItemHandoff.build(
             prepared_inputs=prepared_inputs,
@@ -116,7 +116,7 @@ class PreparedBatchWriter:
             ),
         )
 
-        return PreparedBatch(
+        return PreparedRun(
             config_name=config_name,
             prepare_aggregate_manifest=PrepareAggregateManifest(
                 config_name=config_name,
@@ -141,7 +141,7 @@ class PreparedBatchWriter:
     def _build_worker_assignment_artifacts(
         self,
         *,
-        planning_inputs: PreparedBatchPlanningInputs,
+        planning_inputs: WorkerPlanningInputs,
         prepared_inputs: PreparedInputSet,
         worker_ids: list[str],
         input_record_count: int,
@@ -158,7 +158,7 @@ class PreparedBatchWriter:
         if not worker_ids:
             if total_work_units > 0:
                 raise ValueError(
-                    "at least one worker_id is required to prepare a batch"
+                    "at least one worker_id is required to prepare a run"
                 )
             return _WorkerAssignmentArtifacts(worker_manifests=[])
         worker_root_plans, _ = self.assignment_planner.assign(
@@ -178,18 +178,18 @@ class PreparedBatchWriter:
         )
 
     def write(
-        self, prepared: PreparedBatch, *, handoff_output: Path, assignments_dir: Path,
+        self, prepared: PreparedRun, *, handoff_output: Path, assignments_dir: Path,
     ) -> list[str]:
-        """Write an already planned batch to the supplied destinations."""
+        """Write an already planned run to the supplied destinations."""
         _require_matching_public_suffix_snapshots(prepared)
-        _invalidate_batch(handoff_output, _prior_handoffs(assignments_dir))
+        _invalidate_handoffs(handoff_output, _prior_handoffs(assignments_dir))
         worker_paths, aggregate_path = self._publish(
             prepared, handoff_output=handoff_output, assignments_dir=assignments_dir,
         )
         return sorted([*worker_paths.values(), aggregate_path])
 
     def _publish(
-        self, prepared: PreparedBatch, *, handoff_output: Path, assignments_dir: Path,
+        self, prepared: PreparedRun, *, handoff_output: Path, assignments_dir: Path,
     ) -> tuple[dict[str, str], str]:
         worker_paths = {}
         for worker in prepared.worker_manifests:
@@ -203,13 +203,13 @@ class PreparedBatchWriter:
         return worker_paths, path.as_posix()
 
 
-def _require_matching_public_suffix_snapshots(prepared: PreparedBatch) -> None:
+def _require_matching_public_suffix_snapshots(prepared: PreparedRun) -> None:
     expected_digest = prepared.prepare_aggregate_manifest.public_suffix_snapshot.sha256
     if any(
         worker.manifest.public_suffix_snapshot.sha256 != expected_digest
         for worker in prepared.worker_manifests
     ):
-        raise ValueError("PSL snapshot mismatch in prepared batch")
+        raise ValueError("PSL snapshot mismatch in prepared run")
 
 
 def _prior_handoffs(assignments_dir: Path) -> list[Path]:
@@ -219,7 +219,7 @@ def _prior_handoffs(assignments_dir: Path) -> list[Path]:
     ]
 
 
-def _invalidate_batch(completion: Path, stale_paths: list[Path]) -> None:
-    """Clear completion and previous handoffs for this batch."""
+def _invalidate_handoffs(completion: Path, stale_paths: list[Path]) -> None:
+    """Clear completion and previous handoffs for this run."""
     for path in [completion, *stale_paths]:
         path.unlink(missing_ok=True)

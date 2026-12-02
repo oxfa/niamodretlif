@@ -13,7 +13,7 @@ from tests.support.handoff_test_support import (
     simulate_handoff_download,
     write_prepare_aggregate_fixture,
     write_prepare_worker_fixture,
-    write_prepared_batch,
+    write_prepared_run,
 )
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
 from workflow_pipeline.worker.assignment_manifest import (
@@ -33,12 +33,12 @@ def test_prepare_worker_downloads_populated_and_empty_assignments(
     }
     prepare_root = tmp_path / "prepare"
     config_name = "direct"
-    prepared = write_prepared_batch(
+    prepared = write_prepared_run(
         prepare_root, config_name=config_name, worker_ids=list(assignments)
     )
     manifests = {worker.worker_id: worker.manifest for worker in prepared.worker_manifests}
-    batch_path = Path("handoffs")
-    produced = _handoff_files(prepare_root / batch_path)
+    handoffs_path = Path("handoffs")
+    produced = _handoff_files(prepare_root / handoffs_path)
     assignment_names = {
         Path(f"prepare-to-{worker_id}.json") for worker_id in assignments
     }
@@ -85,7 +85,7 @@ def _assert_worker_assignment(
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
-        ({"batch_id": "batch-block-999-attempt-1"}, "invalid prepare worker configuration"),
+        ({"run_id": "999"}, "invalid prepare worker configuration"),
         ({"worker_id": "unknown"}, "invalid worker ID"),
         ({"worker_id": 1}, "worker_id must be a string"),
     ],

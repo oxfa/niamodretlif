@@ -8,7 +8,7 @@ from tests.support.handoff_test_support import (
     prepare_aggregate_handoff_path,
     prepare_worker_handoff_path,
     worker_aggregate_handoff_path,
-    write_prepared_batch,
+    write_prepared_run,
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
@@ -23,13 +23,13 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 def test_prepare_manifests_roundtrip_through_their_own_readers(tmp_path: Path):
     """Verify prepare manifests roundtrip through their own readers."""
     worker_id = "worker-01"
-    batch = write_prepared_batch(tmp_path, config_name="block", worker_ids=[worker_id])
+    prepared_run = write_prepared_run(tmp_path, config_name="block", worker_ids=[worker_id])
     aggregate = prepare_aggregate_handoff_path(state_root=tmp_path)
     assignment = prepare_worker_handoff_path(
         worker_id=worker_id, state_root=tmp_path
     )
-    assert load_prepare_aggregate_manifest(aggregate) == batch.prepare_aggregate_manifest
-    assert load_prepare_worker_assignment(assignment) == batch.worker_manifests[0].manifest
+    assert load_prepare_aggregate_manifest(aggregate) == prepared_run.prepare_aggregate_manifest
+    assert load_prepare_worker_assignment(assignment) == prepared_run.worker_manifests[0].manifest
     assert aggregate.read_bytes().endswith(b"\n")
     assert assignment.read_bytes().endswith(b"\n")
 

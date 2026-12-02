@@ -147,7 +147,7 @@ def test_prepare_aggregate_rejects_invalid_manifest_at_both_boundaries(
 @pytest.mark.parametrize(
     "runtime_identity",
     [
-        {"batch_id": "other-batch", "worker_id": "worker-01", "config_name": "block"},
+        {"run_id": "another-run", "worker_id": "worker-01", "config_name": "block"},
         {"worker_id": "worker-02-extra", "config_name": "block"},
         {"worker_id": "", "config_name": "block"},
         {"worker_id": "worker-01", "config_name": "../another"},

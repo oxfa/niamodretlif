@@ -1,4 +1,4 @@
-"""Acquire and carry one Public Suffix List snapshot per batch."""
+"""Acquire and carry one Public Suffix List snapshot per run."""
 
 from __future__ import annotations
 

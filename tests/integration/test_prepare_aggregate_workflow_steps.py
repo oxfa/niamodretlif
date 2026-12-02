@@ -18,7 +18,7 @@ from workflow_pipeline.pipeline_run.settings import default_worker_ids
 @pytest.fixture(name="jobs")
 def workflow_jobs(project_root: Path) -> dict[str, Any]:
     """Load the actual reusable workflow."""
-    path = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    path = project_root / ".github/workflows/_pipeline-run.yml"
     return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
 
 
@@ -32,23 +32,25 @@ def test_prepare_has_direct_upload_steps_for_all_worker_slots(jobs: dict[str, An
     assert [step["env"]["UPLOAD_WORKER_ID"] for step in uploads] == default_worker_ids(
         int(last_slot.removeprefix("worker-"))
     )
-    path = "fromJSON(steps.batch.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID]"
+    path = "fromJSON(steps.prepare_handoffs.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID]"
     for step in uploads:
         assert step["uses"] == "actions/upload-artifact@v7"
         assert step["if"] == "${{ " + path + " }}"
         assert step["with"] == {
-            "name": "prepare-to-${{ env.UPLOAD_WORKER_ID }}-${{ steps.identity.outputs.batch_id }}",
-            "archive": True,
-            "path": "${{ " + path + " }}",
+            "archive": False,
+            "path": (
+                "${{ env.HANDOFFS_DIR }}/prepare-to-${{ env.UPLOAD_WORKER_ID }}-"
+                "attempt-${{ github.run_attempt }}.json"
+            ),
             "if-no-files-found": "error",
         }
     assert all(not step.get("uses", "").startswith("./") for step in steps)
 
 
-def test_v7_uploads_transfer_one_file_and_only_handoffs_have_artifact_names(
+def test_v7_uploads_transfer_one_raw_file_using_its_filename(
     project_root: Path,
 ) -> None:
-    """Verify v7 uploads transfer one file and only handoffs have artifact names."""
+    """Verify v7 uploads transfer one raw file with its filename as the artifact name."""
     workflows = (project_root / ".github/workflows").glob("*.yml")
     uploads = [
         step
@@ -59,12 +61,8 @@ def test_v7_uploads_transfer_one_file_and_only_handoffs_have_artifact_names(
     ]
     assert uploads
     for step in uploads:
-        handoff = (
-            "UPLOAD_WORKER_ID" in step.get("env", {})
-            or step.get("name") in {"Upload prepared batch artifact", "Upload Worker result"}
-        )
-        assert step["with"]["archive"] is handoff
-        assert ("name" in step["with"]) is handoff
+        assert step["with"]["archive"] is False
+        assert "name" not in step["with"]
         assert len(step["with"]["path"].splitlines()) == 1
 
 
@@ -177,7 +175,7 @@ esac
 
 
 def test_actions_credential_gate_precedes_prepare(jobs: dict[str, Any]) -> None:
-    """Only the probe step receives the credential pair and gates batch preparation."""
+    """Only the probe step receives the credential pair and gates preparation."""
     prepare = jobs["prepare_run"]
     steps = {step.get("name"): step for step in prepare["steps"]}
     probe = steps["Check configured API tokens"]
@@ -188,7 +186,7 @@ def test_actions_credential_gate_precedes_prepare(jobs: dict[str, Any]) -> None:
     assert set(probe["env"]).isdisjoint(prepare["env"])
     assert not probe.get("if") and not probe.get("continue-on-error")
     assert list(steps).index("Check configured API tokens") < list(steps).index(
-        "Build committed batch state"
+        "Write Prepare handoffs"
     )
 
 
@@ -196,18 +194,23 @@ def test_prepare_takes_the_count_and_supplies_the_matrix_roster(jobs: dict[str, 
     """Verify prepare takes the count and supplies the matrix roster."""
     prepare = jobs["prepare_run"]
     steps = {step.get("id"): step for step in prepare["steps"]}
-    identity = "${{ steps.identity.outputs.batch_id }}"
-    assert prepare["outputs"]["batch_id"] == identity
-    assert steps["batch"]["env"]["WORKER_COUNT"] == (
+    assert prepare["outputs"]["prepare_attempt"] == "${{ steps.identity.outputs.prepare_attempt }}"
+    assert prepare["outputs"]["prepared_profile"] == "${{ steps.identity.outputs.profile }}"
+    assert prepare["outputs"].keys() == {
+        "config_name", "worker_cache_key", "max_parallel_workers", "worker_ids_json",
+        "worker_runtime_budget_seconds", "target_branch", "source_sha", "prepare_attempt",
+        "prepared_profile",
+    }
+    assert steps["prepare_handoffs"]["env"]["WORKER_COUNT"] == (
         "${{ steps.validate.outputs.worker_count }}"
     )
-    assert prepare["outputs"]["worker_ids_json"] == "${{ steps.batch.outputs.worker_ids_json }}"
+    assert prepare["outputs"]["worker_ids_json"] == (
+        "${{ steps.prepare_handoffs.outputs.worker_ids_json }}"
+    )
     assert jobs["run_workers"]["strategy"]["matrix"]["worker_id"] == (
         "${{ fromJSON(needs.prepare_run.outputs.worker_ids_json) }}"
     )
-    script = steps["batch"]["run"]
-    assert "$BATCH_ID" not in script
-    assert '--batch-id' not in script
+    script = steps["prepare_handoffs"]["run"]
     assert '--worker-count "$WORKER_COUNT"' in script
     assert "--run-id" not in script and "--worker-ids-json" not in script
 
@@ -221,7 +224,7 @@ def test_aggregate_runs_one_barrier_and_exports_result_before_exit(
 ) -> None:
     """Verify aggregate runs one barrier and exports result before exit."""
     steps = jobs["aggregate_and_publish"]["steps"]
-    aggregate = next(step for step in steps if step.get("name") == "Aggregate batch outputs")
+    aggregate = next(step for step in steps if step.get("name") == "Aggregate pipeline outputs")
     stub = tmp_path / "src" / "pipeline_run.py"
     stub.parent.mkdir()
     stub.write_text(
@@ -242,21 +245,21 @@ def test_aggregate_runs_one_barrier_and_exports_result_before_exit(
     script = aggregate["run"].replace("${{ inputs.aggregate_log_level }}", "warning")
     output_path = tmp_path / "github-output"
     output_path.touch()
-    batch_directory = Path("handoffs")
-    (tmp_path / batch_directory).mkdir(parents=True)
+    handoffs_directory = Path("handoffs")
+    (tmp_path / handoffs_directory).mkdir(parents=True)
     env = {
         "PATH": os.environ["PATH"],
         "AGGREGATE_LOG_PATH": "aggregate.log",
         "MERGED_WORKER_CACHE_PATH": "custom/merged.sqlite3",
         "PUBLISH_WORKTREE": str(tmp_path / "custom worktree"),
-        "HANDOFFS_DIR": str(batch_directory),
+        "HANDOFFS_DIR": str(handoffs_directory),
         "GITHUB_OUTPUT": str(output_path),
         "FIXTURE_STATE": state,
         "FIXTURE_STATUS": str(status),
     }
     result = run_bash_step(script, flags=("--noprofile", "--norc"), cwd=tmp_path, env=env)
     assert result.returncode == status, result.stderr
-    assert (tmp_path / batch_directory).is_dir() == (state != "aggregated")
+    assert (tmp_path / handoffs_directory).is_dir() == (state != "aggregated")
     assert output_path.read_text().splitlines() == ([f"state={state}"] if state else [])
     report = (tmp_path / "aggregate.json").read_text()
     log = (tmp_path / "aggregate.log").read_text()
@@ -275,7 +278,7 @@ def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
     project_root: Path, jobs: dict[str, Any],
 ) -> None:
     """Verify aggregate saves single merged database to the worker restore path."""
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow = project_root / ".github/workflows/_pipeline-run.yml"
     config = yaml.safe_load(workflow.read_text())
     steps = jobs["aggregate_and_publish"]["steps"]
     worker = jobs["run_workers"]
@@ -284,7 +287,7 @@ def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
     save = next(step for step in steps if step.get("uses") == "actions/cache/save@v6")
 
     assert not any(step.get("uses", "").startswith("actions/cache/restore@") for step in steps)
-    assert jobs["prepare_run"]["outputs"]["config_name"] == "${{ steps.batch.outputs.config_name }}"
+    assert jobs["prepare_run"]["outputs"]["config_name"] == "${{ steps.prepare_handoffs.outputs.config_name }}"
     for job in (worker, jobs["aggregate_and_publish"]):
         assert job["env"]["CONFIG_NAME"] == "${{ needs.prepare_run.outputs.config_name }}"
     assert restore["with"]["key"] == "${{ needs.prepare_run.outputs.worker_cache_key }}"
@@ -392,7 +395,6 @@ def _run_publish_step(
     contexts = {
         "${{ needs.prepare_run.outputs.target_branch }}": "publish/generated",
         "${{ needs.prepare_run.outputs.source_sha }}": "source-sha",
-        "${{ needs.prepare_run.outputs.batch_id }}": "batch-direct-1-attempt-1",
         "${{ steps.prepare_publish_worktree.outputs.path }}": str(cwd),
     }
     env: dict[str, str] = {}
@@ -412,6 +414,9 @@ def _run_publish_step(
             "GIT_CALLS": str(calls),
             "GIT_EXPECTED_CALLS": json.dumps(expected_calls),
             "GITHUB_OUTPUT": str(output),
+            "CONFIG_NAME": "direct",
+            "GITHUB_RUN_ID": "123",
+            "GITHUB_RUN_ATTEMPT": "2",
             "GITHUB_WORKSPACE": str(tmp_path),
             "AGGREGATE_LOG_PATH": "aggregate.log",
             **env,
@@ -507,7 +512,7 @@ def test_publish_worktree_step_passes_the_prepared_path_to_aggregate(
     assert result.returncode == 0, result.stdout + result.stderr
     assert output == f"path={worktree}\n"
     assert "reference does not exist" not in result.stderr
-    for name in ("Aggregate batch outputs", "Validate publish candidate sizes"):
+    for name in ("Aggregate pipeline outputs", "Validate publish candidate sizes"):
         assert publish_steps[name]["env"]["PUBLISH_WORKTREE"] == (
             "${{ steps." + prepare["id"] + ".outputs.path }}"
         )
@@ -547,7 +552,10 @@ def test_publish_commit_stages_only_outputs_and_skips_empty_commits(
         calls.extend(
             [
                 (
-                    ["commit", "-m", "pipeline-run(batch-direct-1-attempt-1): aggregate outputs"],
+                    [
+                        "commit", "-m", "pipeline-run(direct): aggregate outputs",
+                        "-m", "Run ID: 123\nRun attempt: 2",
+                    ],
                     0,
                     "Created commit\n",
                 ),
@@ -746,7 +754,7 @@ def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -
     assert upload["with"]["if-no-files-found"] == "error"
     diagnostics = [step for step in steps if step.get("uses") == "actions/upload-artifact@v7"]
     assert [step["with"]["path"] for step in diagnostics] == [
-        "${{ needs.prepare_run.outputs.batch_id }}-${{ env.AGGREGATE_LOG_PATH }}"
+        "attempt-${{ github.run_attempt }}-${{ env.AGGREGATE_LOG_PATH }}"
     ]
     intent = next(
         step for step in steps if step.get("name") == "Log aggregate artifact upload intent"
@@ -758,7 +766,7 @@ def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -
         env={
             "PATH": os.environ["PATH"],
             "AGGREGATE_LOG_PATH": "aggregate.log",
-            "BATCH_ID": "batch-direct-123-attempt-1",
+            "GITHUB_RUN_ATTEMPT": "1",
         },
         capture_output=True,
         text=True,
@@ -766,7 +774,7 @@ def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -
     )
     assert result.returncode == 0, result.stderr
     files = {f.relative_to(tmp_path).as_posix() for f in tmp_path.rglob("*") if f.is_file()}
-    assert files == {"aggregate.log", "batch-direct-123-attempt-1-aggregate.log"}
+    assert files == {"aggregate.log", "attempt-1-aggregate.log"}
     assert (tmp_path / "aggregate.log").read_bytes() == (
-        tmp_path / "batch-direct-123-attempt-1-aggregate.log"
+        tmp_path / "attempt-1-aggregate.log"
     ).read_bytes()

@@ -1,4 +1,4 @@
-"""One runtime Public Suffix List snapshot governs a prepared batch."""
+"""One runtime Public Suffix List snapshot governs a prepared run."""
 
 import hashlib
 import json
@@ -10,14 +10,14 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from tests.support.handoff_test_support import write_prepared_batch
+from tests.support.handoff_test_support import write_prepared_run
 from tests.support.public_suffix_test_support import TEST_PSL, fixture_public_suffix_snapshot
 from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
 )
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
 from workflow_pipeline.worker.assignment_manifest import (
     load_prepare_worker_assignment,
@@ -72,19 +72,19 @@ def test_prepare_distributes_one_snapshot_for_offline_validation_and_replay(
     download = _mock_psl_download(monkeypatch, snapshot.encode())
     monkeypatch.chdir(tmp_path)
     config = _write_prepare_config(tmp_path, "tenant.apps.example.net")
-    writer = PreparedBatchWriter()
+    writer = PreparedRunWriter()
     completion = tmp_path / "prepare-to-aggregate.json"
     assignments = tmp_path / "assignments"
-    def prepare_batch():
-        return writer.prepare_batch(
+    def prepare_run():
+        return writer.prepare_run(
             config_path=config,
             handoff_output=completion,
             assignments_dir=assignments,
             worker_ids=["worker-01", "worker-02"],
         )
 
-    prepare_batch()
-    paths, _ = prepare_batch()
+    prepare_run()
+    paths, _ = prepare_run()
 
     download.assert_called_once()
     assert download.call_args.args == ("https://publicsuffix.org/list/public_suffix_list.dat",)
@@ -152,7 +152,7 @@ def test_prepare_refreshes_a_fresh_damaged_psl_cache(
     config = _write_prepare_config(tmp_path, "example.com")
     completion = tmp_path / "handoffs" / "prepare-to-aggregate.json"
 
-    paths, _ = PreparedBatchWriter().prepare_batch(
+    paths, _ = PreparedRunWriter().prepare_run(
         config_path=config,
         handoff_output=completion,
         assignments_dir=completion.parent / "assignments",
@@ -179,7 +179,7 @@ def test_prepare_preserves_a_damaged_psl_cache_when_refresh_is_invalid(
     completion = tmp_path / "handoffs" / "prepare-to-aggregate.json"
 
     with pytest.raises(ValueError, match="Public Suffix List is missing the PRIVATE section"):
-        PreparedBatchWriter().prepare_batch(
+        PreparedRunWriter().prepare_run(
             config_path=config,
             handoff_output=completion,
             assignments_dir=completion.parent / "assignments",
@@ -192,10 +192,10 @@ def test_prepare_preserves_a_damaged_psl_cache_when_refresh_is_invalid(
     assert not completion.parent.exists()
 
 
-def test_prepare_batch_rejects_a_planner_that_uses_a_different_snapshot(
+def test_prepare_run_rejects_a_planner_that_uses_a_different_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify prepare batch rejects a planner that uses a different snapshot."""
+    """Verify preparation rejects a planner that uses a different snapshot."""
     class DifferentSnapshotPlanner(WorkerAssignmentPlanner):
         """Produce a valid Worker assignment using a different PSL snapshot."""
         def build_worker_manifests(
@@ -212,10 +212,10 @@ def test_prepare_batch_rejects_a_planner_that_uses_a_different_snapshot(
     config = _write_prepare_config(tmp_path, "example.com")
     completion = tmp_path / "handoffs" / "prepare-to-aggregate.json"
     assignments = completion.parent / "assignments"
-    writer = PreparedBatchWriter(assignment_planner=DifferentSnapshotPlanner())
+    writer = PreparedRunWriter(assignment_planner=DifferentSnapshotPlanner())
 
     with pytest.raises(ValueError, match="PSL snapshot mismatch"):
-        writer.prepare_batch(
+        writer.prepare_run(
             config_path=config,
             handoff_output=completion,
             assignments_dir=assignments,
@@ -229,19 +229,19 @@ def test_prepare_cannot_publish_worker_and_aggregate_handoffs_for_different_snap
     tmp_path: Path,
 ) -> None:
     """Verify prepare cannot publish worker and aggregate handoffs for different snapshots."""
-    batch = write_prepared_batch(
+    prepared_run = write_prepared_run(
         tmp_path / "original", config_name="block", worker_ids=["worker-01"]
     )
-    worker = batch.worker_manifests[0]
+    worker = prepared_run.worker_manifests[0]
     original = worker.manifest.public_suffix_snapshot
     alternate = PublicSuffixSnapshot.from_bytes(
         (original.text + "// different snapshot\n").encode()
     )
     worker.manifest = worker.manifest.model_copy(update={"public_suffix_snapshot": alternate})
-    completion = tmp_path / "new-batch" / "prepare-to-aggregate.json"
+    completion = tmp_path / "new-run" / "prepare-to-aggregate.json"
     assignments = completion.parent / "assignments"
 
     with pytest.raises(ValueError, match="PSL snapshot mismatch"):
-        PreparedBatchWriter().write(batch, handoff_output=completion, assignments_dir=assignments)
+        PreparedRunWriter().write(prepared_run, handoff_output=completion, assignments_dir=assignments)
 
     assert not completion.parent.exists()

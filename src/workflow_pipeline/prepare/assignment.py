@@ -42,7 +42,7 @@ class PreparedWorkerManifest:
 
 
 @dataclass(frozen=True)
-class PreparedBatchPlanningInputs:
+class WorkerPlanningInputs:
     """Source-blind root work collected before worker assignment starts."""
 
     root_plans: dict[str, PreparedRootPlan]
@@ -50,7 +50,7 @@ class PreparedBatchPlanningInputs:
 
 @dataclass(frozen=True)
 class WorkerManifestBuildRequest:
-    """Inputs needed to build prepare-to-worker manifests for one batch."""
+    """Inputs needed to build prepare-to-worker manifests for one run."""
 
     config_name: str
     public_suffix_snapshot: PublicSuffixSnapshot
@@ -92,16 +92,16 @@ class WorkerAssignmentPlanner:
 
     def planning_inputs_from_prepared(
         self, prepared_inputs: PreparedInputSet
-    ) -> PreparedBatchPlanningInputs:
+    ) -> WorkerPlanningInputs:
         """Project prepared inputs into worker-planning inputs."""
-        return PreparedBatchPlanningInputs(
+        return WorkerPlanningInputs(
             root_plans=prepared_inputs.root_plans,
         )
 
     def assign(
         self,
         *,
-        planning_inputs: PreparedBatchPlanningInputs,
+        planning_inputs: WorkerPlanningInputs,
         worker_ids: list[str],
     ) -> tuple[dict[str, dict[str, PreparedRootPlan]], Counter]:
         """Assign roots atomically by descending unique input-domain work count."""
@@ -127,7 +127,7 @@ class WorkerAssignmentPlanner:
             worker_root_plans[worker_id][registrable_domain] = plan
             worker_domain_counts[worker_id] += plan.entry_count
             logger.debug(
-                "Batch preparation assigned root=%s input_domains=%d worker=%s",
+                "Run preparation assigned root=%s input_domains=%d worker=%s",
                 registrable_domain,
                 plan.entry_count,
                 worker_id,
@@ -226,4 +226,4 @@ class WorkerAssignmentPlanner:
             }
             for worker_id in worker_ids
         ]
-        logger.debug("Batch preparation worker totals=%s", worker_summaries)
+        logger.debug("Run preparation worker totals=%s", worker_summaries)

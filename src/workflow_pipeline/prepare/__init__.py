@@ -1,1 +1,1 @@
-"""Prepare-step owners for workflow batch input planning."""
+"""Prepare-step owners for pipeline input planning."""

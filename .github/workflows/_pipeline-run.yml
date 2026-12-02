@@ -1,4 +1,4 @@
-name: Trusted Pipeline Run Batch
+name: Trusted Pipeline Run
 
 on:
   workflow_call:
@@ -26,27 +26,28 @@ env:
 
 jobs:
   prepare_run:
-    name: Validate settings and prepare batch
+    name: Validate settings and prepare handoffs
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       actions: read
     outputs:
-      config_name: ${{ steps.batch.outputs.config_name }}
+      config_name: ${{ steps.prepare_handoffs.outputs.config_name }}
       worker_cache_key: ${{ steps.select_worker_cache.outputs.key }}
       max_parallel_workers: ${{ steps.validate.outputs.max_parallel_workers }}
-      worker_ids_json: ${{ steps.batch.outputs.worker_ids_json }}
+      worker_ids_json: ${{ steps.prepare_handoffs.outputs.worker_ids_json }}
       worker_runtime_budget_seconds: ${{ steps.validate.outputs.worker_runtime_budget_seconds }}
       target_branch: ${{ steps.validate.outputs.target_branch }}
       source_sha: ${{ steps.validate.outputs.source_sha }}
-      batch_id: ${{ steps.identity.outputs.batch_id }}
+      prepare_attempt: ${{ steps.identity.outputs.prepare_attempt }}
+      prepared_profile: ${{ steps.identity.outputs.profile }}
     env:
       PIPELINE_RUN_MAX_PARALLEL_WORKERS: ${{ vars.PIPELINE_RUN_MAX_PARALLEL_WORKERS }}
       PIPELINE_PUBLISH_TARGET_BRANCH: ${{ vars.PIPELINE_PUBLISH_TARGET_BRANCH }}
       PIPELINE_MAX_RUNTIME_SECONDS: ${{ vars.PIPELINE_MAX_RUNTIME_SECONDS }}
     steps:
-      - name: Identify preparation batch
+      - name: Validate profile and record Prepare attempt
         id: identity
         env:
           CONFIG_PATH: ${{ inputs.config_path }}
@@ -56,10 +57,10 @@ jobs:
           profile="${profile#"${profile%%[![:space:]]*}"}"
           profile="${profile%"${profile##*[![:space:]]}"}"
           if [[ ! "$profile" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-            echo "::error::Invalid profile name for batch artifacts" >&2
+            echo "::error::Invalid profile name" >&2
             exit 1
           fi
-          printf 'batch_id=batch-%s-%s-attempt-%s\n' "$profile" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf 'profile=%s\nprepare_attempt=%s\n' "$profile" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -240,15 +241,15 @@ jobs:
           path: ${{ runner.temp }}/psl-cache/workflow-pipeline/public_suffix_list.dat
           key: pipeline-psl-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: pipeline-psl-v1-
-      - name: Build committed batch state
-        id: batch
+      - name: Write Prepare handoffs
+        id: prepare_handoffs
         env:
           WORKER_COUNT: ${{ steps.validate.outputs.worker_count }}
           XDG_CACHE_HOME: ${{ runner.temp }}/psl-cache
         run: |
           set -eo pipefail
           {
-            echo "=== Build committed batch state ==="
+            echo "=== Write Prepare handoffs ==="
             ./src/pipeline_run.py prepare \
               --config "${{ inputs.config_path }}" \
               --prepare-to-worker-handoffs-dir "$HANDOFFS_DIR" \
@@ -270,13 +271,19 @@ jobs:
               echo "Prepare did not report a valid config name, the requested Worker roster, and distinct literal JSON handoff paths" >&2
               exit 1
             fi
-            paths="$(jq -r '.prepare_to_aggregate_handoff_path, .prepare_to_worker_handoff_paths[]' <<< "$handoffs")"
+            paths="$(jq -r '
+              ["aggregate", .prepare_to_aggregate_handoff_path],
+              (.prepare_to_worker_handoff_paths | to_entries[] | [.key, .value])
+              | @tsv
+            ' <<< "$handoffs")"
             state_root="$(pwd -P)"
-            while IFS= read -r path; do
+            while IFS=$'\t' read -r recipient path; do
               if [[ ! -f "$path" || "$(realpath "./$path")" != "$state_root/$path" ]]; then
                 echo "Prepare handoff path must be a regular file in the state root: $path" >&2
                 exit 1
               fi
+              # Raw artifact uploads use the source basename as their name.
+              ln -- "$path" "$HANDOFFS_DIR/prepare-to-$recipient-attempt-$GITHUB_RUN_ATTEMPT.json"
             done <<< "$paths"
             jq -r '"config_name=\(.config_name)",
                    "prepare_to_aggregate_handoff_path=\(.prepare_to_aggregate_handoff_path)",
@@ -285,13 +292,12 @@ jobs:
               <<< "$handoffs" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee prepare.log
       # Each upload creates one artifact. The last slot sets the hosted Worker limit.
-      - if: &worker_assignment_present ${{ fromJSON(steps.batch.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID] }}
+      - if: &worker_assignment_present ${{ fromJSON(steps.prepare_handoffs.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID] }}
         uses: &upload_worker_assignment actions/upload-artifact@v7
         env: {UPLOAD_WORKER_ID: worker-01}
         with: &worker_assignment_artifact
-          name: prepare-to-${{ env.UPLOAD_WORKER_ID }}-${{ steps.identity.outputs.batch_id }}
-          path: ${{ fromJSON(steps.batch.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID] }}
-          archive: true
+          path: ${{ env.HANDOFFS_DIR }}/prepare-to-${{ env.UPLOAD_WORKER_ID }}-attempt-${{ github.run_attempt }}.json
+          archive: false
           if-no-files-found: error
       - if: *worker_assignment_present
         uses: *upload_worker_assignment
@@ -369,18 +375,16 @@ jobs:
         uses: *upload_worker_assignment
         env: {UPLOAD_WORKER_ID: *last_worker_slot}
         with: *worker_assignment_artifact
-      - name: Upload prepared batch artifact
+      - name: Upload Prepare handoff for Aggregate
         uses: actions/upload-artifact@v7
         with:
-          name: prepare-to-aggregate-${{ steps.identity.outputs.batch_id }}
-          path: ${{ steps.batch.outputs.prepare_to_aggregate_handoff_path }}
-          archive: true
+          path: ${{ env.HANDOFFS_DIR }}/prepare-to-aggregate-attempt-${{ github.run_attempt }}.json
+          archive: false
           if-no-files-found: error
       - name: Stage Prepare diagnostics for upload
-        if: ${{ !cancelled() && steps.identity.outputs.batch_id != '' }}
+        if: ${{ !cancelled() && steps.identity.outputs.prepare_attempt != '' }}
         continue-on-error: true
         env:
-          BATCH_ID: ${{ steps.identity.outputs.batch_id }}
           DIAGNOSTIC_PATHS: |
             settings.json
             validate-settings.log
@@ -390,7 +394,7 @@ jobs:
           set -eo pipefail
           while IFS= read -r path; do
             if [[ -f "$path" ]]; then
-              ln -- "$path" "$BATCH_ID-${path##*/}"
+              ln -- "$path" "attempt-$GITHUB_RUN_ATTEMPT-${path##*/}"
             fi
           done <<< "$DIAGNOSTIC_PATHS"
       - name: Upload run settings
@@ -398,7 +402,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.identity.outputs.batch_id }}-settings.json
+          path: attempt-${{ github.run_attempt }}-settings.json
           archive: false
           if-no-files-found: ignore
       - name: Upload settings validation log
@@ -406,15 +410,15 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.identity.outputs.batch_id }}-validate-settings.log
+          path: attempt-${{ github.run_attempt }}-validate-settings.log
           archive: false
           if-no-files-found: ignore
-      - name: Upload Prepare batch metadata
+      - name: Upload Prepare metadata
         if: ${{ !cancelled() }}
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.identity.outputs.batch_id }}-prepare.json
+          path: attempt-${{ github.run_attempt }}-prepare.json
           archive: false
           if-no-files-found: ignore
       - name: Upload Prepare log
@@ -422,7 +426,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ steps.identity.outputs.batch_id }}-prepare.log
+          path: attempt-${{ github.run_attempt }}-prepare.log
           archive: false
           if-no-files-found: ignore
 
@@ -450,9 +454,10 @@ jobs:
       - &require_current_prepare
         name: Require Prepare from the current attempt
         env:
-          PREPARED_BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
+          PREPARE_ATTEMPT: ${{ needs.prepare_run.outputs.prepare_attempt }}
+          PREPARED_PROFILE: ${{ needs.prepare_run.outputs.prepared_profile }}
         run: |
-          if [[ "$PREPARED_BATCH_ID" != "batch-$CONFIG_NAME-$GITHUB_RUN_ID-attempt-$GITHUB_RUN_ATTEMPT" ]]; then
+          if [[ "$PREPARED_PROFILE" != "$CONFIG_NAME" || "$PREPARE_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
             echo "::error::Prepare did not run for this profile and attempt. Choose Re-run all jobs."
             exit 1
           fi
@@ -519,8 +524,16 @@ jobs:
         id: download_worker_input
         uses: actions/download-artifact@v8
         with:
-          name: prepare-to-${{ matrix.worker_id }}-${{ needs.prepare_run.outputs.batch_id }}
+          name: prepare-to-${{ matrix.worker_id }}-attempt-${{ github.run_attempt }}.json
           path: ${{ env.HANDOFFS_DIR }}
+          skip-decompress: true
+      - name: Restore Worker assignment filename
+        id: restore_worker_assignment
+        env:
+          WORKER_ID: ${{ matrix.worker_id }}
+        run: |
+          mv -- "$HANDOFFS_DIR/prepare-to-$WORKER_ID-attempt-$GITHUB_RUN_ATTEMPT.json" \
+            "$HANDOFFS_DIR/prepare-to-$WORKER_ID.json"
       - name: Process worker assignment
         id: process
         run: |
@@ -564,6 +577,8 @@ jobs:
       - name: Validate worker result upload path
         id: handoff_upload_path
         if: ${{ !cancelled() && (steps.process.outcome == 'success' || steps.process.outcome == 'failure') }}
+        env:
+          WORKER_ID: ${{ matrix.worker_id }}
         run: |
           set -euo pipefail
           if ! handoff_path="$(jq -ers '
@@ -577,15 +592,16 @@ jobs:
             echo "Worker handoff path must be a regular file in the state root: $handoff_path" >&2
             exit 1
           fi
-          printf 'path=%s\n' "$handoff_path" >> "$GITHUB_OUTPUT"
+          upload_path="$HANDOFFS_DIR/$WORKER_ID-to-aggregate-attempt-$GITHUB_RUN_ATTEMPT.json"
+          ln -- "$handoff_path" "$upload_path"
+          printf 'path=%s\n' "$upload_path" >> "$GITHUB_OUTPUT"
       - name: Upload Worker result
         id: upload_worker_result
         if: ${{ !cancelled() && steps.handoff_upload_path.outcome == 'success' }}
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.worker_id }}-to-aggregate-${{ needs.prepare_run.outputs.batch_id }}
           path: ${{ steps.handoff_upload_path.outputs.path }}
-          archive: true
+          archive: false
           if-no-files-found: error
       - name: Report worker failure
         id: report_worker_failure
@@ -607,7 +623,6 @@ jobs:
         continue-on-error: true
         env:
           WORKER_ID: ${{ matrix.worker_id }}
-          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
         run: |
           set -eo pipefail
           capture_public_address() {
@@ -616,8 +631,8 @@ jobs:
             if ! address="$(curl "$@" -fsS --max-time 10)"; then
               address=unavailable
             fi
-            printf 'worker runner public address worker_id=%s batch_id=%s %s=%s\n' \
-              "$WORKER_ID" "$BATCH_ID" "$label" "$address"
+            printf 'worker runner public address worker_id=%s run_id=%s run_attempt=%s %s=%s\n' \
+              "$WORKER_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$label" "$address"
           }
 
           {
@@ -629,7 +644,6 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
-          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
           DIAGNOSTIC_PATHS: |
             ${{ env.WORKER_LOG_PATH }}
             ${{ env.WORKER_CACHE_LOG_PATH }}
@@ -639,7 +653,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ needs.prepare_run.outputs.batch_id }}-${{ env.WORKER_LOG_PATH }}
+          path: attempt-${{ github.run_attempt }}-${{ env.WORKER_LOG_PATH }}
           archive: false
           if-no-files-found: ignore
       - name: Upload Worker cache log
@@ -647,7 +661,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ needs.prepare_run.outputs.batch_id }}-${{ env.WORKER_CACHE_LOG_PATH }}
+          path: attempt-${{ github.run_attempt }}-${{ env.WORKER_CACHE_LOG_PATH }}
           archive: false
           if-no-files-found: ignore
 
@@ -715,28 +729,42 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - *create_handoff_directory
-      - name: Download prepared batch artifact
+      - name: Download Prepare handoff
         uses: actions/download-artifact@v8
         with:
-          name: prepare-to-aggregate-${{ needs.prepare_run.outputs.batch_id }}
+          name: prepare-to-aggregate-attempt-${{ github.run_attempt }}.json
           path: ${{ env.HANDOFFS_DIR }}
+          skip-decompress: true
       - name: Download Worker results
         uses: actions/download-artifact@v8
         with:
-          pattern: worker-*-to-aggregate-${{ needs.prepare_run.outputs.batch_id }}
+          pattern: worker-*-to-aggregate-attempt-${{ github.run_attempt }}.json
           path: ${{ env.HANDOFFS_DIR }}
           merge-multiple: true
+          skip-decompress: true
           digest-mismatch: error
+      - name: Restore Aggregate handoff filenames
+        id: restore_aggregate_handoffs
+        run: |
+          set -euo pipefail
+          suffix="-attempt-$GITHUB_RUN_ATTEMPT.json"
+          mv -- "$HANDOFFS_DIR/prepare-to-aggregate$suffix" \
+            "$HANDOFFS_DIR/prepare-to-aggregate.json"
+          shopt -s nullglob
+          for artifact in "$HANDOFFS_DIR"/worker-*-to-aggregate"$suffix"; do
+            mv -- "$artifact" "${artifact%"$suffix"}.json"
+          done
       - name: Initialize aggregate job log
         run: |
           set -eo pipefail
           : > "${AGGREGATE_LOG_PATH}"
           {
             echo "aggregate job log initialized for config=$CONFIG_NAME"
-            echo "batch_id=${{ needs.prepare_run.outputs.batch_id }}"
+            echo "run_id=$GITHUB_RUN_ID"
+            echo "run_attempt=$GITHUB_RUN_ATTEMPT"
             echo "target_branch=${{ needs.prepare_run.outputs.target_branch }}"
           } | tee -a "${AGGREGATE_LOG_PATH}"
-      - name: Aggregate batch outputs
+      - name: Aggregate pipeline outputs
         id: aggregate_state
         env:
           PUBLISH_WORKTREE: ${{ steps.prepare_publish_worktree.outputs.path }}
@@ -744,10 +772,10 @@ jobs:
           set -eo pipefail
           aggregate_status=0
           {
-            echo "=== Aggregate batch outputs ==="
+            echo "=== Aggregate pipeline outputs ==="
             ./src/pipeline_run.py aggregate \
               --prepare-to-aggregate-handoff "$HANDOFFS_DIR/prepare-to-aggregate.json" \
-              --worker-handoffs-dir "${HANDOFFS_DIR:?Batch directory path is missing}" \
+              --worker-handoffs-dir "${HANDOFFS_DIR:?Handoff directory path is missing}" \
               --publish-output-dir "${PUBLISH_WORKTREE:?Publish worktree path is missing}" \
               --merged-worker-cache-path "$MERGED_WORKER_CACHE_PATH" \
               --log-level "${{ inputs.aggregate_log_level }}" \
@@ -853,8 +881,6 @@ jobs:
       - name: Commit aggregate outputs
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
         working-directory: ${{ steps.prepare_publish_worktree.outputs.path }}
-        env:
-          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
         run: |
           set -euo pipefail
           commit_report="$GITHUB_WORKSPACE/aggregate-commit.json"
@@ -884,7 +910,8 @@ jobs:
               else
                 diff_status=$?
                 if (( diff_status != 1 )); then exit "$diff_status"; fi
-                git commit -m "pipeline-run($BATCH_ID): aggregate outputs"
+                git commit -m "pipeline-run($CONFIG_NAME): aggregate outputs" \
+                  -m "$(printf 'Run ID: %s\nRun attempt: %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")"
                 commit_sha="$(git rev-parse HEAD)"
               fi
             fi
@@ -921,16 +948,14 @@ jobs:
           echo "=== Push published state complete ===" | tee -a "$aggregate_log"
       - name: Log aggregate artifact upload intent
         if: ${{ always() }}
-        env:
-          BATCH_ID: ${{ needs.prepare_run.outputs.batch_id }}
         run: |
           set -eo pipefail
           echo "=== Upload aggregate log artifact ===" | tee -a "${AGGREGATE_LOG_PATH}"
-          ln -- "$AGGREGATE_LOG_PATH" "$BATCH_ID-$AGGREGATE_LOG_PATH"
+          ln -- "$AGGREGATE_LOG_PATH" "attempt-$GITHUB_RUN_ATTEMPT-$AGGREGATE_LOG_PATH"
       - name: Upload aggregate log artifact
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ needs.prepare_run.outputs.batch_id }}-${{ env.AGGREGATE_LOG_PATH }}
+          path: attempt-${{ github.run_attempt }}-${{ env.AGGREGATE_LOG_PATH }}
           archive: false
           if-no-files-found: error

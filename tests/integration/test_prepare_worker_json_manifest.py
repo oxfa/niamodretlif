@@ -113,8 +113,8 @@ def test_projection_and_json_round_trip(
     )
     for worker in workers:
         _assert_manifest_round_trip(tmp_path, worker.manifest, roots[worker.worker_id])
-    batch_dir = tmp_path / "handoffs"
-    assert {path.name for path in batch_dir.iterdir()} == {
+    handoffs_dir = tmp_path / "handoffs"
+    assert {path.name for path in handoffs_dir.iterdir()} == {
         f"prepare-to-{worker.worker_id}.json" for worker in workers
     }
 

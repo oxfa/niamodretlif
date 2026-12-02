@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from workflow_pipeline.aggregate.runner import AggregateBatchRunner
+from workflow_pipeline.aggregate.runner import AggregateRunner
 from workflow_pipeline.pipeline_run.cli import (
     add_arguments,
     add_log_level_argument,
@@ -15,14 +15,14 @@ from workflow_pipeline.pipeline_run.cli import (
     print_json,
 )
 from workflow_pipeline.pipeline_run.settings import default_worker_ids
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.pipeline_config import config_namespace_from_path
-from workflow_pipeline.worker.runtime.runner import WorkerRunRequest, run_worker_batch
+from workflow_pipeline.worker.runtime.runner import WorkerRunRequest, run_worker
 
 
 def _handle_prepare(args: argparse.Namespace) -> int:
     worker_ids = default_worker_ids(args.worker_count)
-    assignment_paths, aggregate_handoff_path = PreparedBatchWriter().prepare_batch(
+    assignment_paths, aggregate_handoff_path = PreparedRunWriter().prepare_run(
         config_path=args.config,
         handoff_output=args.prepare_to_aggregate_handoff,
         assignments_dir=args.prepare_to_worker_handoffs_dir,
@@ -42,7 +42,7 @@ def _handle_prepare(args: argparse.Namespace) -> int:
 
 def _handle_worker(args: argparse.Namespace) -> int:
     configure_process_logging(args.log_level)
-    payload = run_worker_batch(
+    payload = run_worker(
         WorkerRunRequest(
             assignment=args.prepare_to_worker_handoff,
             result_output=args.worker_to_aggregate_handoff,
@@ -56,7 +56,7 @@ def _handle_worker(args: argparse.Namespace) -> int:
 
 def _handle_aggregate(args: argparse.Namespace) -> int:
     configure_command_logging(args.log_level)
-    payload = AggregateBatchRunner().run(
+    payload = AggregateRunner().run(
         prepare_handoff=args.prepare_to_aggregate_handoff,
         worker_handoffs_dir=args.worker_handoffs_dir,
         output_root=args.publish_output_dir,

@@ -13,7 +13,7 @@ import yaml
 from tests.support.worker_result_support import filtered_input_row
 from workflow_pipeline.pipeline_run import commands as pipeline_commands
 from workflow_pipeline.pipeline_run.commands import build_parser
-from workflow_pipeline.prepare import batch_writer
+from workflow_pipeline.prepare import run_writer
 from workflow_pipeline.prepare import config as prepare_config
 from workflow_pipeline.prepare import pipeline_config, prepare_to_aggregate_manifest
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader, SourceOverrideConfig
@@ -32,16 +32,16 @@ def test_stage_cli_exposes_stage_commands() -> None:
 
 
 @pytest.mark.parametrize(("command", "retired"), [
-    ("prepare", ("--batch-id", "batch-1-attempt-1")),
+    ("prepare", ("--job-id", "123")),
     ("prepare", ("--run-id", "1")),
     ("prepare", ("--run-attempt", "1")),
     ("prepare", ("--assignments-dir", "assignments")),
     ("prepare", ("--worker-ids-json", '["worker-01"]')),
-    ("worker", ("--batch-id", "batch-1-attempt-1")),
+    ("worker", ("--job-id", "123")),
     ("worker", ("--assignment", "assigned.json")),
     ("worker", ("--work-dir", "scratch")),
     ("worker", ("--baseline-cache", "baseline.sqlite3")),
-    ("aggregate", ("--batch-id", "batch-1-attempt-1")),
+    ("aggregate", ("--job-id", "123")),
     ("aggregate", ("--worker-results-dir", "results")),
     ("aggregate", ("--worker-ids-json", '["worker-01"]')),
     ("prepare", ("--handoff-output", "prepared.json")),
@@ -80,7 +80,7 @@ def test_stage_cli_rejects_retired_arguments(command, retired, capsys) -> None:
 
 def test_workflow_keeps_stage_commands_at_their_entry_point(project_root: Path) -> None:
     """Verify workflow keeps stage commands at their entry point."""
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow = project_root / ".github/workflows/_pipeline-run.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     commands = {
         "prepare_run": "prepare",
@@ -115,9 +115,9 @@ def test_prepare_config_and_handoffs_use_the_shared_namespace_rule() -> None:
     assert assignment_manifest.CONFIG_NAMESPACE_PATTERN is pattern
 
 
-def test_prepare_owns_config_loading_for_the_batch_lifecycle() -> None:
-    """Verify prepare owns config loading for the batch lifecycle."""
-    assert batch_writer.PipelineConfigLoader is pipeline_config.PipelineConfigLoader
+def test_prepare_owns_config_loading_for_the_run() -> None:
+    """Verify prepare owns config loading for the run."""
+    assert run_writer.PipelineConfigLoader is pipeline_config.PipelineConfigLoader
     assert not hasattr(pipeline_commands, "PipelineConfigLoader")
 
 
@@ -154,31 +154,31 @@ def test_config_callers_supply_only_the_profile_path_and_worker_count(
     """Verify config callers supply only the profile path and worker count."""
     workflows = project_root / ".github/workflows"
     caller = yaml.safe_load((workflows / f"pipeline-{profile}.yml").read_text())
-    job = caller["jobs"]["batch"]
-    assert job["uses"] == "./.github/workflows/_pipeline-run-batch.yml"
+    job = caller["jobs"]["run_pipeline"]
+    assert job["uses"] == "./.github/workflows/_pipeline-run.yml"
     assert job["with"] == {"config_path": f"config/{profile}.yaml", "worker_count": 18}
     assert job["secrets"] == "inherit"
     assert not job.get("needs")
     assert not job.get("if")
-    reusable = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
+    reusable = yaml.safe_load((workflows / "_pipeline-run.yml").read_text())
     assert set(reusable[True]["workflow_call"]["inputs"]) == {
         "config_path", "worker_count", "worker_log_level", "aggregate_log_level",
     }
 
 
-def test_scheduled_direct_dispatches_block_only_after_a_successful_batch(
+def test_scheduled_direct_dispatches_block_only_after_a_successful_run(
     project_root: Path,
 ) -> None:
-    """Verify scheduled direct dispatches block only after a successful batch."""
+    """Verify scheduled direct dispatches block only after a successful run."""
     workflows = project_root / ".github/workflows"
     direct = yaml.safe_load((workflows / "pipeline-direct.yml").read_text())
     block = yaml.safe_load((workflows / "pipeline-block.yml").read_text())
     assert direct[True] == {"schedule": [{"cron": "0 20 * * *"}], "workflow_dispatch": None}
     assert block[True] == {"workflow_dispatch": None}
-    assert set(direct["jobs"]) == {"batch", "dispatch_block"}
-    assert set(block["jobs"]) == {"batch"}
+    assert set(direct["jobs"]) == {"run_pipeline", "dispatch_block"}
+    assert set(block["jobs"]) == {"run_pipeline"}
     dispatch = direct["jobs"]["dispatch_block"]
-    assert dispatch["needs"] == "batch"
+    assert dispatch["needs"] == "run_pipeline"
     assert dispatch["if"] == "${{ success() && github.event_name == 'schedule' }}"
     assert direct["permissions"]["actions"] == "read"
     assert dispatch["permissions"] == {"actions": "write"}
@@ -190,12 +190,12 @@ def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_ro
     direct = yaml.safe_load((workflows / "pipeline-direct.yml").read_text())
     block = yaml.safe_load((workflows / "pipeline-block.yml").read_text())
     cleanup = yaml.safe_load((workflows / "pipeline-cleanup.yml").read_text())
-    batch = yaml.safe_load((workflows / "_pipeline-run-batch.yml").read_text())
+    reusable = yaml.safe_load((workflows / "_pipeline-run.yml").read_text())
     for caller in (direct, block, cleanup):
         assert caller["concurrency"] == {"group": "worker-cache", "queue": "max"}
         assert all("concurrency" not in job for job in caller["jobs"].values())
-    assert "concurrency" not in batch
-    assert all("concurrency" not in job for job in batch["jobs"].values())
+    assert "concurrency" not in reusable
+    assert all("concurrency" not in job for job in reusable["jobs"].values())
     assert cleanup[True]["workflow_run"] == {
         "workflows": [block["name"]],
         "types": ["completed"],
@@ -292,7 +292,7 @@ def test_inline_settings_validation(
     project_root: Path, tmp_path: Path, case: _SettingsCase,
 ) -> None:
     """Verify inline settings validation."""
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow = project_root / ".github/workflows/_pipeline-run.yml"
     prepare = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["prepare_run"]
     step = next(step for step in prepare["steps"] if step.get("id") == "validate")
     assert step["shell"] == "bash"
@@ -341,7 +341,7 @@ def test_inline_settings_validation(
 
 def test_settings_validation_reads_the_last_upload_slot(project_root: Path, tmp_path: Path) -> None:
     """Verify settings validation reads the last upload slot."""
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    workflow = project_root / ".github/workflows/_pipeline-run.yml"
     prepare = yaml.safe_load(workflow.read_text())["jobs"]["prepare_run"]
     validate = next(step["run"] for step in prepare["steps"] if step.get("id") == "validate")
     result = subprocess.run(
