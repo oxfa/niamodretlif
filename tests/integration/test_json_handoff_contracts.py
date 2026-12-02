@@ -149,7 +149,8 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
     address_log = (
         "=== Runner public network addresses ===\n"
         "worker runner public address worker_id=worker-01 run_id=123 run_attempt=1 ipv4=192.0.2.1\n"
-        "worker runner public address worker_id=worker-01 run_id=123 run_attempt=1 ipv6=unavailable\n"
+        "worker runner public address worker_id=worker-01 run_id=123 "
+        "run_attempt=1 ipv6=unavailable\n"
     )
     assert worker_log.read_text(encoding="utf-8") == "worker output\n" + address_log
     assert result.stdout == address_log

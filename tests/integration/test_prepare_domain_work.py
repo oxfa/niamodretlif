@@ -246,7 +246,8 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
     prepared_run = PreparedRunWriter().from_prepared_inputs(
         prepared_inputs=inputs, worker_ids=["worker-1"]
     )
-    root = prepared_run.worker_manifests[0].manifest.prepared_metadata.delegation_roots["example.com"]
+    prepared_metadata = prepared_run.worker_manifests[0].manifest.prepared_metadata
+    root = prepared_metadata.delegation_roots["example.com"]
     assert list(root.input_domains) == [host]
     assert root.input_domains[host].manual_routing.manually_added is True
     assert isinstance(prepared_run.prepare_aggregate_manifest.manually_added_domains, list)
@@ -378,7 +379,8 @@ def test_prepare_run_gate_uses_retained_records(
     prepared_run = writer.from_prepared_inputs(
         prepared_inputs=inputs, worker_ids=[]
     )
-    assert prepared_run.prepare_aggregate_manifest.replay_sources().retained_line_count == retained_count
+    replay = prepared_run.prepare_aggregate_manifest.replay_sources()
+    assert replay.retained_line_count == retained_count
 
 
 @pytest.mark.parametrize("with_manual_review", [False, True])

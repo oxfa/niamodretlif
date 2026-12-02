@@ -86,7 +86,8 @@ def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_roo
         assignment = json.loads((tmp_path / path).read_text())
         assert assignment["worker_id"] == worker_id
         assert assignment.keys() == {
-            "worker_id", "config_name", "public_suffix_snapshot", "runtime_spec", "prepared_metadata",
+            "worker_id", "config_name", "public_suffix_snapshot",
+            "runtime_spec", "prepared_metadata",
         }
     assert not (tmp_path / ".workflow_state").exists()
 
@@ -185,6 +186,21 @@ def _prepare_upload_build_step(project_root: Path) -> dict[str, Any]:
     return build
 
 
+def _install_prepare_upload_stub(tmp_path: Path) -> None:
+    stub = tmp_path / "src/pipeline_run.py"
+    stub.parent.mkdir()
+    stub.write_text(
+        "#!/bin/bash\n"
+        '[[ "$1" == prepare && " $* " == *" --config config/block.preview.yaml "* ]] || exit 64\n'
+        '[[ " $* " == *" --worker-count $WORKER_COUNT "* ]] || exit 64\n'
+        '[[ " $* " == *" --prepare-to-worker-handoffs-dir handoffs "* ]] || exit 64\n'
+        '[[ " $* " == *" --prepare-to-aggregate-handoff handoffs/prepare-to-aggregate.json "* ]]'
+        ' || exit 64\n'
+        'printf "%s\\n" "$PREPARE_REPORT"\n'
+    )
+    stub.chmod(0o700)
+
+
 @pytest.mark.parametrize(
     ("handoff", "case"),
     [
@@ -202,18 +218,7 @@ def test_prepare_uploads_use_emitted_paths(
     """Verify prepare uploads use emitted paths."""
     report = _prepare_upload_report(tmp_path, handoff, case)
     build = _prepare_upload_build_step(project_root)
-    stub = tmp_path / "src/pipeline_run.py"
-    stub.parent.mkdir()
-    stub.write_text(
-        "#!/bin/bash\n"
-        '[[ "$1" == prepare && " $* " == *" --config config/block.preview.yaml "* ]] || exit 64\n'
-        '[[ " $* " == *" --worker-count $WORKER_COUNT "* ]] || exit 64\n'
-        '[[ " $* " == *" --prepare-to-worker-handoffs-dir handoffs "* ]] || exit 64\n'
-        '[[ " $* " == *" --prepare-to-aggregate-handoff handoffs/prepare-to-aggregate.json "* ]]'
-        ' || exit 64\n'
-        'printf "%s\\n" "$PREPARE_REPORT"\n'
-    )
-    stub.chmod(0o700)
+    _install_prepare_upload_stub(tmp_path)
     script = build["run"].replace("${{ inputs.config_path }}", "config/block.preview.yaml")
     output = tmp_path / "github-output"
     env = {
@@ -433,11 +438,12 @@ def test_worker_cli_validates_downloaded_assignment(
         handoff = json.loads(result_path.read_text())
         assert handoff["worker_id"] == payload["worker_id"] == worker_id
         assert payload.keys() == {
-            "worker_id", "overall_conclusion", "error_reason", "handoff_path", "handoff_recording_error",
+            "worker_id", "overall_conclusion", "error_reason",
+            "handoff_path", "handoff_recording_error",
         }
         assert handoff.keys() == {
-            "worker_id", "conclusion", "public_suffix_snapshot_sha256", "registrable_domain_results",
-            "input_domain_results", "cache",
+            "worker_id", "conclusion", "public_suffix_snapshot_sha256",
+            "registrable_domain_results", "input_domain_results", "cache",
         }
     else:
         expected = {

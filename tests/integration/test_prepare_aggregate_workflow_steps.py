@@ -32,7 +32,10 @@ def test_prepare_has_direct_upload_steps_for_all_worker_slots(jobs: dict[str, An
     assert [step["env"]["UPLOAD_WORKER_ID"] for step in uploads] == default_worker_ids(
         int(last_slot.removeprefix("worker-"))
     )
-    path = "fromJSON(steps.prepare_handoffs.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID]"
+    path = (
+        "fromJSON(steps.prepare_handoffs.outputs.prepare_to_worker_handoff_paths)"
+        "[env.UPLOAD_WORKER_ID]"
+    )
     for step in uploads:
         assert step["uses"] == "actions/upload-artifact@v7"
         assert step["if"] == "${{ " + path + " }}"
@@ -287,7 +290,9 @@ def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
     save = next(step for step in steps if step.get("uses") == "actions/cache/save@v6")
 
     assert not any(step.get("uses", "").startswith("actions/cache/restore@") for step in steps)
-    assert jobs["prepare_run"]["outputs"]["config_name"] == "${{ steps.prepare_handoffs.outputs.config_name }}"
+    assert jobs["prepare_run"]["outputs"]["config_name"] == (
+        "${{ steps.prepare_handoffs.outputs.config_name }}"
+    )
     for job in (worker, jobs["aggregate_and_publish"]):
         assert job["env"]["CONFIG_NAME"] == "${{ needs.prepare_run.outputs.config_name }}"
     assert restore["with"]["key"] == "${{ needs.prepare_run.outputs.worker_cache_key }}"

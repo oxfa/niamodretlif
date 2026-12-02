@@ -202,7 +202,9 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
         "jobs"
     ]
     steps = jobs["prepare_run"]["steps"]
-    data = next(step for step in steps if step.get("name") == "Upload Prepare handoff for Aggregate")
+    data = next(
+        step for step in steps if step.get("name") == "Upload Prepare handoff for Aggregate"
+    )
     assert data["with"]["if-no-files-found"] == "error"
     assert "if" not in data
     diagnostics = [

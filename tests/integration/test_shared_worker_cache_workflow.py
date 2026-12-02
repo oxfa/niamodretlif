@@ -203,27 +203,7 @@ def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
     assert sorted((tmp_path / "deleted-ids").read_text().splitlines()) == ["1", "3", "5"]
 
 
-@pytest.mark.parametrize(
-    ("scenario", "cleanup_deletions", "expected_lookups"),
-    [
-        ("newer-skipped", ["23", "21"], ["26", "25", "24", "23", "22"]),
-        ("lookup-failure", [], ["26", "25", "24"]),
-        ("tied-executed", ["23", "21"], ["26", "25", "24", "23", "22"]),
-        ("tied-skipped", ["23"], ["26", "25", "23"]),
-        ("no-candidates", [], []),
-        ("budget-before-executed", ["26"], ["28", "27", "26"]),
-        ("budget-after-executed", ["26", "25", "24"], ["28", "27"]),
-    ],
-)
-def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
-    project_root: Path, tmp_path: Path, scenario: str, cleanup_deletions: list[str],
-    expected_lookups: list[str],
-) -> None:
-    """Preserve completed work alongside existing retention and active runs."""
-    cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
-    step = next(
-        step for step in cleanup["steps"] if step["name"] == "Delete stale pipeline workflow runs"
-    )
+def _write_direct_and_block_history(tmp_path: Path) -> None:
     records = [
         {"id": index, "status": status, "created_at": f"2026-12-{index:02d}T00:00:00Z"}
         for index, status in enumerate(
@@ -241,6 +221,9 @@ def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
     (tmp_path / "block-runs.json").write_text(
         json.dumps({"workflow_runs": [dict(r, id=r["id"] + 10) for r in records] + skipped})
     )
+
+
+def _write_cleanup_history(tmp_path: Path, scenario: str) -> None:
     constrained_budget = scenario.startswith("budget-")
     active_run = 29 if constrained_budget else 27
     cleanup_records = [
@@ -265,7 +248,9 @@ def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
     skipped_job = {"name": "cleanup", "conclusion": "skipped", "steps": []}
     started_step = {"name": "Set up job", "started_at": "2026-12-22T00:00:00Z"}
     skipped_page = {"jobs": [skipped_job]}
-    executed_page = {"jobs": [{"name": "cleanup", "conclusion": "success", "steps": [started_step]}]}
+    executed_page = {
+        "jobs": [{"name": "cleanup", "conclusion": "success", "steps": [started_step]}]
+    }
     completed_pages = {
         21: [executed_page],
         22: [executed_page],
@@ -283,6 +268,9 @@ def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
     for run_id, pages in completed_pages.items():
         (tmp_path / f"jobs-{run_id}.json").write_text(json.dumps(pages))
     (tmp_path / "requests-remaining").write_text("6\n" if constrained_budget else "1000\n")
+
+
+def _install_run_history_api(tmp_path: Path) -> None:
     (tmp_path / "request-budget").write_text(
         """consume_requests() {
     local remaining
@@ -347,6 +335,32 @@ esac
 """
     )
     curl.chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "cleanup_deletions", "expected_lookups"),
+    [
+        ("newer-skipped", ["23", "21"], ["26", "25", "24", "23", "22"]),
+        ("lookup-failure", [], ["26", "25", "24"]),
+        ("tied-executed", ["23", "21"], ["26", "25", "24", "23", "22"]),
+        ("tied-skipped", ["23"], ["26", "25", "23"]),
+        ("no-candidates", [], []),
+        ("budget-before-executed", ["26"], ["28", "27", "26"]),
+        ("budget-after-executed", ["26", "25", "24"], ["28", "27"]),
+    ],
+)
+def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
+    project_root: Path, tmp_path: Path, scenario: str, cleanup_deletions: list[str],
+    expected_lookups: list[str],
+) -> None:
+    """Preserve completed work alongside existing retention and active runs."""
+    cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
+    step = next(
+        step for step in cleanup["steps"] if step["name"] == "Delete stale pipeline workflow runs"
+    )
+    _write_direct_and_block_history(tmp_path)
+    _write_cleanup_history(tmp_path, scenario)
+    _install_run_history_api(tmp_path)
     result = _run_step(
         tmp_path,
         step["run"].replace("${{ github.api_url }}", "https://example.invalid"),
@@ -365,7 +379,8 @@ esac
         for run_id in ["1", "11", "16", *cleanup_deletions]
     ]
     lookups_path = tmp_path / "jobs-list-calls"
-    assert (lookups_path.read_text().splitlines() if lookups_path.exists() else []) == expected_lookups
+    lookups = lookups_path.read_text().splitlines() if lookups_path.exists() else []
+    assert lookups == expected_lookups
     assert (tmp_path / "cleanup-list-calls").read_text().splitlines() == [
         "https://example.invalid/repos/example/pipeline/actions/workflows/"
         "pipeline-cleanup.yml/runs?per_page=100&page=1",

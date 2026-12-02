@@ -170,7 +170,7 @@ def _finish_worker(
 
 
 def _download_worker_result(tmp_path: Path) -> None:
-    """Simulate the official download of the Worker result directly into Aggregate's handoff directory."""
+    """Simulate downloading the Worker result into Aggregate's handoff directory."""
     upload = worker_aggregate_handoff_path(
         state_root=tmp_path / "worker", worker_id=WORKER,
     )

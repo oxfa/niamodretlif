@@ -7,7 +7,7 @@ import subprocess
 import sys
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import pytest
 import yaml
@@ -232,11 +232,7 @@ def test_invalid_embedded_cache_is_skipped_during_aggregation(tmp_path):
     assert outcome["cache_merge_summary"]["merged_cache_count"] == 0
 
 
-@pytest.mark.parametrize("count", [1, 3])
-def test_aggregate_workflow_consumes_current_attempt_in_place(project_root, tmp_path, count):
-    """Restore the current attempt's downloaded JSON before invoking Aggregate."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
-    config = yaml.safe_load(workflow.read_text())
+def _check_aggregate_handoff_steps(config: dict[str, Any]) -> tuple[str, str, str]:
     steps = config["jobs"]["aggregate_and_publish"]["steps"]
     configuration = next(
         step for step in steps if step.get("name") == "Create fresh handoff directory"
@@ -259,11 +255,16 @@ def test_aggregate_workflow_consumes_current_attempt_in_place(project_root, tmp_
     restore = next(step for step in steps if step.get("id") == "restore_aggregate_handoffs")
     assert steps.index(prepared) < steps.index(download) < steps.index(restore)
     assert steps.index(restore) < steps.index(aggregate)
-    workers = WORKERS[:count]
+    return download["with"]["pattern"], restore["run"], aggregate["run"]
+
+
+def _stage_attempt_downloads(
+    tmp_path: Path, workers: tuple[str, ...], pattern: str,
+) -> tuple[Path, dict[str, bytes]]:
     downloads = _prepare_downloads(tmp_path, workers).rename(tmp_path / "handoffs")
     expected = dict(_worker_download(downloads, worker_id) for worker_id in workers)
     expected["prepare-to-aggregate.json"] = (downloads / "prepare-to-aggregate.json").read_bytes()
-    selector = download["with"]["pattern"].replace("${{ github.run_attempt }}", "2")
+    selector = pattern.replace("${{ github.run_attempt }}", "2")
     for filename in expected:
         wire_name = f"{Path(filename).stem}-attempt-2.json"
         (downloads / filename).rename(downloads / wire_name)
@@ -271,14 +272,23 @@ def test_aggregate_workflow_consumes_current_attempt_in_place(project_root, tmp_
             assert fnmatchcase(wire_name, selector)
     assert not fnmatchcase("worker-01-to-aggregate-attempt-1.json", selector)
     assert not fnmatchcase("worker-01-to-aggregate-attempt-12.json", selector)
+    return downloads, expected
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_aggregate_workflow_consumes_current_attempt_in_place(project_root, tmp_path, count):
+    """Restore the current attempt's downloaded JSON before invoking Aggregate."""
+    config = yaml.safe_load((project_root / ".github/workflows/_pipeline-run.yml").read_text())
+    pattern, restore_script, aggregate_script = _check_aggregate_handoff_steps(config)
+    downloads, expected = _stage_attempt_downloads(tmp_path, WORKERS[:count], pattern)
     restored = run_bash_step(
-        restore["run"], flags=("-eo", "pipefail"), cwd=tmp_path,
+        restore_script, flags=("-eo", "pipefail"), cwd=tmp_path,
         env={**os.environ, "HANDOFFS_DIR": "handoffs", "GITHUB_RUN_ATTEMPT": "2"},
     )
     assert restored.returncode == 0, restored.stderr
     assert {file.name: file.read_bytes() for file in downloads.iterdir()} == expected
     python_cli = shlex.join([sys.executable, str(project_root / "src/pipeline_run.py")])
-    script = aggregate["run"].replace("./src/pipeline_run.py", python_cli)
+    script = aggregate_script.replace("./src/pipeline_run.py", python_cli)
     script = script.replace("${{ inputs.aggregate_log_level }}", "warning")
     output_root = tmp_path / "published"
     env = {

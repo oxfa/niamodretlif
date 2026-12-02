@@ -242,6 +242,8 @@ def test_prepare_cannot_publish_worker_and_aggregate_handoffs_for_different_snap
     assignments = completion.parent / "assignments"
 
     with pytest.raises(ValueError, match="PSL snapshot mismatch"):
-        PreparedRunWriter().write(prepared_run, handoff_output=completion, assignments_dir=assignments)
+        PreparedRunWriter().write(
+            prepared_run, handoff_output=completion, assignments_dir=assignments
+        )
 
     assert not completion.parent.exists()
