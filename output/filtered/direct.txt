@@ -2834,6 +2834,7 @@
 419g.com
 41game.com
 41gw.com
+41huiyi.com
 41ms.com
 41wan.com
 41xt.com
@@ -7134,6 +7135,7 @@ alicdn.com
 alicloudapi.com
 alicloudccp.com
 alicloudlayer.com
+alicloudsec.com
 alicloudwaf.com
 alicontainer.com
 alictf.com
@@ -7329,6 +7331,7 @@ aliyunga0045.com
 aliyunga0046.com
 aliyunga0047.com
 aliyunga0048.com
+aliyunga0049.com
 aliyunga0050.com
 aliyunga860004.com
 aliyunga8601.com
@@ -9039,6 +9042,7 @@ baidevalve.com
 baidiapp.com
 baidinet.com
 baidu-bank.com
+baidu-cdn.com
 baidu-cdn.net
 baidu-int.com
 baidu-itm.com
@@ -9056,6 +9060,7 @@ baidubce.com
 baidubos.com
 baiducloudapi.com
 baiducontent.com
+baidudaquan.com
 baidudw.com
 baidufe.com
 baidufree.com
@@ -9073,6 +9078,7 @@ baiduxiaodai.com
 baiduxiaoshuo.com
 baiduyangguang.org
 baiduyuncdn.com
+baiduyuncdn.net
 baiduyundns.com
 baiduyundns.net
 baiduyunwaf.com
@@ -14652,6 +14658,7 @@ chilwee.com
 chimboon.com
 chimbusco.com
 chimelong.com
+chimoph.com
 chin-fine.com
 china-10.com
 china-315.com
@@ -16602,6 +16609,7 @@ cmstp.com
 cmswat.com
 cmt1993.com
 cmt7.com
+cmtdi.com
 cmtopdr.com
 cmtrq.com
 cmtv1.com
@@ -19213,6 +19221,7 @@ cyclewell.com
 cyclingchina.net
 cyclone-robotics.com
 cyclonemoto.com
+cycnet.com
 cyctapp.com
 cydiaa.com
 cydiakk.com
@@ -21104,6 +21113,7 @@ dipan.com
 dipephoto.com
 dipont.com
 dippstar.com
+diqcdbc.com
 diqua.com
 dircleaner.com
 directorfeng.com
@@ -21453,6 +21463,7 @@ dnsv4.com
 dnsv4.net
 dnsv5.com
 dnsv5.net
+dnsv8.net
 dnswhk.com
 dnswind.net
 dnsxv1.com
@@ -22305,6 +22316,7 @@ durongjie.com
 dusaiphoto.com
 dusao.vip
 dusays.com
+dusdn.com
 dusdn.net
 dushaofei.com
 dushi118.com
@@ -24222,6 +24234,7 @@ extstars.com
 exuanfang.cc
 exuanpin.com
 exuanshi.com
+exuekt.com
 exueshi.com
 exuezhe.com
 ey100.com
@@ -30693,6 +30706,7 @@ gxqzfz.com
 gxqzrm.com
 gxqztz.net
 gxqzxw.com
+gxqzxyd.com
 gxqzyz.com
 gxqzzy.com
 gxrasafety.com
@@ -30835,6 +30849,7 @@ gxsyh.com
 gxsyzs.com
 gxszf.net
 gxszgp.com
+gxszjf.com
 gxszjk.com
 gxszyy.com
 gxtagrm.com
@@ -31440,6 +31455,7 @@ gzdtg.com
 gzdysx.com
 gzebpubservice.com
 gzedu.com
+gzeic.com
 gzenxx.com
 gzeryun.com
 gzexpo.com
@@ -32541,6 +32557,7 @@ haokejie.com
 haokeyun.vip
 haokoo.com
 haoku.net
+haokuaiya.com
 haolangtech.com
 haoled9999.com
 haolidayiliao.com
@@ -36742,6 +36759,7 @@ huoziyin.com
 hupan.com
 hupanedu.com
 hupanoled.com
+hupo.com
 hupo.tv
 hupozhidao.com
 hupu.com
@@ -40092,6 +40110,7 @@ jdd51.com
 jddaojia.shop
 jddapeigou.com
 jdddata.com
+jddebug.com
 jddglobal.com
 jddj.com
 jddmoto.com
@@ -42837,6 +42856,7 @@ jt26wzz.com
 jt62.com
 jt91.com
 jta-travel.org
+jtamac.com
 jtamc.com
 jtbole.com
 jtcjd.com
@@ -42980,6 +43000,7 @@ juliandianqi.com
 juliangcili.com
 juliangip.com
 juliangyinqing.com
+juliangyinqing.net
 julifenti.com
 juligroup.com
 julihuang.com
@@ -48090,6 +48111,7 @@ ltjianhe.com
 ltkgjt.com
 ltkqjt.com
 ltl5210.com
+ltld.net
 ltly.so
 ltnic.com
 ltoit.com
@@ -56931,6 +56953,7 @@ qdby.com
 qdcaijing.com
 qdcars.com
 qdccb.com
+qdccdl.com
 qdcloudsolution.com
 qdcu.com
 qdcykg.com
@@ -59578,6 +59601,7 @@ rjlqq.com
 rjoy.com
 rjpharm.com
 rjpharma.com
+rjqcfw.com
 rjreducer.com
 rjs.com
 rjsjmbwx.com
@@ -62753,6 +62777,7 @@ shibei.com
 shibeiht.com
 shibeiou.com
 shibeixuan.com
+shibor.org
 shichangbu.com
 shicheng6.com
 shichengyi.com
@@ -63886,6 +63911,7 @@ sina.com
 sina.net
 sinaapp.com
 sinacdn.com
+sinacloud.com
 sinacloud.net
 sinadaxue.com
 sinaedge.com
@@ -63900,6 +63926,7 @@ sinaquyong.com
 sinas3.com
 sinashow.com
 sinastorage.com
+sinasws.com
 sinauda.com
 sinawap.com
 sinawf.com
@@ -69498,6 +69525,7 @@ tlivesource.com
 tlivesrc.com
 tlivesrc2.com
 tlivesrcaccess.com
+tlivesrcaccess2.com
 tlivesrcapp.com
 tlivesrcapp2.com
 tlivesrcdemo.com
@@ -71893,6 +71921,7 @@ vanzol.com
 vaopo.com
 vapps.me
 vaptcha.com
+vaptcha.net
 varchserverqa.com
 varena.com
 variflight.com
@@ -72515,6 +72544,7 @@ volcmcdn2.com
 volcmcdn3.com
 volcmcdn4.com
 volcmcdnalias.com
+volcmcdnalias1.com
 volcmcdnalias2.com
 volcmcdnsched1.com
 volcmcdnsched2.com
@@ -73022,6 +73052,7 @@ wangyouhangkong.com
 wangyuan.com
 wangyuedaojia.com
 wangyunchuan.com
+wangyunf.com
 wangyuwang.com
 wangzhan31.com
 wangzhan360.com
@@ -74146,6 +74177,7 @@ whchip.com
 whcibe.com
 whcjfq.com
 whcjkq.com
+whcotton.com
 whcsfzjt.com
 whcst.com
 whcsyc.com
@@ -76103,6 +76135,7 @@ xabaoan.com
 xabpo.com
 xacademy.cc
 xacbank.com
+xachangda.com
 xachangxing.com
 xachanhe.com
 xachyy.com
@@ -81190,6 +81223,7 @@ ylstcgz.com
 yltapi.com
 yltender.com
 yltexgroup.com
+yltlgjzx.com
 yltpcb.com
 ylturl.com
 yltvb.com
@@ -87480,6 +87514,7 @@ cnfczn.com
 cnfisher.com
 cnnot.com
 cookie4you.com
+cqstjt.com
 cqstudents.com
 craer.com
 criwashington.com
@@ -88050,6 +88085,7 @@ x-cmd.com
 xcjmcnc.com
 xdqtech.com
 xgss.net
+xiangliuzi.com
 xiangshengbao.com
 xiaokcdn.com
 xiaote.net
