@@ -227,7 +227,9 @@ class SourceFormatHandler:
             return None
         return self._parse_record(value, syntax) or _UNRECOGNIZED_SOURCE_ITEM
 
-    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(
+        self, value: str, syntax: domain_names.DomainSyntax
+    ) -> SourceItemSyntax | None:
         """Return the structural parse when the record belongs to this grammar."""
         raise NotImplementedError
 
@@ -242,7 +244,9 @@ class DnsmasqFormatHandler(SourceFormatHandler):
     format = InputFileFormat.DNSMASQ
     source_record_pattern = DNSMASQ_SERVER_PATTERN
 
-    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(
+        self, value: str, syntax: domain_names.DomainSyntax
+    ) -> SourceItemSyntax | None:
         if DNSMASQ_DIRECTIVE_PATTERN.match(value) is None:
             return None
         invalid = SourceItemSyntax(
@@ -519,7 +523,9 @@ class HostsFormatHandler(SourceFormatHandler):
 
     format = InputFileFormat.HOSTS
 
-    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(
+        self, value: str, syntax: domain_names.DomainSyntax
+    ) -> SourceItemSyntax | None:
         parts = value.partition("#")[0].split()
         if len(parts) < 2 or not self._is_valid_hosts_address(parts[0]):
             return None
@@ -551,7 +557,9 @@ class PlainFormatHandler(SourceFormatHandler):
 
     format = InputFileFormat.PLAIN
 
-    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(
+        self, value: str, syntax: domain_names.DomainSyntax
+    ) -> SourceItemSyntax | None:
         if not syntax.looks_like_domain(value):
             return None
         return SourceItemSyntax(
@@ -573,7 +581,9 @@ class SurgeRuleSetFormatHandler(SourceFormatHandler):
         "SRC-PORT", "SUBNET", "URL-REGEX", "USER-AGENT",
     }
 
-    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(
+        self, value: str, syntax: domain_names.DomainSyntax
+    ) -> SourceItemSyntax | None:
         rule_type, separator, host = value.partition(",")
         if not separator:
             return None
@@ -596,7 +606,9 @@ class SurgeDomainSetFormatHandler(SourceFormatHandler):
     format = InputFileFormat.SURGE_DOMAIN_SET
     comment_prefixes = ("#", "!", "//")
 
-    def _parse_record(self, value: str, syntax: domain_names.DomainSyntax) -> SourceItemSyntax | None:
+    def _parse_record(
+        self, value: str, syntax: domain_names.DomainSyntax
+    ) -> SourceItemSyntax | None:
         host = value.removeprefix(".")
         if not syntax.looks_like_domain(host):
             return None

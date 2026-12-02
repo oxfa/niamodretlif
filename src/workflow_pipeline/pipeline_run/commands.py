@@ -17,7 +17,7 @@ from workflow_pipeline.pipeline_run.cli import (
 from workflow_pipeline.pipeline_run.settings import default_worker_ids
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.prepare.pipeline_config import config_namespace_from_path
-from workflow_pipeline.worker.runtime.runner import WorkerBatchRunner, WorkerRunRequest
+from workflow_pipeline.worker.runtime.runner import WorkerRunRequest, run_worker_batch
 
 
 def _handle_prepare(args: argparse.Namespace) -> int:
@@ -42,7 +42,7 @@ def _handle_prepare(args: argparse.Namespace) -> int:
 
 def _handle_worker(args: argparse.Namespace) -> int:
     configure_process_logging(args.log_level)
-    payload = WorkerBatchRunner().run(
+    payload = run_worker_batch(
         WorkerRunRequest(
             assignment=args.prepare_to_worker_handoff,
             result_output=args.worker_to_aggregate_handoff,
@@ -79,7 +79,9 @@ def _add_stage_subcommands(subparsers: Any) -> None:
     worker_parser = subparsers.add_parser("worker")
     worker_parser.add_argument("--prepare-to-worker-handoff", type=Path, required=True)
     worker_parser.add_argument("--worker-to-aggregate-handoff", type=Path, required=True)
-    worker_parser.add_argument("--worker-cache", type=Path, required=True, help="Writable Worker SQLite cache")
+    worker_parser.add_argument(
+        "--worker-cache", type=Path, required=True, help="Writable Worker SQLite cache"
+    )
     add_arguments(
         worker_parser,
         [

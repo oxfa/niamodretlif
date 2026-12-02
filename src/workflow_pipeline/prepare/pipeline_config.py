@@ -21,7 +21,7 @@ from workflow_pipeline.worker.config import WorkerConfig, WorkerSourceSettings
 
 try:
     import yaml as YAML_MODULE
-except ModuleNotFoundError:  # pragma: no cover
+except ModuleNotFoundError:
     YAML_MODULE = None
 
 
@@ -47,7 +47,7 @@ def _load_yaml_payload(path: Path) -> dict[str, Any]:
         raise ValueError("PyYAML is required to load pipeline config files")
     try:
         payload = YAML_MODULE.safe_load(raw_text)
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         raise ValueError(f"config file {path} is not valid YAML: {exc}") from exc
     if not isinstance(payload, dict):
         raise ValueError("config must be a mapping")

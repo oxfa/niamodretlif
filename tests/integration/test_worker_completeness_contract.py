@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.handoff_test_support import (
+    worker_aggregate_handoff_path,
+)
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import validated_worker_assignment
 from tests.support.worker_result_support import actionable_root_row, filtered_input_row
@@ -39,9 +42,6 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     load_worker_aggregate_manifest,
     validate_worker_result_bundle,
     worker_review_facts,
-)
-from tests.support.handoff_test_support import (
-    worker_aggregate_handoff_path,
 )
 
 
@@ -326,7 +326,9 @@ def test_final_review_bytes_use_ordered_worker_evidence(tmp_path: Path) -> None:
     manifest = _load_finalized_results(tmp_path)
     assert manifest is not None
     review_path = tmp_path / "final-review.csv"
-    write_projected_review_rows(review_path, ReviewRowProjector().project_many(worker_review_facts(manifest)))
+    write_projected_review_rows(
+        review_path, ReviewRowProjector().project_many(worker_review_facts(manifest))
+    )
     expected = (
         ",".join(f'"{column}"' for column in REVIEW_OUTPUT_COLUMNS) + "\r\n"
         '"example.com","example.com","host_resolution_to_review_servfail",'

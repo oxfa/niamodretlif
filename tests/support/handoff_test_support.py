@@ -9,10 +9,10 @@ from typing import Any
 from tests.support import PROJECT_ROOT
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import runtime_stage_settings
-from workflow_pipeline.aggregate.readiness import AggregateReadinessChecker, VerifiedAggregateInputs
+from workflow_pipeline.aggregate.readiness import check_aggregate_readiness, VerifiedAggregateInputs
 from workflow_pipeline.aggregate.runner import AggregateBatchRunner
 from workflow_pipeline.prepare.batch_writer import PreparedBatch, PreparedBatchWriter
-from workflow_pipeline.prepare.models import PreparedInputSet, PreparedSources
+from workflow_pipeline.prepare.models import PreparedInputSet, PreparedManualInputs, PreparedSources
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.worker.public_suffix import current_public_suffix_snapshot
@@ -22,31 +22,36 @@ from workflow_pipeline.worker.assignment_manifest import (
 )
 from workflow_pipeline.prepare.sources.jobs import SourceJob
 from workflow_pipeline.prepare.sources.parser import DomainListParser, ParsedSourceFile
-from workflow_pipeline.worker.runtime.runner import WorkerBatchRunner, WorkerRunRequest
+from workflow_pipeline.worker.runtime.runner import WorkerRunRequest, run_worker_batch
 from workflow_pipeline.worker.worker_to_aggregate_manifest import worker_aggregate_handoff_name
 
 WORKER = "worker-1"
 
 
 def prepare_aggregate_handoff_path(state_root: Path) -> Path:
+    """Return the Prepare-to-Aggregate fixture path."""
     return state_root / "handoffs" / "prepare-to-aggregate.json"
 
 
 def prepare_worker_handoff_path(*, state_root: Path, worker_id: str) -> Path:
+    """Return the Worker assignment fixture path."""
     return state_root / "handoffs" / prepare_worker_handoff_name(worker_id)
 
 
 def worker_aggregate_handoff_path(*, state_root: Path, worker_id: str) -> Path:
+    """Return the Worker result fixture path."""
     return state_root / "handoffs" / worker_aggregate_handoff_name(worker_id)
 
 
 def worker_cache_path(state_root: Path, *, worker_id: str) -> Path:
+    """Return the SQLite cache path for the fixture Worker."""
     return state_root / "scratch" / worker_id / "worker-cache.sqlite3"
 
 
 def write_prepared_handoffs(
     writer: PreparedBatchWriter, prepared: PreparedBatch, *, state_root: Path,
 ) -> list[str]:
+    """Publish prepared fixture handoffs to the given state directory."""
     handoff = prepare_aggregate_handoff_path(state_root)
     return writer.write(prepared, handoff_output=handoff, assignments_dir=handoff.parent)
 
@@ -54,8 +59,9 @@ def write_prepared_handoffs(
 def check_fixture_handoffs(
     state_root: Path,
 ) -> tuple[dict[str, Any], VerifiedAggregateInputs | None]:
+    """Evaluate Aggregate readiness for the fixture state."""
     handoff = prepare_aggregate_handoff_path(state_root)
-    return AggregateReadinessChecker().check(
+    return check_aggregate_readiness(
         prepare_path=handoff, worker_handoffs_dir=handoff.parent,
     )
 
@@ -63,6 +69,7 @@ def check_fixture_handoffs(
 def aggregate_fixture(
     *, state_root: Path, output_root: Path,
 ) -> dict[str, Any]:
+    """Run Aggregate with the chosen fixture state and output root."""
     handoff = prepare_aggregate_handoff_path(state_root)
     return AggregateBatchRunner().run(
         prepare_handoff=handoff, worker_handoffs_dir=handoff.parent, output_root=output_root,
@@ -74,7 +81,8 @@ def run_fixture_worker(
     *, worker_id: str, state_root: Path,
     max_runtime_seconds: float | None = None,
 ) -> dict[str, Any]:
-    return WorkerBatchRunner().run(WorkerRunRequest(
+    """Run a fixture Worker through its assignment and terminal handoff."""
+    return run_worker_batch(WorkerRunRequest(
         assignment=prepare_worker_handoff_path(state_root=state_root, worker_id=worker_id),
         result_output=worker_aggregate_handoff_path(state_root=state_root, worker_id=worker_id),
         worker_cache=worker_cache_path(state_root, worker_id=worker_id),
@@ -224,7 +232,7 @@ def prepared_source_fixture(
         manual_routing_by_host={},
         root_plans={},
         preparation_terminal_rows=[],
-        excluded_source_hosts=excluded_hosts if excluded_hosts is not None else set(),
+        manual_inputs=PreparedManualInputs(excluded_hosts=excluded_hosts or set()),
     )
 
 
@@ -270,4 +278,13 @@ def downstream_source(source_id: str, host: str, timeout: float) -> dict[str, An
                 "ip_location": {"enabled": True, "timeout": timeout},
             },
         },
+    }
+
+
+def overlapping_worker_source(source_id: str, **worker_settings: Any) -> dict[str, Any]:
+    """Make a source that shares one domain with other worker-profile fixtures."""
+    return {
+        "id": source_id,
+        "content": "ads.example.com\n",
+        "settings": {"worker": worker_settings},
     }

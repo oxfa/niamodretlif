@@ -49,6 +49,7 @@ class RuntimeDNSCheckerFactory:
     def build_delegation(
         self, profile: Mapping[str, Any]
     ) -> DelegationChecker:
+        """Build a delegation checker from an effective root profile."""
         config = self.config_for_delegation_profile(profile)
         delegation = config["delegation"]
         return DelegationChecker(
@@ -63,6 +64,7 @@ class RuntimeDNSCheckerFactory:
     def build_host_resolution(
         self, profile: Mapping[str, Any]
     ) -> HostResolutionChecker:
+        """Build a host-resolution checker from an effective input profile."""
         config = self.config_for_host_resolution_profile(profile)
         host_resolution = config["host_resolution"]
         return HostResolutionChecker(

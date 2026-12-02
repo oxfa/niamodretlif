@@ -26,8 +26,9 @@ from workflow_pipeline.worker.assignment_manifest import (
 from workflow_pipeline.worker.public_suffix import PublicSuffixSnapshot
 
 
-@pytest.fixture
-def prepare_cache_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+@pytest.fixture(name="prepare_cache_file")
+def isolated_prepare_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Provide an isolated PSL cache path for one Prepare test."""
     cache_home = tmp_path / "prepare-cache"
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
     cache_file = cache_home / "workflow-pipeline" / "public_suffix_list.dat"
@@ -62,6 +63,7 @@ def _write_prepare_config(directory: Path, host: str) -> Path:
 def test_prepare_distributes_one_snapshot_for_offline_validation_and_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare_cache_file: Path,
 ) -> None:
+    """Verify prepare distributes one snapshot for offline validation and replay."""
     snapshot = (
         "// ===BEGIN ICANN DOMAINS===\nnet\n// ===END ICANN DOMAINS===\n"
         "// ===BEGIN PRIVATE DOMAINS===\napps.example.net\n"
@@ -73,10 +75,16 @@ def test_prepare_distributes_one_snapshot_for_offline_validation_and_replay(
     writer = PreparedBatchWriter()
     completion = tmp_path / "prepare-to-aggregate.json"
     assignments = tmp_path / "assignments"
-    batch = dict(config_path=config, handoff_output=completion,
-                 assignments_dir=assignments, worker_ids=["worker-01", "worker-02"])
-    paths, _ = writer.prepare_batch(**batch)
-    writer.prepare_batch(**batch)
+    def prepare_batch():
+        return writer.prepare_batch(
+            config_path=config,
+            handoff_output=completion,
+            assignments_dir=assignments,
+            worker_ids=["worker-01", "worker-02"],
+        )
+
+    prepare_batch()
+    paths, _ = prepare_batch()
 
     download.assert_called_once()
     assert download.call_args.args == ("https://publicsuffix.org/list/public_suffix_list.dat",)
@@ -89,6 +97,13 @@ def test_prepare_distributes_one_snapshot_for_offline_validation_and_replay(
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "downstream-cache"))
     download.reset_mock(side_effect=True)
     download.side_effect = AssertionError("downstream stages must not download the PSL")
+    _assert_snapshot_survives_handoff_io(tmp_path, handoffs, completion, expected)
+    download.assert_not_called()
+
+
+def _assert_snapshot_survives_handoff_io(
+    tmp_path: Path, handoffs: list[Path], completion: Path, expected: dict[str, str],
+) -> None:
     worker_roots = set()
     for path in handoffs:
         worker_roots.update(load_prepare_worker_assignment(path).prepared_metadata.delegation_roots)
@@ -110,11 +125,12 @@ def test_prepare_distributes_one_snapshot_for_offline_validation_and_replay(
         path.write_text(json.dumps(payload), encoding="utf-8")
         with pytest.raises(ValueError, match="public_suffix_snapshot"):
             load(path)
-        payload["public_suffix_snapshot"] = {**original, "text": snapshot.replace("apps", "other")}
+        payload["public_suffix_snapshot"] = {
+            **original, "text": expected["text"].replace("apps", "other")
+        }
         path.write_text(json.dumps(payload), encoding="utf-8")
         with pytest.raises(ValueError, match="checksum mismatch"):
             load(path)
-    download.assert_not_called()
 
 
 _TRUNCATED_PSL = TEST_PSL.removesuffix("// ===END PRIVATE DOMAINS===\n").encode()
@@ -129,6 +145,7 @@ def test_prepare_refreshes_a_fresh_damaged_psl_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare_cache_file: Path,
     damaged_cache: bytes,
 ) -> None:
+    """Verify prepare refreshes a fresh damaged PSL cache."""
     prepare_cache_file.write_bytes(damaged_cache)
     download = _mock_psl_download(monkeypatch, TEST_PSL.encode())
     monkeypatch.chdir(tmp_path)
@@ -152,6 +169,7 @@ def test_prepare_refreshes_a_fresh_damaged_psl_cache(
 def test_prepare_preserves_a_damaged_psl_cache_when_refresh_is_invalid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare_cache_file: Path,
 ) -> None:
+    """Verify prepare preserves a damaged PSL cache when refresh is invalid."""
     damaged_cache = b"\xff"
     prepare_cache_file.write_bytes(damaged_cache)
     cached_mtime = prepare_cache_file.stat().st_mtime_ns
@@ -177,7 +195,9 @@ def test_prepare_preserves_a_damaged_psl_cache_when_refresh_is_invalid(
 def test_prepare_batch_rejects_a_planner_that_uses_a_different_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify prepare batch rejects a planner that uses a different snapshot."""
     class DifferentSnapshotPlanner(WorkerAssignmentPlanner):
+        """Produce a valid Worker assignment using a different PSL snapshot."""
         def build_worker_manifests(
             self, request: WorkerManifestBuildRequest,
         ) -> list[PreparedWorkerManifest]:
@@ -208,10 +228,15 @@ def test_prepare_batch_rejects_a_planner_that_uses_a_different_snapshot(
 def test_prepare_cannot_publish_worker_and_aggregate_handoffs_for_different_snapshots(
     tmp_path: Path,
 ) -> None:
-    batch = write_prepared_batch(tmp_path / "original", config_name="block", worker_ids=["worker-01"])
+    """Verify prepare cannot publish worker and aggregate handoffs for different snapshots."""
+    batch = write_prepared_batch(
+        tmp_path / "original", config_name="block", worker_ids=["worker-01"]
+    )
     worker = batch.worker_manifests[0]
     original = worker.manifest.public_suffix_snapshot
-    alternate = PublicSuffixSnapshot.from_bytes((original.text + "// different snapshot\n").encode())
+    alternate = PublicSuffixSnapshot.from_bytes(
+        (original.text + "// different snapshot\n").encode()
+    )
     worker.manifest = worker.manifest.model_copy(update={"public_suffix_snapshot": alternate})
     completion = tmp_path / "new-batch" / "prepare-to-aggregate.json"
     assignments = completion.parent / "assignments"

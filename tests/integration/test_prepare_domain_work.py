@@ -14,14 +14,15 @@ from tests.support.handoff_test_support import (
     check_fixture_handoffs,
     downstream_source,
     file_source_payloads,
+    overlapping_worker_source,
     prepare_aggregate_handoff_path,
     simulate_handoff_download,
     write_prepared_handoffs,
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
-from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
     ManuallyAddedDomain,
@@ -147,6 +148,7 @@ def test_valid_public_suffix_input_has_no_prepare_review_or_worker_route(
 def test_unconfigured_manual_input_is_ignored_even_if_the_conventional_file_exists(
     tmp_path: Path,
 ) -> None:
+    """Verify unconfigured manual input is ignored even if the conventional file exists."""
     existing = tmp_path / "manual_inputs/manually_selected_for_filtered/fixture.txt"
     existing.parent.mkdir(parents=True)
     existing.write_text("unlisted.example.net\n", encoding="utf-8")
@@ -255,7 +257,9 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
     assert not merger.eligible_manual_hosts(
         batch.prepare_aggregate_manifest.manually_added_domains, routes
     )
-    eligible = merger.eligible_source_items(batch.prepare_aggregate_manifest.replay_sources(), routes)
+    eligible = merger.eligible_source_items(
+        batch.prepare_aggregate_manifest.replay_sources(), routes
+    )
     for output_format, expected in (
         ("plain", b""), ("hosts", b""), ("adblock", f"{rule}\n".encode())
     ):
@@ -271,24 +275,14 @@ def test_delegation_profile_conflict_is_checked_before_host_dedup(
     config = _config(
         tmp_path,
         [
-            {
-                "id": "one",
-                "content": "ads.example.com\n",
-                "settings": {
-                    "worker": {
-                        "delegation": {"retry_attempts": 2},
-                    },
-                },
-            },
-            {
-                "id": "two",
-                "content": "ads.example.com\n",
-                "settings": {
-                    "worker": {
-                        "delegation": {"retry_attempts": 3},
-                    },
-                },
-            },
+            overlapping_worker_source(
+                "one",
+                delegation={"retry_attempts": 2},
+            ),
+            overlapping_worker_source(
+                "two",
+                delegation={"retry_attempts": 3},
+            ),
         ],
     )
 
@@ -303,24 +297,14 @@ def test_host_resolution_profile_conflict_is_checked_before_host_dedup(
     config = _config(
         tmp_path,
         [
-            {
-                "id": "one",
-                "content": "ads.example.com\n",
-                "settings": {
-                    "worker": {
-                        "host_resolution": {"enabled": True, "timeout": 2.0},
-                    },
-                },
-            },
-            {
-                "id": "two",
-                "content": "ads.example.com\n",
-                "settings": {
-                    "worker": {
-                        "host_resolution": {"enabled": True, "timeout": 4.0},
-                    },
-                },
-            },
+            overlapping_worker_source(
+                "one",
+                host_resolution={"enabled": True, "timeout": 2.0},
+            ),
+            overlapping_worker_source(
+                "two",
+                host_resolution={"enabled": True, "timeout": 4.0},
+            ),
         ],
     )
 
@@ -469,4 +453,4 @@ def test_aggregate_readiness_checks_standalone_manual_domain(tmp_path: Path) -> 
     document["manually_added_domains"] = [{"host": "example.com", "registrable_domain": None}]
     path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="invalid standalone manual addition"):
-        check_fixture_handoffs(tmp_path)[0]
+        check_fixture_handoffs(tmp_path)

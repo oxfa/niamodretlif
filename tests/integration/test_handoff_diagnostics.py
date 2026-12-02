@@ -6,14 +6,6 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
-from workflow_pipeline.pipeline_run.commands import main
-from workflow_pipeline.worker.delegation.lookup import DelegationDnsEvidence, DelegationResult
-from workflow_pipeline.worker.runtime import lookup_services
-from workflow_pipeline.worker.worker_to_aggregate_manifest import (
-    WorkerAggregateManifest,
-    write_worker_aggregate_manifest,
-)
 from tests.support.handoff_test_support import (
     check_fixture_handoffs,
     prepare_aggregate_handoff_path,
@@ -22,12 +14,21 @@ from tests.support.handoff_test_support import (
     worker_aggregate_handoff_path,
     write_prepared_batch,
 )
+from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
+from tests.support.runtime_stage_support import lookup_actionable_delegation
+from workflow_pipeline.pipeline_run.commands import main
+from workflow_pipeline.worker.runtime import lookup_services
+from workflow_pipeline.worker.worker_to_aggregate_manifest import (
+    WorkerAggregateManifest,
+    write_worker_aggregate_manifest,
+)
 
 WORKER = "worker-01"
 
 
-@pytest.fixture
-def local_prepare_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+@pytest.fixture(name="local_prepare_config")
+def write_local_prepare_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Write a local source and configuration for Prepare diagnostics."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "fixture.txt").write_text("ads.example.com\n", encoding="utf-8")
     config = tmp_path / "fixture.yaml"
@@ -52,8 +53,13 @@ def local_prepare_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
 def _prepare_args(root: Path, config: Path) -> list[str]:
     handoff = prepare_aggregate_handoff_path(state_root=root)
     return [
-        "prepare", "--config", str(config),
-        "--prepare-to-aggregate-handoff", str(handoff), "--prepare-to-worker-handoffs-dir", str(handoff.parent),
+        "prepare",
+        "--config",
+        str(config),
+        "--prepare-to-aggregate-handoff",
+        str(handoff),
+        "--prepare-to-worker-handoffs-dir",
+        str(handoff.parent),
     ]
 
 
@@ -66,8 +72,12 @@ def _worker_args(root: Path, worker_id: str) -> list[str]:
     result = worker_aggregate_handoff_path(state_root=root, worker_id=worker_id)
     return [
         "worker",
-        "--prepare-to-worker-handoff", str(assignment), "--worker-to-aggregate-handoff", str(result),
-        "--worker-cache", str(root / "scratch" / f"{worker_id}.sqlite3"),
+        "--prepare-to-worker-handoff",
+        str(assignment),
+        "--worker-to-aggregate-handoff",
+        str(result),
+        "--worker-cache",
+        str(root / "scratch" / f"{worker_id}.sqlite3"),
     ]
 
 
@@ -80,7 +90,10 @@ def _check_downloaded_handoffs(source: Path, aggregate: Path) -> dict:
     return check_fixture_handoffs(aggregate)[0]
 
 
-def test_prepare_invalidates_each_prepare_manifest_once(tmp_path, local_prepare_config, monkeypatch):
+def test_prepare_invalidates_each_prepare_manifest_once(
+    tmp_path, local_prepare_config, monkeypatch
+):
+    """Verify prepare invalidates each prepare manifest once."""
     write_prepared_batch(tmp_path, config_name="block", worker_ids=[WORKER])
     completion = prepare_aggregate_handoff_path(state_root=tmp_path)
     assignment = prepare_worker_handoff_path(
@@ -107,14 +120,10 @@ def test_prepare_invalidates_each_prepare_manifest_once(tmp_path, local_prepare_
 def test_reprepare_requires_worker_results_for_the_new_assignments(
     tmp_path, local_prepare_config, monkeypatch, next_workers
 ):
-    async def lookup_delegation(_checker, domain, **_kwargs):
-        return DelegationResult(
-            domain=domain,
-            dns=DelegationDnsEvidence(ns_records_exist=True),
-            nameservers=["ns.example.com"],
-        )
-
-    monkeypatch.setattr(lookup_services, "lookup_delegation_async", lookup_delegation)
+    """Verify reprepare requires worker results for the new assignments."""
+    monkeypatch.setattr(
+        lookup_services, "lookup_delegation_async", lookup_actionable_delegation
+    )
     prepare = _prepare_args(tmp_path, local_prepare_config)
     assert main([*prepare, "--worker-count", "2"]) == 0
     assignment = prepare_worker_handoff_path(
@@ -124,7 +133,10 @@ def test_reprepare_requires_worker_results_for_the_new_assignments(
     assert initial["prepared_metadata"]["profiles"]["host_resolution"] == []
     for worker_id in (WORKER, "worker-02"):
         assert main(_worker_args(tmp_path, worker_id)) == 0
-    assert _check_downloaded_handoffs(tmp_path, tmp_path / "first-aggregate")["state"] == "ready_success"
+    assert (
+        _check_downloaded_handoffs(tmp_path, tmp_path / "first-aggregate")["state"]
+        == "ready_success"
+    )
 
     other_batch = write_worker_aggregate_manifest(
         WorkerAggregateManifest(
@@ -153,6 +165,7 @@ def test_reprepare_requires_worker_results_for_the_new_assignments(
 
 
 def test_reprepare_clears_dropped_worker_assignments(tmp_path, local_prepare_config):
+    """Verify reprepare clears dropped worker assignments."""
     prepare = _prepare_args(tmp_path, local_prepare_config)
     other_attempt = tmp_path / "other-attempt"
     assert main([*_prepare_args(other_attempt, local_prepare_config), "--worker-count", "2"]) == 0
@@ -184,7 +197,10 @@ def test_reprepare_clears_dropped_worker_assignments(tmp_path, local_prepare_con
 
 
 def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
-    jobs = yaml.safe_load((project_root / ".github/workflows/_pipeline-run-batch.yml").read_text())["jobs"]
+    """Verify prepare diagnostics have their own best effort upload."""
+    jobs = yaml.safe_load((project_root / ".github/workflows/_pipeline-run-batch.yml").read_text())[
+        "jobs"
+    ]
     steps = jobs["prepare_run"]["steps"]
     data = next(step for step in steps if step.get("name") == "Upload prepared batch artifact")
     assert data["with"]["if-no-files-found"] == "error"
@@ -193,7 +209,9 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
         step for step in steps
         if step.get("uses") == "actions/upload-artifact@v7" and step.get("continue-on-error")
     ]
-    stage = next(step for step in steps if step.get("name") == "Stage Prepare diagnostics for upload")
+    stage = next(
+        step for step in steps if step.get("name") == "Stage Prepare diagnostics for upload"
+    )
     files = ["settings.json", "validate-settings.log", "prepare.json", "prepare.log"]
     assert stage["env"]["DIAGNOSTIC_PATHS"].splitlines() == files
     assert stage["continue-on-error"] is True
@@ -215,6 +233,7 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
 def test_prepare_rejects_invalid_aggregate_json_before_emitting_path(
     tmp_path, local_prepare_config, capsys, monkeypatch, invalid_payload,
 ):
+    """Verify prepare rejects invalid aggregate JSON before emitting path."""
     dump = json.dump
 
     def corrupt_aggregate(payload, handle, **kwargs):
@@ -234,6 +253,7 @@ def test_prepare_rejects_invalid_aggregate_json_before_emitting_path(
 
 
 def test_prepare_retry_invalidates_previous_documents_if_planning_fails(tmp_path):
+    """Verify prepare retry invalidates previous documents if planning fails."""
     old_workers = [WORKER, "worker-02"]
     write_prepared_batch(tmp_path, config_name="block", worker_ids=old_workers)
     result = write_worker_aggregate_manifest(

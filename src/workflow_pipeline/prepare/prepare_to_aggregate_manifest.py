@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import json
-import math
-import os
 from collections.abc import Iterable
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any, Literal
 
 from pydantic import (
@@ -21,15 +17,16 @@ from pydantic import (
     model_validator,
     with_config,
 )
-from typing_extensions import TypedDict
 
 from workflow_pipeline.prepare.output_config import validate_unique_output_paths
-from workflow_pipeline.worker.handoff_identity import CONFIG_NAMESPACE_PATTERN
 from workflow_pipeline.prepare.source_items import (
     SourceItemHandoff,
     validate_source_records,
 )
 from workflow_pipeline.prepare.sources.parser import DomainListParser
+from workflow_pipeline.worker.handoff_identity import CONFIG_NAMESPACE_PATTERN
+from workflow_pipeline.worker.handoff_json import read_handoff_json, write_handoff_json
+from workflow_pipeline.worker.outcomes import IPLocationOutputFields
 from workflow_pipeline.worker.public_suffix import PublicSuffixSnapshot, use_public_suffix_snapshot
 
 
@@ -100,11 +97,12 @@ class AggregateOutputSpec(PrepareAggregateModel):
 def aggregate_output_spec_from_config(
     *, output_config: dict[str, Any]
 ) -> AggregateOutputSpec:
+    """Build the publish specification from validated output settings."""
     return AggregateOutputSpec.model_validate(output_config)
 
 
 @with_config(ConfigDict(extra="forbid"))
-class PreparationTerminalRow(TypedDict):
+class PreparationTerminalRow(IPLocationOutputFields):
     """Raw preparation terminal row, including prepare-owned provenance."""
 
     host: str
@@ -119,11 +117,6 @@ class PreparationTerminalRow(TypedDict):
     host_resolution_reason: str
     canonical_name: str
     resolved_ips: list[str]
-    ip_location_status: str
-    ip_location_reason: str
-    ip_location_policy_status: str
-    ip_location_policy_reason: str
-    ip_location_provider: str
     ip_location_countries: list[str]
     ip_location_region_codes: list[str]
     ip_location_region_names: list[str]
@@ -198,61 +191,12 @@ def write_prepare_aggregate_handoff(
     """Publish a validated Prepare handoff to the supplied file."""
     payload = manifest.model_dump(mode="json", exclude={"aggregate_output_spec"})
     payload["output"] = manifest.aggregate_output_spec.model_dump(mode="json")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
-    )
-    temporary = Path(handle.name)
-    try:
-        with handle:
-            json.dump(
-                payload,
-                handle,
-                ensure_ascii=False,
-                allow_nan=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            handle.write("\n")
-        load_prepare_aggregate_manifest(temporary)
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return path
-
-
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"invalid JSON constant {value}")
-
-
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON object key {key!r}")
-        result[key] = value
-    return result
-
-
-def _finite_json_float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"nonfinite JSON number {value}")
-    return number
+    return write_handoff_json(path, payload, verify=load_prepare_aggregate_manifest)
 
 
 def load_prepare_aggregate_manifest(path: Path) -> PrepareAggregateManifest:
     """Read and validate the contents of the Prepare handoff."""
-    try:
-        with path.open(encoding="utf-8") as handle:
-            payload = json.load(
-                handle,
-                object_pairs_hook=_unique_json_object,
-                parse_float=_finite_json_float,
-                parse_constant=_reject_json_constant,
-            )
-    except (OSError, RecursionError, ValueError) as exc:
-        raise ValueError(f"unable to read JSON handoff {path}: {exc}") from exc
+    payload = read_handoff_json(path)
     if not isinstance(payload, dict):
         raise ValueError("prepare aggregate manifest must be a JSON object")
     namespace = payload.get("config_name")

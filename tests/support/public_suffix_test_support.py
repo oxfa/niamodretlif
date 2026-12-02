@@ -39,4 +39,5 @@ github.io
 
 
 def fixture_public_suffix_snapshot() -> dict[str, str]:
+    """Return the deterministic PSL fixture with its checksum."""
     return {"text": TEST_PSL, "sha256": hashlib.sha256(TEST_PSL.encode()).hexdigest()}

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -17,6 +18,7 @@ from tests.support.handoff_test_support import (
     write_prepare_worker_fixture,
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
+from tests.support.workflow_step_support import run_bash_step
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
     write_worker_aggregate_manifest,
@@ -24,6 +26,7 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 
 
 def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_root: Path) -> None:
+    """Verify prepare CLI uses explicit input and outputs."""
     config = tmp_path / "nested/fixture.v2.yaml"
     config.parent.mkdir()
     (tmp_path / "source.txt").write_text("ads.example.com\n", encoding="utf-8")
@@ -41,11 +44,22 @@ def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_roo
     assignments = Path("worker inputs")
     result = subprocess.run(
         [
-            sys.executable, str(project_root / "src/pipeline_run.py"), "prepare",
-            "--config", str(config), "--worker-count", "2",
-            "--prepare-to-aggregate-handoff", str(completion), "--prepare-to-worker-handoffs-dir", str(assignments),
+            sys.executable,
+            str(project_root / "src/pipeline_run.py"),
+            "prepare",
+            "--config",
+            str(config),
+            "--worker-count",
+            "2",
+            "--prepare-to-aggregate-handoff",
+            str(completion),
+            "--prepare-to-worker-handoffs-dir",
+            str(assignments),
         ],
-        cwd=tmp_path, capture_output=True, text=True, check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
@@ -71,28 +85,35 @@ def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_roo
     assert not (tmp_path / ".workflow_state").exists()
 
 
-@pytest.mark.parametrize(
-    ("handoff", "case"),
-    [
-        (handoff, case)
-        for handoff in ("aggregate", "worker")
-        for case in ("present", "missing", "directory", "null", "symlink", "symlink-parent", "glob")
-    ] + [("worker", case) for case in (
-        "missing-id", "extra-id", "duplicate-path", "wrong-count",
-        "invalid-config-name", "missing-config-name", "nonconsecutive-slot",
-    )],
-)
-def test_prepare_uploads_use_emitted_paths(
-    tmp_path: Path, project_root: Path, handoff: str, case: str,
-) -> None:
-    write_prepare_aggregate_fixture(tmp_path)
-    worker_id = "worker-01"
-    write_prepare_worker_fixture(tmp_path, worker_id=worker_id)
-    aggregate = prepare_aggregate_handoff_path(state_root=tmp_path)
-    worker = prepare_worker_handoff_path(
-        state_root=tmp_path, worker_id=worker_id,
-    )
-    canonical, other = (aggregate, worker) if handoff == "aggregate" else (worker, aggregate)
+PREPARE_UPLOAD_WORKER = "worker-01"
+
+
+def _prepare_report_roster(
+    root: Path, case: str, canonical: Path, emitted: Path, paths: tuple[str | None, str | None],
+) -> tuple[list[str], dict[str, str | None]]:
+    aggregate_path, worker_path = paths
+    worker_paths = {PREPARE_UPLOAD_WORKER: worker_path}
+    expected_workers = [PREPARE_UPLOAD_WORKER]
+    if case == "missing-id":
+        worker_paths.clear()
+    elif case == "extra-id":
+        extra_path = emitted.with_name("prepare-to-worker-02.json")
+        extra_path.write_bytes(canonical.read_bytes())
+        worker_paths["worker-02"] = extra_path.relative_to(root).as_posix()
+    elif case == "duplicate-path":
+        worker_paths[PREPARE_UPLOAD_WORKER] = aggregate_path
+    elif case == "wrong-count":
+        expected_workers = []
+        worker_paths.clear()
+    elif case == "nonconsecutive-slot":
+        expected_workers = ["worker-02"]
+        worker_paths = {"worker-02": worker_path}
+    return expected_workers, worker_paths
+
+
+def _stage_prepare_upload_files(
+    tmp_path: Path, canonical: Path, other: Path, case: str,
+) -> tuple[Path, Path]:
     emitted = tmp_path / "published" / canonical.name
     emitted.parent.mkdir()
     other_emitted = emitted.parent / other.name
@@ -108,29 +129,43 @@ def test_prepare_uploads_use_emitted_paths(
     if case == "symlink-parent":
         (tmp_path / "redirect").symlink_to(emitted.parent, target_is_directory=True)
         emitted = tmp_path / "redirect" / emitted.name
+    return emitted, other_emitted
+
+
+def _prepare_upload_report(tmp_path: Path, handoff: str, case: str) -> dict[str, Any]:
+    write_prepare_aggregate_fixture(tmp_path)
+    write_prepare_worker_fixture(tmp_path, worker_id=PREPARE_UPLOAD_WORKER)
+    aggregate = prepare_aggregate_handoff_path(state_root=tmp_path)
+    worker = prepare_worker_handoff_path(
+        state_root=tmp_path, worker_id=PREPARE_UPLOAD_WORKER,
+    )
+    canonical, other = (aggregate, worker) if handoff == "aggregate" else (worker, aggregate)
+    emitted, other_emitted = _stage_prepare_upload_files(tmp_path, canonical, other, case)
     path = None if case == "null" else emitted.relative_to(tmp_path).as_posix()
-    other_path = other_emitted.relative_to(tmp_path).as_posix()
-    aggregate_path, worker_path = (path, other_path) if handoff == "aggregate" else (other_path, path)
-    worker_paths = {worker_id: worker_path}
-    expected_workers = [worker_id]
-    if case == "missing-id":
-        worker_paths.clear()
-    elif case == "extra-id":
-        extra_path = emitted.with_name("prepare-to-worker-02.json")
-        extra_path.write_bytes(canonical.read_bytes())
-        worker_paths["worker-02"] = extra_path.relative_to(tmp_path).as_posix()
-    elif case == "duplicate-path":
-        worker_paths[worker_id] = aggregate_path
-    elif case == "wrong-count":
-        expected_workers = []
-        worker_paths.clear()
-    elif case == "nonconsecutive-slot":
-        expected_workers = ["worker-02"]
-        worker_paths = {"worker-02": worker_path}
+    if handoff == "aggregate":
+        aggregate_path, worker_path = path, other_emitted.relative_to(tmp_path).as_posix()
+    else:
+        aggregate_path, worker_path = other_emitted.relative_to(tmp_path).as_posix(), path
+    roster, worker_paths = _prepare_report_roster(
+        tmp_path, case, canonical, emitted, (aggregate_path, worker_path)
+    )
     report_config = {}
     if case != "missing-config-name":
-        report_config["config_name"] = "../block" if case == "invalid-config-name" else "block.preview"
+        report_config["config_name"] = (
+            "../block" if case == "invalid-config-name" else "block.preview"
+        )
 
+    return {
+        **report_config,
+        "prepare_to_aggregate_handoff_path": aggregate_path,
+        "prepare_to_worker_handoff_paths": worker_paths,
+        "expected_workers": roster,
+        "committed_paths": [aggregate.relative_to(tmp_path).as_posix(),
+                            worker.relative_to(tmp_path).as_posix()],
+    }
+
+
+def _prepare_upload_build_step(project_root: Path) -> dict[str, Any]:
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     steps = yaml.safe_load(workflow.read_text())["jobs"]["prepare_run"]["steps"]
     upload = next(s for s in steps if s.get("name") == "Upload prepared batch artifact")
@@ -142,49 +177,64 @@ def test_prepare_uploads_use_emitted_paths(
     build = next(step for step in steps if step.get("id") == "batch")
     setup = next(step for step in steps if step.get("name") == "Create fresh handoff directory")
     assert steps.index(setup) < steps.index(build)
+    return build
+
+
+@pytest.mark.parametrize(
+    ("handoff", "case"),
+    [
+        (handoff, case)
+        for handoff in ("aggregate", "worker")
+        for case in ("present", "missing", "directory", "null", "symlink", "symlink-parent", "glob")
+    ] + [("worker", case) for case in (
+        "missing-id", "extra-id", "duplicate-path", "wrong-count",
+        "invalid-config-name", "missing-config-name", "nonconsecutive-slot",
+    )],
+)
+def test_prepare_uploads_use_emitted_paths(
+    tmp_path: Path, project_root: Path, handoff: str, case: str,
+) -> None:
+    """Verify prepare uploads use emitted paths."""
+    report = _prepare_upload_report(tmp_path, handoff, case)
+    build = _prepare_upload_build_step(project_root)
     stub = tmp_path / "src/pipeline_run.py"
     stub.parent.mkdir()
     stub.write_text(
-        '#!/bin/bash\n'
+        "#!/bin/bash\n"
         '[[ "$1" == prepare && " $* " == *" --config config/block.preview.yaml "* ]] || exit 64\n'
         '[[ " $* " == *" --worker-count $WORKER_COUNT "* ]] || exit 64\n'
         '[[ " $* " == *" --prepare-to-worker-handoffs-dir handoffs "* ]] || exit 64\n'
-        '[[ " $* " == *" --prepare-to-aggregate-handoff handoffs/prepare-to-aggregate.json "* ]] || exit 64\n'
+        '[[ " $* " == *" --prepare-to-aggregate-handoff handoffs/prepare-to-aggregate.json "* ]]'
+        ' || exit 64\n'
         'printf "%s\\n" "$BATCH_RESULT"\n'
     )
     stub.chmod(0o700)
     script = build["run"].replace("${{ inputs.config_path }}", "config/block.preview.yaml")
     output = tmp_path / "github-output"
-    result = subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", script],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "GITHUB_OUTPUT": str(output),
-            "HANDOFFS_DIR": "handoffs",
-            "WORKER_COUNT": "1",
-            "BATCH_RESULT": json.dumps({
-                **report_config,
-                "prepare_to_aggregate_handoff_path": aggregate_path,
-                "prepare_to_worker_handoff_paths": worker_paths,
-                "expected_workers": expected_workers,
-                "committed_paths": [aggregate.relative_to(tmp_path).as_posix(),
-                                    worker.relative_to(tmp_path).as_posix()],
-            }),
-        },
-        capture_output=True,
-        text=True,
-        check=False,
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(output),
+        "HANDOFFS_DIR": "handoffs",
+        "WORKER_COUNT": "1",
+        "BATCH_RESULT": json.dumps(report),
+    }
+    result = run_bash_step(script, flags=("-eo", "pipefail"), cwd=tmp_path, env=env)
+    assert (
+        json.loads((tmp_path / "prepare.json").read_text())["prepare_to_worker_handoff_paths"]
+        == report["prepare_to_worker_handoff_paths"]
     )
-    assert json.loads((tmp_path / "prepare.json").read_text())["prepare_to_worker_handoff_paths"] == worker_paths
     assert "=== Build committed batch state ===" in (tmp_path / "prepare.log").read_text()
     if case == "present":
         assert result.returncode == 0, result.stderr
         outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
         assert outputs["config_name"] == "block.preview"
-        assert outputs["prepare_to_aggregate_handoff_path"] == aggregate_path
-        assert json.loads(outputs["prepare_to_worker_handoff_paths"]) == {worker_id: worker_path}
-        assert json.loads(outputs["worker_ids_json"]) == expected_workers
+        assert outputs["prepare_to_aggregate_handoff_path"] == (
+            report["prepare_to_aggregate_handoff_path"]
+        )
+        assert json.loads(outputs["prepare_to_worker_handoff_paths"]) == (
+            report["prepare_to_worker_handoff_paths"]
+        )
+        assert json.loads(outputs["worker_ids_json"]) == report["expected_workers"]
     else:
         assert result.returncode != 0
         reason = (
@@ -196,10 +246,34 @@ def test_prepare_uploads_use_emitted_paths(
         assert not output.exists()
 
 
-@pytest.mark.parametrize("case", ["success", "failure", "missing", "null", "symlink", "symlink-parent", "outside", "glob"])
+def _worker_upload_check_step(project_root: Path) -> dict[str, Any]:
+    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["run_workers"]["steps"]
+    upload_index = next(
+        i for i, step in enumerate(steps) if step.get("id") == "upload_worker_result"
+    )
+    check, upload, failure_report = steps[upload_index - 1:upload_index + 2]
+    assert "steps.process.outcome == 'failure'" in check["if"]
+    assert "steps.process.outcome == 'success'" in check["if"]
+    assert "steps.handoff_upload_path.outcome == 'success'" in upload["if"]
+    assert upload["uses"] == "actions/upload-artifact@v7"
+    assert upload["with"]["path"] == "${{ steps.handoff_upload_path.outputs.path }}"
+    assert "include-hidden-files" not in upload["with"]
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["archive"] is True
+    assert failure_report["id"] == "report_worker_failure"
+    assert failure_report["if"] == "${{ failure() && !cancelled() }}"
+    return check
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["success", "failure", "missing", "null", "symlink", "symlink-parent", "outside", "glob"],
+)
 def test_worker_upload_uses_emitted_handoff_path(
     tmp_path: Path, project_root: Path, case: str,
 ) -> None:
+    """Verify worker upload uses emitted handoff path."""
     state_root = tmp_path / "runner"
     state_root.mkdir()
     worker_id = "worker-03"
@@ -233,21 +307,7 @@ def test_worker_upload_uses_emitted_handoff_path(
     }
     (state_root / "worker.json").write_text(json.dumps(payload), encoding="utf-8")
 
-    workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
-    steps = yaml.safe_load(workflow.read_text())["jobs"]["run_workers"]["steps"]
-    upload_index = next(i for i, step in enumerate(steps) if step.get("id") == "upload_worker_result")
-    check, upload, failure_report = steps[upload_index - 1:upload_index + 2]
-    assert "steps.process.outcome == 'failure'" in check["if"]
-    assert "steps.process.outcome == 'success'" in check["if"]
-    assert "steps.handoff_upload_path.outcome == 'success'" in upload["if"]
-    assert upload["uses"] == "actions/upload-artifact@v7"
-    assert upload["with"]["path"] == "${{ steps.handoff_upload_path.outputs.path }}"
-    assert "include-hidden-files" not in upload["with"]
-    assert upload["with"]["if-no-files-found"] == "error"
-    assert upload["with"]["archive"] is True
-    assert failure_report["id"] == "report_worker_failure"
-    assert failure_report["if"] == "${{ failure() && !cancelled() }}"
-
+    check = _worker_upload_check_step(project_root)
     output = tmp_path / "workflow-output"
     result = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", check["run"]],
@@ -268,6 +328,7 @@ def test_worker_upload_uses_emitted_handoff_path(
 def test_aggregate_cli_uses_explicit_handoff_and_publish_paths(
     tmp_path: Path, project_root: Path,
 ) -> None:
+    """Verify aggregate CLI uses explicit handoff and publish paths."""
     write_prepare_aggregate_fixture(tmp_path)
     prepare_handoff = tmp_path / "prepared.json"
     prepare_aggregate_handoff_path(state_root=tmp_path).rename(prepare_handoff)
@@ -299,6 +360,7 @@ def test_aggregate_cli_uses_explicit_handoff_and_publish_paths(
 def test_worker_cli_validates_downloaded_assignment(
     tmp_path: Path, project_root: Path, case: str,
 ) -> None:
+    """Verify worker CLI validates downloaded assignment."""
     worker_id = "worker-01"
     write_prepare_worker_fixture(tmp_path, worker_id=worker_id)
     assignment = prepare_worker_handoff_path(
@@ -326,11 +388,20 @@ def test_worker_cli_validates_downloaded_assignment(
         assignment.symlink_to(file)
     result = subprocess.run(
         [
-            sys.executable, str(project_root / "src/pipeline_run.py"), "worker",
-            "--prepare-to-worker-handoff", str(assignment), "--worker-to-aggregate-handoff", str(result_path),
-            "--worker-cache", str(cache),
+            sys.executable,
+            str(project_root / "src/pipeline_run.py"),
+            "worker",
+            "--prepare-to-worker-handoff",
+            str(assignment),
+            "--worker-to-aggregate-handoff",
+            str(result_path),
+            "--worker-cache",
+            str(cache),
         ],
-        cwd=tmp_path, capture_output=True, text=True, check=False,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.stdout, result.stderr
     payload = json.loads(result.stdout)
@@ -361,20 +432,34 @@ def test_worker_cli_validates_downloaded_assignment(
 
 
 def test_workflow_namespaces_artifacts_and_passes_handoff_paths(project_root: Path) -> None:
+    """Verify workflow namespaces artifacts and passes handoff paths."""
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     workers = {step.get("name"): step for step in jobs["run_workers"]["steps"]}
     aggregate = {step.get("name"): step for step in jobs["aggregate_and_publish"]["steps"]}
     prepare = next(step for step in jobs["prepare_run"]["steps"] if step.get("id") == "batch")
     for step, paths in (
-        (prepare, ("--config", "--prepare-to-worker-handoffs-dir", "--prepare-to-aggregate-handoff")),
-        (workers["Process worker assignment"], (
-            "--prepare-to-worker-handoff", "--worker-to-aggregate-handoff", "--worker-cache",
-        )),
-        (aggregate["Aggregate batch outputs"], (
-            "--prepare-to-aggregate-handoff", "--worker-handoffs-dir",
-            "--publish-output-dir", "--merged-worker-cache-path",
-        )),
+        (
+            prepare,
+            ("--config", "--prepare-to-worker-handoffs-dir", "--prepare-to-aggregate-handoff"),
+        ),
+        (
+            workers["Process worker assignment"],
+            (
+                "--prepare-to-worker-handoff",
+                "--worker-to-aggregate-handoff",
+                "--worker-cache",
+            ),
+        ),
+        (
+            aggregate["Aggregate batch outputs"],
+            (
+                "--prepare-to-aggregate-handoff",
+                "--worker-handoffs-dir",
+                "--publish-output-dir",
+                "--merged-worker-cache-path",
+            ),
+        ),
     ):
         for path in paths:
             assert f"{path} " in step["run"]
@@ -388,6 +473,14 @@ def test_workflow_namespaces_artifacts_and_passes_handoff_paths(project_root: Pa
     assert jobs["run_workers"]["strategy"]["matrix"] == {
         "worker_id": "${{ fromJSON(needs.prepare_run.outputs.worker_ids_json) }}",
     }
+    _assert_artifact_paths_and_attempts(jobs["prepare_run"]["steps"], workers, aggregate)
+
+
+def _assert_artifact_paths_and_attempts(
+    prepare_steps: list[dict[str, Any]],
+    workers: dict[str, Any],
+    aggregate: dict[str, Any],
+) -> None:
     assignment = workers["Download worker input artifact"]
     completion = aggregate["Download prepared batch artifact"]
     destination = "${{ env.HANDOFFS_DIR }}"
@@ -398,12 +491,22 @@ def test_workflow_namespaces_artifacts_and_passes_handoff_paths(project_root: Pa
     assert assignment["uses"] == completion["uses"] == "actions/download-artifact@v8"
     assert assignment["with"]["name"] == f"prepare-to-${{{{ matrix.worker_id }}}}-{attempt}"
     assert completion["with"]["name"] == f"prepare-to-aggregate-{attempt}"
-    assert aggregate["Download Worker results"]["with"]["pattern"] == f"worker-*-to-aggregate-{attempt}"
-    prepare_steps = jobs["prepare_run"]["steps"]
-    upload_prepared = next(s for s in prepare_steps if s.get("name") == "Upload prepared batch artifact")
+    assert (
+        aggregate["Download Worker results"]["with"]["pattern"]
+        == f"worker-*-to-aggregate-{attempt}"
+    )
+    upload_prepared = next(
+        s for s in prepare_steps if s.get("name") == "Upload prepared batch artifact"
+    )
     upload_assignment = next(s for s in prepare_steps if "UPLOAD_WORKER_ID" in s.get("env", {}))
     upload_result = workers["Upload Worker result"]
     assert upload_prepared["with"]["name"] == f"prepare-to-aggregate-{prepare_attempt}"
-    assert upload_assignment["with"]["name"] == f"prepare-to-${{{{ env.UPLOAD_WORKER_ID }}}}-{prepare_attempt}"
+    assert (
+        upload_assignment["with"]["name"]
+        == f"prepare-to-${{{{ env.UPLOAD_WORKER_ID }}}}-{prepare_attempt}"
+    )
     assert upload_result["with"]["name"] == f"${{{{ matrix.worker_id }}}}-to-aggregate-{attempt}"
-    assert all(step["with"]["archive"] is True for step in (upload_prepared, upload_assignment, upload_result))
+    assert all(
+        step["with"]["archive"] is True
+        for step in (upload_prepared, upload_assignment, upload_result)
+    )

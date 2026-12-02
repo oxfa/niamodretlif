@@ -19,6 +19,7 @@ def _failure(**changes):
 
 
 def test_terminal_failure_schema(tmp_path):
+    """Verify terminal failure schema."""
     handoff = tmp_path / "result.json"
     handoff.write_text(_failure(), encoding="utf-8")
     result = load_worker_aggregate_manifest(handoff, worker_id="worker-1")
@@ -27,6 +28,7 @@ def test_terminal_failure_schema(tmp_path):
 
 
 def test_terminal_failure_requires_the_public_suffix_digest(tmp_path):
+    """Verify terminal failure requires the public suffix digest."""
     handoff = tmp_path / "result.json"
     payload = json.loads(_failure())
     payload.pop("public_suffix_snapshot_sha256", None)
@@ -40,6 +42,7 @@ def test_terminal_failure_requires_the_public_suffix_digest(tmp_path):
     {"failure_reason": " "}, {"cache": None},
 ])
 def test_terminal_failure_rejects_invalid_documents(tmp_path, changes):
+    """Verify terminal failure rejects invalid documents."""
     handoff = tmp_path / "result.json"
     handoff.write_text(_failure(**changes), encoding="utf-8")
     with pytest.raises(ValueError):

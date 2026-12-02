@@ -2,12 +2,13 @@
 
 import json
 import os
-import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 import yaml
+
+from tests.support.workflow_step_support import run_bash_step
 
 
 class _StepCase(NamedTuple):
@@ -72,10 +73,12 @@ def test_worker_step_exports_cli_result(
     stub = tmp_path / "src" / "pipeline_run.py"
     stub.parent.mkdir()
     stub.write_text(
-        '#!/bin/bash\n'
+        "#!/bin/bash\n"
         'test "$1" = "$PIPELINE_COMMAND" || exit 64\n'
-        '[[ " $* " == *" --prepare-to-worker-handoff handoffs/prepare-to-worker-01.json "* ]] || exit 64\n'
-        '[[ " $* " == *" --worker-to-aggregate-handoff handoffs/worker-01-to-aggregate.json "* ]] || exit 64\n'
+        '[[ " $* " == *" --prepare-to-worker-handoff handoffs/prepare-to-worker-01.json "* ]]'
+        ' || exit 64\n'
+        '[[ " $* " == *" --worker-to-aggregate-handoff handoffs/worker-01-to-aggregate.json "* ]]'
+        ' || exit 64\n'
         '[[ " $* " == *" --worker-cache $WORKER_CACHE_PATH "* ]] || exit 64\n'
         '[[ " $* " != *" --baseline-cache "* ]] || exit 64\n'
         'test -f "$WORKER_CACHE_PATH" || exit 65\n'
@@ -89,23 +92,17 @@ def test_worker_step_exports_cli_result(
     cache = tmp_path / cache_path
     cache.write_text("restored cache", encoding="utf-8")
     output = tmp_path / "github-output"
-    result = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-c", script],
-        cwd=tmp_path,
-        env={
-            "PATH": os.environ["PATH"],
-            "GITHUB_OUTPUT": str(output),
-            "PIPELINE_COMMAND": case.command,
-            "PIPELINE_RESULT": json.dumps(case.payload),
-            "PIPELINE_EXIT_STATUS": str(case.exit_status),
-            "HANDOFFS_DIR": "handoffs",
-            "WORKER_CACHE_PATH": cache_path,
-            **_worker_log_environment(project_root),
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "GITHUB_OUTPUT": str(output),
+        "PIPELINE_COMMAND": case.command,
+        "PIPELINE_RESULT": json.dumps(case.payload),
+        "PIPELINE_EXIT_STATUS": str(case.exit_status),
+        "HANDOFFS_DIR": "handoffs",
+        "WORKER_CACHE_PATH": cache_path,
+        **_worker_log_environment(project_root),
+    }
+    result = run_bash_step(script, flags=("--noprofile", "--norc"), cwd=tmp_path, env=env)
 
     assert result.returncode == case.exit_status, result.stderr
     assert output.read_text(encoding="utf-8").splitlines() == [

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from workflow_pipeline.prepare.manual_inputs import ManualInputLoader
+from workflow_pipeline.prepare.manual_inputs import load_manual_inputs
 from workflow_pipeline.prepare.sources.parser import (
     AdblockFormatHandler,
     DomainEntry,
@@ -293,8 +293,7 @@ def test_manual_loader_uses_the_same_automatic_format_and_conflict_checks(
     )
     selected_path = tmp_path / files["manually_selected_for_filtered"]
     selected_path.write_text("DOMAIN-SUFFIX,Chosen.Example.net\n", encoding="utf-8")
-    loader = ManualInputLoader(source_root=tmp_path)
-    manual = loader.load(files)
+    manual = load_manual_inputs(files, source_root=tmp_path)
     assert list(manual.manually_added_entries) == ["ads.example.com"]
     assert list(manual.manually_excluded_from_sources_entries) == [
         "x.example.org",
@@ -304,7 +303,7 @@ def test_manual_loader_uses_the_same_automatic_format_and_conflict_checks(
 
     selected_path.write_text("DOMAIN,ads.example.com\n", encoding="utf-8")
     with pytest.raises(ValueError, match="conflicts with manually selected file"):
-        loader.load(files)
+        load_manual_inputs(files, source_root=tmp_path)
 
 
 def test_plain_comments_with_embedded_cosmetic_markers_remain_comments() -> None:

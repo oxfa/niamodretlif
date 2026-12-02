@@ -7,8 +7,11 @@ from typing import Any
 
 import pytest
 
-from tests.support.handoff_test_support import downstream_source, file_source_payloads
-
+from tests.support.handoff_test_support import (
+    downstream_source,
+    file_source_payloads,
+    overlapping_worker_source,
+)
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
 
@@ -47,26 +50,16 @@ def test_repeated_input_conflicts_on_ip_enablement_when_host_resolution_is_enabl
         _prepare(
             tmp_path,
             [
-                {
-                    "id": "one",
-                    "content": "ads.example.com\n",
-                    "settings": {
-                        "worker": {
-                            "host_resolution": {"enabled": True},
-                            "ip_location": {"enabled": True},
-                        },
-                    },
-                },
-                {
-                    "id": "two",
-                    "content": "ads.example.com\n",
-                    "settings": {
-                        "worker": {
-                            "host_resolution": {"enabled": True},
-                            "ip_location": {"enabled": False},
-                        },
-                    },
-                },
+                overlapping_worker_source(
+                    "one",
+                    host_resolution={"enabled": True},
+                    ip_location={"enabled": True},
+                ),
+                overlapping_worker_source(
+                    "two",
+                    host_resolution={"enabled": True},
+                    ip_location={"enabled": False},
+                ),
             ],
         )
 
@@ -138,26 +131,16 @@ def test_repeated_input_conflicts_on_enabled_ip_location_settings(
         _prepare(
             tmp_path,
             [
-                {
-                    "id": "one",
-                    "content": "ads.example.com\n",
-                    "settings": {
-                        "worker": {
-                            "host_resolution": {"enabled": True},
-                            "ip_location": {"enabled": True, "timeout": 2.0},
-                        },
-                    },
-                },
-                {
-                    "id": "two",
-                    "content": "ads.example.com\n",
-                    "settings": {
-                        "worker": {
-                            "host_resolution": {"enabled": True},
-                            "ip_location": {"enabled": True, "timeout": 4.0},
-                        },
-                    },
-                },
+                overlapping_worker_source(
+                    "one",
+                    host_resolution={"enabled": True},
+                    ip_location={"enabled": True, "timeout": 2.0},
+                ),
+                overlapping_worker_source(
+                    "two",
+                    host_resolution={"enabled": True},
+                    ip_location={"enabled": True, "timeout": 4.0},
+                ),
             ],
         )
 

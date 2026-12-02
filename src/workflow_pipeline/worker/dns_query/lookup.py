@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterable
 from typing import Any
 
 import dns.exception
@@ -212,9 +213,9 @@ def dns_query_coordinator_key(
 
 
 def dns_resolver_entry_values(
-    entries: list[dict[str, Any]],
+    entries: Iterable[object],
 ) -> tuple[list[str], dict[str, int]]:
-    """Return resolver endpoints and non-default weights from config entries."""
+    """Validate resolver entry shape and return endpoints and non-default weights."""
     resolvers: list[str] = []
     weights: dict[str, int] = {}
     for entry in entries:

@@ -101,6 +101,7 @@ def stage_transition(
     destination: RouteDestination,
     route_code: str,
 ) -> StageRouteTransition:
+    """Build a transition to the next Worker stage."""
     reason = outcomes.worker_route_reason(route_code)
     if reason is None:
         raise KeyError(route_code)

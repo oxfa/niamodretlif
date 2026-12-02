@@ -113,7 +113,7 @@ class WorkerResultCollector:
 
 
 def validate_assignment_coverage(
-    assignment: PreparedRuntimeMetadata,
+    assignment: object,
     result: WorkerDomainResultsEnvelope,
 ) -> None:
     """Match Worker output to the exact root and host pairs in its validated assignment."""

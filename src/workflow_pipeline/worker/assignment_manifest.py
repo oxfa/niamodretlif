@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import json
-import math
-import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -19,11 +16,6 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.worker.domain_names import DomainSyntax
-from workflow_pipeline.worker.handoff_identity import (
-    CONFIG_NAMESPACE_PATTERN,
-    require_numbered_worker_id,
-)
 from workflow_pipeline.worker.config import (
     DelegationTTLConfig,
     DNSECSConfig,
@@ -31,6 +23,12 @@ from workflow_pipeline.worker.config import (
     DNSResolverConfig,
     HostResolutionTTLConfig,
 )
+from workflow_pipeline.worker.domain_names import DomainSyntax
+from workflow_pipeline.worker.handoff_identity import (
+    CONFIG_NAMESPACE_PATTERN,
+    require_numbered_worker_id,
+)
+from workflow_pipeline.worker.handoff_json import read_handoff_json, write_handoff_json
 from workflow_pipeline.worker.host_resolution.lookup import (
     validate_host_resolution_cache_ttls,
 )
@@ -348,6 +346,7 @@ class InvalidWorkerConcurrency(ValueError):
 
 
 def prepare_worker_handoff_name(worker_id: str) -> str:
+    """Return the assignment filename for the numbered Worker."""
     require_numbered_worker_id(worker_id)
     return f"prepare-to-{worker_id}.json"
 
@@ -365,46 +364,7 @@ def write_prepare_worker_handoff(
         },
         "prepared_metadata": manifest.prepared_metadata.to_manifest_payload(),
     }
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=config_path.parent, delete=False
-    )
-    temporary = Path(handle.name)
-    try:
-        with handle:
-            json.dump(
-                payload,
-                handle,
-                ensure_ascii=False,
-                allow_nan=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            handle.write("\n")
-        os.replace(temporary, config_path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return config_path
-
-
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"invalid JSON constant {value}")
-
-
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON object key {key!r}")
-        result[key] = value
-    return result
-
-
-def _finite_json_float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"nonfinite JSON number {value}")
-    return number
+    return write_handoff_json(config_path, payload)
 
 
 def load_prepare_worker_assignment(config_path: Path) -> PrepareWorkerManifest:
@@ -413,16 +373,7 @@ def load_prepare_worker_assignment(config_path: Path) -> PrepareWorkerManifest:
         raise FileNotFoundError(
             f"prepare worker configuration is missing: {config_path}"
         )
-    try:
-        with config_path.open(encoding="utf-8") as handle:
-            payload = json.load(
-                handle,
-                object_pairs_hook=_unique_json_object,
-                parse_float=_finite_json_float,
-                parse_constant=_reject_json_constant,
-            )
-    except (OSError, RecursionError, ValueError) as exc:
-        raise ValueError(f"unable to read JSON handoff {config_path}: {exc}") from exc
+    payload = read_handoff_json(config_path)
     if not isinstance(payload, dict) or set(payload) - {"public_suffix_snapshot"} != {
         "worker_id",
         "config_name",

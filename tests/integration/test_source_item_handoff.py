@@ -102,6 +102,7 @@ def test_input_index_and_loaded_corpus_use_physical_order() -> None:
 
 @pytest.mark.parametrize("ordinal", [False, 0.0, "0", -1])
 def test_source_metadata_requires_integer_ordinals(ordinal):
+    """Verify source metadata requires integer ordinals."""
     handoff = _build([("source", "ads.example.com\n", "plain")])
     metadata = [{**handoff.index_payload["sources"][0], "source_ordinal": ordinal}]
     with pytest.raises(ValueError, match="invalid source metadata"):
@@ -109,6 +110,7 @@ def test_source_metadata_requires_integer_ordinals(ordinal):
 
 
 def test_source_metadata_rejects_repeated_source_ids_without_occurrences():
+    """Verify source metadata rejects repeated source ids without occurrences."""
     handoff = _build([("first", "", "plain"), ("second", "", "plain")])
     metadata = handoff.index_payload["sources"]
     metadata[1]["source_id"] = metadata[0]["source_id"]
@@ -118,6 +120,7 @@ def test_source_metadata_rejects_repeated_source_ids_without_occurrences():
 
 @pytest.mark.parametrize("line", ["bad\nline", "bad\rline"])
 def test_source_record_rejects_embedded_line_boundaries(line):
+    """Verify source record rejects embedded line boundaries."""
     handoff = _build([("source", "ads.example.com\n", "plain")])
     records = [{**handoff.item_records[0], "original_text": line}]
     with pytest.raises(ValueError, match="original text must be one physical line"):

@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
+from textwrap import dedent
 from typing import Any
 from unittest.mock import Mock, call
 
 import pytest
 from pydantic import BaseModel
+from yaml import YAMLError
 
 from workflow_pipeline.prepare.output_config import FilteredOutputConfig
 from workflow_pipeline.prepare.pipeline_config import (
@@ -25,14 +29,53 @@ from workflow_pipeline.worker.config import (
 )
 
 
+def test_config_load_reports_malformed_yaml(tmp_path: Path) -> None:
+    """Report the failing file when the YAML parser rejects its syntax."""
+    path = tmp_path / "invalid.yaml"
+    path.write_text("sources: [\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="is not valid YAML") as error:
+        PipelineConfigLoader().load(path)
+    assert str(path) in str(error.value)
+    assert isinstance(error.value.__cause__, YAMLError)
+
+
+def test_config_load_reports_missing_pyyaml(tmp_path: Path, project_root: Path) -> None:
+    """Report the missing parser when loading a config in a fresh interpreter."""
+    path = tmp_path / "config.yaml"
+    path.write_text("{}\n", encoding="utf-8")
+    script = dedent("""\
+        import sys
+        from pathlib import Path
+
+        sys.modules["yaml"] = None
+        from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
+
+        try:
+            PipelineConfigLoader().load(Path(sys.argv[1]))
+        except ValueError as error:
+            assert str(error) == "PyYAML is required to load pipeline config files"
+        else:
+            raise AssertionError("configuration load succeeded without PyYAML")
+    """)
+    result = subprocess.run(
+        [sys.executable, "-EB", "-c", script, str(path)],
+        cwd=project_root / "src",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize(
     "model", [PrepareSourceSettings, WorkerSourceSettings, FilteredOutputConfig, RawPipelineConfig]
 )
 def test_config_models_declare_extra_field_policy_without_a_shared_base(
     model: type[BaseModel],
 ) -> None:
+    """Verify config models declare extra field policy without a shared base."""
     assert model.__bases__ == (BaseModel,)
-    assert model.model_config["extra"] == "forbid"
+    assert model.model_config.get("extra") == "forbid"
 
 
 @pytest.fixture(name="source_config_payload")
@@ -85,7 +128,9 @@ def test_source_entries_inherit_defaults_independently_in_order(
         config_namespace="sample",
         config_path=tmp_path / "sample.yaml",
     )
-    overridden, inherited = config["sources"]
+    sources = config["sources"]
+    assert len(sources) == 2
+    overridden, inherited = sources[0], sources[1]
     assert [overridden["id"], inherited["id"]] == ["z-override", "a-inherit"]
     assert "settings" not in overridden
     assert overridden["fetch"]["request_timeout"] == 12.0
@@ -145,7 +190,9 @@ def test_sources_inherit_stage_cache_ttls_independently(
         config_namespace="sample",
         config_path=tmp_path / "sample.yaml",
     )
-    overridden, inherited = config["sources"]
+    sources = config["sources"]
+    assert len(sources) == 2
+    overridden, inherited = sources[0], sources[1]
     assert overridden["delegation"]["cache_ttl_days"] == {"actionable": 12, "unactionable": 0}
     assert inherited["delegation"]["cache_ttl_days"] == {"actionable": 12, "unactionable": 1}
     assert overridden["host_resolution"]["cache_ttl_days"] == {

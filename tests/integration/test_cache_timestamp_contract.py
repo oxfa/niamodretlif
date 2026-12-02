@@ -97,6 +97,7 @@ def _remove_delegation_identity_key(path: Path) -> None:
 
 
 def test_embedded_snapshot_preserves_committed_rows_still_in_wal(tmp_path):
+    """Verify embedded snapshot preserves committed rows still in wal."""
     source = tmp_path / "overlay.sqlite3"
     CacheRepository.load(source).close()
     with closing(sqlite3.connect(source)) as keeper:
@@ -120,12 +121,14 @@ def test_embedded_snapshot_preserves_committed_rows_still_in_wal(tmp_path):
 
 @pytest.mark.parametrize("with_snapshot", [False, True])
 def test_merged_worker_cache_replaces_existing_database(tmp_path: Path, with_snapshot: bool):
+    """Verify merged worker cache replaces existing database."""
     target = tmp_path / "merged.sqlite3"
     source = tmp_path / "worker.sqlite3"
     timestamps = {"checked_at": "2026-11-22T00:00:00Z", "expires_at": "2026-11-23T00:00:00Z"}
     _write_delegation_cache_row(target, **timestamps)
-    with closing(sqlite3.connect(target)) as connection, connection:
+    with closing(sqlite3.connect(target)) as connection:
         connection.execute("UPDATE delegation_history SET domain = 'old.example.com'")
+        connection.commit()
     _write_delegation_cache_row(source, **timestamps)
     snapshot = snapshot_worker_cache(source)
     assert snapshot is not None
@@ -145,6 +148,7 @@ def test_merged_worker_cache_replaces_existing_database(tmp_path: Path, with_sna
 
 
 def test_merged_worker_cache_preserves_existing_output_if_write_fails(tmp_path: Path, monkeypatch):
+    """Verify merged worker cache preserves existing output if write fails."""
     target = tmp_path / "merged.sqlite3"
     _write_delegation_cache_row(
         target, checked_at="2026-11-22T00:00:00Z", expires_at="2026-11-23T00:00:00Z",
@@ -163,6 +167,7 @@ def test_merged_worker_cache_preserves_existing_output_if_write_fails(tmp_path: 
 
 
 def test_merged_worker_cache_preserves_output_with_live_wal(tmp_path: Path):
+    """Verify merged worker cache preserves output with live wal."""
     target = tmp_path / "merged.sqlite3"
     _write_delegation_cache_row(
         target, checked_at="2026-11-22T00:00:00Z", expires_at="2026-11-23T00:00:00Z",
@@ -179,6 +184,7 @@ def test_merged_worker_cache_preserves_output_with_live_wal(tmp_path: Path):
 
 
 def test_failed_sqlite_backup_leaves_snapshot_unavailable(tmp_path, monkeypatch):
+    """Verify failed SQLite backup leaves snapshot unavailable."""
     source = tmp_path / "overlay.sqlite3"
     CacheRepository.load(source).close()
 
@@ -227,6 +233,7 @@ def test_cache_timestamp_parser_normalizes_aware_offset_to_utc() -> None:
 
 
 def test_invalid_cache_timestamp_is_a_miss(tmp_path: Path, caplog) -> None:
+    """Verify invalid cache timestamp is a miss."""
     cache = tmp_path / "worker.sqlite3"
     _write_delegation_cache_row(
         cache,
@@ -242,6 +249,7 @@ def test_invalid_cache_timestamp_is_a_miss(tmp_path: Path, caplog) -> None:
 
 
 def test_invalid_cache_schema_is_a_miss_when_reading(tmp_path: Path, caplog) -> None:
+    """Verify invalid cache schema is a miss when reading."""
     cache = tmp_path / "worker.sqlite3"
     _write_delegation_cache_row(
         cache,
@@ -484,6 +492,7 @@ def test_aggregate_cache_merge_discards_candidate_after_late_read_error(
 def test_canonical_cache_schema_is_checked_in_one_query(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify canonical cache schema is checked in one query."""
     cache_path = tmp_path / "cache.sqlite"
     _write_delegation_cache_row(
         cache_path, checked_at="2025-01-01T00:00:00Z", expires_at="2025-03-01T00:00:00Z",
@@ -515,6 +524,7 @@ def test_canonical_cache_schema_is_checked_in_one_query(
 
 
 def test_noncanonical_create_sql_with_valid_columns_is_accepted(tmp_path: Path) -> None:
+    """Verify noncanonical create sql with valid columns is accepted."""
     generated_path = tmp_path / "generated.sqlite"
     CacheRepository.load(generated_path).close()
     with sqlite3.connect(generated_path) as generated:

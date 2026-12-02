@@ -10,7 +10,6 @@ from tests.support.runtime_stage_support import (
     actionable_delegation,
     capture_completed_runtime,
 )
-from workflow_pipeline.prepare.sources.parser import DomainEntry
 from workflow_pipeline.worker.host_resolution.lookup import (
     HostResolutionAddressEvidence,
     HostResolutionDnsEvidence,
@@ -20,6 +19,7 @@ from workflow_pipeline.worker.host_resolution.lookup import (
 )
 from workflow_pipeline.worker.routing import DelegationRoutingPolicy, StageRouteTransition
 from workflow_pipeline.worker.runtime.contracts import (
+    AssignedDomain,
     HostResolutionWorkItem,
     ParsedInputDomain,
     RuntimeItemPosition,
@@ -45,7 +45,7 @@ def _status_result(status: str) -> HostResolutionResult:
 
 def _parsed_input_domain(*, ip_location_enabled: bool) -> ParsedInputDomain:
     return ParsedInputDomain(
-        entry=DomainEntry(host="ads.example.com", registrable_domain="example.com"),
+        entry=AssignedDomain(host="ads.example.com", registrable_domain="example.com"),
         position=RuntimeItemPosition(sequence=0, total=1),
         host_resolution_profile={"resolve_www_for_registrable_domain": True},
         ip_location_profile={"enabled": True} if ip_location_enabled else None,

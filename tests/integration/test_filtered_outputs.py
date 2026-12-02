@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -36,6 +35,7 @@ from workflow_pipeline.prepare.models import (
     PreparedInputDomainPlan,
     PreparedInputSet,
     PreparedManualRouting,
+    PreparedManualInputs,
     PreparedRootPlan,
     PreparedSources,
 )
@@ -52,6 +52,7 @@ from workflow_pipeline.worker.delegation.lookup import (
     DelegationResult,
     DelegationSoaEvidence,
 )
+from workflow_pipeline.worker.outcomes import WORKER_TERMINAL_OUTCOMES
 from workflow_pipeline.worker.profiles import (
     effective_delegation_profile,
     effective_host_resolution_profile,
@@ -69,6 +70,7 @@ from workflow_pipeline.worker.runtime.results import (
     build_completed_result,
 )
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
+    DelegationResultRow,
     InputDomainResultRow,
     RegistrableDomainResultRow,
     WorkerAggregateManifest,
@@ -76,34 +78,49 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 
 
 def _root_result(registrable_domain: str, disposition: str) -> dict[str, object]:
+    if disposition == "actionable":
+        return actionable_root_row(registrable_domain)
+    result = DelegationResult(
+        domain=registrable_domain,
+        dns=DelegationDnsEvidence(ns_nxdomain=True),
+        soa=DelegationSoaEvidence(soa_absent=True),
+    )
     return {
         "registrable_domain": registrable_domain,
         "disposition": disposition,
-        "delegation_result": {},
+        "delegation_result": DelegationResultRow.model_validate(result, from_attributes=True),
     }
 
 
 def _input_result(
-    input_domain: str, registrable_domain: str, route: str
+    input_domain: str, registrable_domain: str, route: str, *, terminal_root: bool = False,
 ) -> dict[str, object]:
+    code = {
+        "filtered": "host_resolution_to_filtered_skipped",
+        "review": "host_resolution_to_review_nxdomain",
+        "unactionable": "delegation_to_unactionable_ns_nxdomain_soa_absent",
+    }[route]
+    if terminal_root:
+        code = "delegation_to_unactionable_ns_nxdomain_soa_absent"
+    _, reason = WORKER_TERMINAL_OUTCOMES[code]
     return {
-        "input_domain": input_domain,
-        "registrable_domain": registrable_domain,
+        **filtered_input_row(input_domain, registrable_domain),
         "route": route,
-        "route_code": "test_route",
-        "route_reason": "test reason",
-        "host_resolution_results": [],
-        "ip_location_results": [],
-        "ip_location_policy": None,
+        "route_code": code,
+        "route_reason": reason,
     }
 
 
-def _worker_results(roots, inputs) -> SimpleNamespace:
-    # These stand-ins isolate output routing without modeling DNS evidence.
-    return SimpleNamespace(
+def _worker_results(roots, inputs) -> WorkerAggregateManifest:
+    return WorkerAggregateManifest(
         worker_id="worker-1",
-        registrable_domain_results=[SimpleNamespace(**row) for row in roots],
-        input_domain_results=[SimpleNamespace(**row) for row in inputs],
+        conclusion="success",
+        public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
+        registrable_domain_results=[
+            RegistrableDomainResultRow.model_validate(row, from_attributes=True) for row in roots
+        ],
+        input_domain_results=[InputDomainResultRow.model_validate(row) for row in inputs],
+        cache=None,
     )
 
 
@@ -137,6 +154,7 @@ def _typed_result_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultR
 
 
 def test_result_row_validation_compares_typed_and_raw_rows() -> None:
+    """Verify result row validation compares typed and raw rows."""
     root_row, input_row = _typed_result_rows()
     merger = AggregateOutputMerger()
     merger.validate_unique_result_rows([("worker-1", [root_row, input_row])])
@@ -189,7 +207,9 @@ def test_block_config_explicitly_configures_each_filtered_output(project_root: P
     }
 
 
-def test_sample_config_inherits_stage_defaults_and_resolves_source_override(project_root: Path) -> None:
+def test_sample_config_inherits_stage_defaults_and_resolves_source_override(
+    project_root: Path,
+) -> None:
     """Load the example with its per-source DNS timeout and shared output paths."""
     config = PipelineConfigLoader().load(
         project_root / "config/domain-pipeline.yaml.sample"
@@ -382,8 +402,8 @@ def test_unactionable_output_uses_input_domains_under_terminal_root() -> None:
     results = _worker_results(
         [_root_result("example.com", "unactionable")],
         [
-            _input_result("ads.example.com", "example.com", "unactionable"),
-            _input_result("cdn.example.com", "example.com", "unactionable"),
+            _input_result("ads.example.com", "example.com", "unactionable", terminal_root=True),
+            _input_result("cdn.example.com", "example.com", "unactionable", terminal_root=True),
         ],
     )
 
@@ -528,8 +548,10 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
         manual_routing_by_host={},
         root_plans={},
         preparation_terminal_rows=[],
-        manually_added_entries={manual_entry.host: manual_entry},
-        excluded_source_hosts={"source.example.com"},
+        manual_inputs=PreparedManualInputs(
+            added_entries={manual_entry.host: manual_entry},
+            excluded_hosts={"source.example.com"},
+        ),
     )
 
     batch_writer = PreparedBatchWriter()
@@ -542,7 +564,10 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
         prepare_aggregate_handoff_path(state_root=tmp_path),
     )
 
-    assert batch.prepare_aggregate_manifest.source_records[0]["original_text"] == "||source.example.com^"
+    assert (
+        batch.prepare_aggregate_manifest.source_records[0]["original_text"]
+        == "||source.example.com^"
+    )
     assert persisted_manifest.manually_added_domains == [
         ManuallyAddedDomain(
             host="co.uk",

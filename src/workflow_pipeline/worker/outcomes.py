@@ -4,6 +4,18 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
+from typing_extensions import TypedDict
+
+class IPLocationOutputFields(TypedDict):
+    """IP-location diagnostics shared by raw terminal rows and review output."""
+
+    ip_location_status: str
+    ip_location_reason: str
+    ip_location_policy_status: str
+    ip_location_policy_reason: str
+    ip_location_provider: str
+
+
 ResultRoute = Literal["filtered", "review", "unactionable"]
 
 MANUALLY_SELECTED_FOR_FILTERED_TO_FILTERED = (

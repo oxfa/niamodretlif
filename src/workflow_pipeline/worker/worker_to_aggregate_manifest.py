@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import json
-import math
-import os
 from collections.abc import Sequence
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -19,13 +15,14 @@ from pydantic import (
     model_validator,
 )
 
-from workflow_pipeline.worker.handoff_identity import require_numbered_worker_id
 from workflow_pipeline.worker.cache.repository import CacheSnapshot
 from workflow_pipeline.worker.delegation.lookup import (
     DelegationDnsEvidence,
     DelegationResult,
     DelegationSoaEvidence,
 )
+from workflow_pipeline.worker.handoff_identity import require_numbered_worker_id
+from workflow_pipeline.worker.handoff_json import read_handoff_json, write_handoff_json
 from workflow_pipeline.worker.host_resolution.lookup import (
     HostResolutionAddressEvidence,
     HostResolutionDnsEvidence,
@@ -349,6 +346,7 @@ def validate_worker_result_bundle(
 
 
 def worker_aggregate_handoff_name(worker_id: str) -> str:
+    """Return the terminal result filename for the numbered Worker."""
     require_numbered_worker_id(worker_id)
     return f"{worker_id}-to-aggregate.json"
 
@@ -363,41 +361,13 @@ def _validate_worker_document(
     return WorkerAggregateManifest.model_validate(payload)
 
 
-def _reject_json_constant(value: str) -> None:
-    raise ValueError(f"invalid JSON constant {value}")
-
-
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"duplicate JSON object key {key!r}")
-        result[key] = value
-    return result
-
-
-def _finite_json_float(value: str) -> float:
-    number = float(value)
-    if not math.isfinite(number):
-        raise ValueError(f"nonfinite JSON number {value}")
-    return number
-
-
 def load_worker_aggregate_manifest(
     path: Path,
     *,
     worker_id: str,
 ) -> WorkerAggregateManifest:
-    try:
-        with path.open(encoding="utf-8") as handle:
-            payload = json.load(
-                handle,
-                object_pairs_hook=_unique_json_object,
-                parse_float=_finite_json_float,
-                parse_constant=_reject_json_constant,
-            )
-    except (OSError, RecursionError, ValueError) as exc:
-        raise ValueError(f"unable to read JSON handoff {path}: {exc}") from exc
+    """Read and validate the terminal result for the assigned Worker."""
+    payload = read_handoff_json(path)
     return _validate_worker_document(
         payload,
         worker_id=worker_id,
@@ -409,23 +379,4 @@ def write_worker_aggregate_manifest(
 ) -> Path:
     """Publish the terminal result to the supplied file."""
     payload = manifest.model_dump(mode="json", exclude_unset=True)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
-    )
-    temporary = Path(handle.name)
-    try:
-        with handle:
-            json.dump(
-                payload,
-                handle,
-                ensure_ascii=False,
-                allow_nan=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            handle.write("\n")
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return path
+    return write_handoff_json(path, payload)

@@ -60,6 +60,14 @@ class PreparedSources:
 
 
 @dataclasses.dataclass
+class PreparedManualInputs:
+    """Manual input facts required when publishing Prepare handoffs."""
+
+    added_entries: dict[str, DomainEntry] = dataclasses.field(default_factory=dict)
+    excluded_hosts: set[str] = dataclasses.field(default_factory=set)
+
+
+@dataclasses.dataclass
 class PreparedInputSet:
     """Prepared entries, root plans, and preparation-owned terminal rows."""
 
@@ -69,7 +77,4 @@ class PreparedInputSet:
     root_plans: dict[str, PreparedRootPlan]
     preparation_terminal_rows: list[dict[str, Any]]
     public_suffix_snapshot: PublicSuffixSnapshot
-    manually_added_entries: dict[str, DomainEntry] = dataclasses.field(
-        default_factory=dict
-    )
-    excluded_source_hosts: set[str] = dataclasses.field(default_factory=set)
+    manual_inputs: PreparedManualInputs = dataclasses.field(default_factory=PreparedManualInputs)

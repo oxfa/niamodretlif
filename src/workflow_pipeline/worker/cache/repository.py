@@ -540,7 +540,9 @@ class CacheMerger:
                 for suffix in ("-journal", "-wal", "-shm")
             )
             if any(path.exists() or path.is_symlink() for path in journals):
-                raise ValueError(f"Cannot replace merged cache with an SQLite journal: {target_path}")
+                raise ValueError(
+                    f"Cannot replace merged cache with an SQLite journal: {target_path}"
+                )
             merged_path.replace(target_path)
 
         logger.debug(

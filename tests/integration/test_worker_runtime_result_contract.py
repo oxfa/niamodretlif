@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from abc import abstractmethod
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from operator import setitem
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, runtime_checkable
 
 import pytest
 from pydantic import ValidationError
 
+from tests.support.handoff_test_support import (
+    prepare_worker_handoff_path,
+    run_fixture_worker,
+    worker_aggregate_handoff_path,
+    worker_cache_path,
+)
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import (
     collect_filtered_worker_result,
@@ -75,12 +81,6 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerDomainResultsEnvelope,
     load_worker_aggregate_manifest,
 )
-from tests.support.handoff_test_support import (
-    prepare_worker_handoff_path,
-    run_fixture_worker,
-    worker_aggregate_handoff_path,
-    worker_cache_path,
-)
 
 WORKER_ID = "worker-1"
 CONFIG_NAME = "fixture"
@@ -99,7 +99,9 @@ def _delegation_profile() -> dict[str, Any]:
             "timeout": None,
             "query_rate_limit": None,
             "retry_attempts": 3,
-            "cache_ttl_days": DelegationTTLConfig(actionable=5, unactionable=0).model_dump(mode="json"),
+            "cache_ttl_days": DelegationTTLConfig(actionable=5, unactionable=0).model_dump(
+                mode="json"
+            ),
         },
     }
 
@@ -140,10 +142,10 @@ def _profiled_worker_metadata() -> dict[str, Any]:
         "profiles": {
             "delegation": [_delegation_profile()],
             "host_resolution": [
+                _host_resolution_profile(resolver="8.8.8.8", resolve_www=True, weight=2),
                 _host_resolution_profile(
-                    resolver="8.8.8.8", resolve_www=True, weight=2
+                    resolver="system_resolver", resolve_www=False, cache_ttl_days=0
                 ),
-                _host_resolution_profile(resolver="system_resolver", resolve_www=False, cache_ttl_days=0),
             ],
             "ip_location": [
                 {
@@ -208,7 +210,7 @@ def _write_worker_handoff(state_root: Path, metadata: dict[str, Any]) -> Path:
     return worker_aggregate_handoff_path(state_root=state_root, **identity)
 
 
-def _envelope(input_domain: str = "example.com") -> dict[str, object]:
+def _envelope(input_domain: str = "example.com") -> dict[str, list[dict[str, object]]]:
     return {
         "registrable_domain_results": [actionable_root_row()],
         "input_domain_results": [filtered_input_row(input_domain)],
@@ -304,8 +306,28 @@ def _assert_shared_profile_items(
     for item in (added, disabled, selected, terminal_manual):
         assert item.host_resolution_profile is None
         assert item.ip_location_profile is None
-    with pytest.raises(TypeError):
-        setitem(cast(Any, delegation_profile), "dns_query", {})
+    _assert_profile_write_rejected(delegation_profile, "dns_query", {})
+
+
+@runtime_checkable
+class _IndexedProfileContainer(Protocol):
+    """Describe containers whose contents can be read and written by index."""
+
+    @abstractmethod
+    def __getitem__(self, key: str | int, /) -> object:
+        raise NotImplementedError
+
+    @abstractmethod
+    def __setitem__(self, key: str | int, value: object, /) -> None:
+        raise NotImplementedError
+
+
+def _assert_profile_write_rejected(container: object, key: str | int, value: object) -> None:
+    if isinstance(container, _IndexedProfileContainer):
+        previous = container[key]
+        with pytest.raises(TypeError):
+            container[key] = value
+        assert container[key] == previous
 
 
 @pytest.mark.parametrize(
@@ -334,23 +356,26 @@ def _assert_shared_profile_items(
     ],
 )
 def test_runtime_loader_shared_profile_settings_are_read_only(
-    stage: str, path: tuple[str | int, ...], replacement: object
+    stage: str, path: tuple[str | int, ...], replacement: object,
 ) -> None:
-    """Runtime loader shared profile settings are read only."""
+    """Reject an indexed write to the resolved container for each profile path."""
     metadata = PreparedRuntimeMetadata.model_validate(_profiled_worker_metadata())
     loader = RuntimeItemLoader(prepared_metadata=metadata)
     first = loader.delegation_work_items()[0]
     ads = next(item for item in first.items if item.entry.host == "ads.example.com")
-    profile: Any = {
+    profile: object = {
         "delegation": first.delegation_profile,
         "host_resolution": ads.host_resolution_profile,
         "ip_location": ads.ip_location_profile,
     }[stage]
     for key in path[:-1]:
-        profile = profile[key]
-
-    with pytest.raises(TypeError):
-        setitem(profile, path[-1], replacement)
+        if isinstance(key, int):
+            assert isinstance(profile, Sequence)
+            profile = profile[key]
+        else:
+            assert isinstance(profile, Mapping)
+            profile = profile[key]
+    _assert_profile_write_rejected(profile, path[-1], replacement)
 
 
 def test_run_worker_routes_shared_profile_references(
@@ -537,6 +562,7 @@ def test_run_worker_writes_empty_assignment_results(tmp_path: Path) -> None:
 
 
 def test_worker_updates_restored_cache_and_hands_off_both_rows(tmp_path, monkeypatch):
+    """Verify worker updates restored cache and hands off both rows."""
     roots = {"example.com": {"example.com"}, "example.net": {"example.net"}}
     metadata = validated_worker_assignment(roots).to_manifest_payload()
     metadata["profiles"]["delegation"] = [_delegation_profile()]
@@ -592,13 +618,14 @@ def test_worker_updates_restored_cache_and_hands_off_both_rows(tmp_path, monkeyp
 def test_result_envelope_rejects_source_attribution_fields() -> None:
     """Result envelope rejects source attribution fields."""
     payload = _envelope()
-    payload["input_domain_results"][0]["source_id"] = "source-a"  # type: ignore[index]
+    payload["input_domain_results"][0]["source_id"] = "source-a"
 
     with pytest.raises(ValidationError, match="extra_forbidden"):
         WorkerDomainResultsEnvelope.model_validate(payload)
 
 
 def test_result_validation_requires_exact_assignment_coverage() -> None:
+    """Verify result validation requires exact assignment coverage."""
     envelope = WorkerDomainResultsEnvelope.model_validate(_envelope("ads.example.com"))
     assignment = validated_worker_assignment({"example.com": {"ads.example.com"}})
     validate_assignment_coverage(assignment, envelope)
@@ -610,10 +637,11 @@ def test_result_validation_requires_exact_assignment_coverage() -> None:
 
 @pytest.mark.parametrize("kind", ["raw", "unvalidated-model", "mutated-model"])
 def test_result_coverage_rejects_unvalidated_assignments(kind: str) -> None:
+    """Verify result coverage rejects unvalidated assignments."""
     result_host = "cdn.example.com"
     envelope = WorkerDomainResultsEnvelope.model_validate(_envelope(result_host))
     if kind == "raw":
-        assignment = cast(Any, {"example.com": {result_host}})
+        assignment = {"example.com": {result_host}}
     else:
         assigned_host = "ads.example.com" if kind == "mutated-model" else result_host
         assignment = validated_worker_assignment({"example.com": {assigned_host}})

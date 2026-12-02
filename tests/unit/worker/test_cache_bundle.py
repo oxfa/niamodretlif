@@ -28,7 +28,8 @@ from workflow_pipeline.worker.runtime.executor import PipelineExecutor
 
 
 def test_cache_writers_keep_their_stage_queue_limits(tmp_path: Path) -> None:
-    bundle = WorkerCacheBundle(tmp_path / "cache.sqlite")
+    """Verify cache writers keep their stage queue limits."""
+    bundle = WorkerCacheBundle.for_path(tmp_path / "cache.sqlite")
 
     assert bundle.delegation_writer.queue.maxsize == DELEGATION_WRITER_QUEUE_SIZE
     assert bundle.host_resolution_writer.queue.maxsize == HOST_RESOLUTION_WRITER_QUEUE_SIZE
@@ -38,9 +39,53 @@ def test_cache_writers_keep_their_stage_queue_limits(tmp_path: Path) -> None:
     )
 
 
+def test_executor_rejects_a_bundle_for_another_cache(tmp_path: Path) -> None:
+    """Reject conflicting cache paths before initializing either database."""
+    configured = tmp_path / "configured.sqlite"
+    alternate = tmp_path / "alternate.sqlite"
+    config = {
+        "config_name": "fixture",
+        "cache": {"cache_file": str(configured)},
+        "runtime": WorkerRuntimeConfig().model_dump(mode="json"),
+    }
+    with pytest.raises(ValueError, match="cache bundle must use the configured cache path"):
+        PipelineExecutor(
+            config,
+            prepared_metadata=validated_worker_assignment({}),
+            cache_bundle=WorkerCacheBundle.for_path(alternate),
+        )
+
+    assert not configured.exists()
+    assert not alternate.exists()
+
+
+def test_executor_rejects_a_replacement_writer_for_another_cache(tmp_path: Path) -> None:
+    """Recheck cache paths before starting a replacement dispatcher."""
+    configured = tmp_path / "configured.sqlite"
+    alternate = tmp_path / "alternate.sqlite"
+    config = {
+        "config_name": "fixture",
+        "cache": {"cache_file": str(configured)},
+        "runtime": WorkerRuntimeConfig().model_dump(mode="json"),
+    }
+    bundle = WorkerCacheBundle.for_path(configured)
+    executor = PipelineExecutor(
+        config, prepared_metadata=validated_worker_assignment({}), cache_bundle=bundle
+    )
+    bundle.delegation_writer = WorkerCacheBundle.for_path(alternate).delegation_writer
+    try:
+        with pytest.raises(ValueError, match="cache bundle must use the configured cache path"):
+            executor.run()
+    finally:
+        executor.close()
+
+    assert not alternate.exists()
+
+
 def test_executor_runs_replacement_delegation_writer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify executor runs replacement delegation writer."""
     def endpoint(*, nameserver, weight, **_):
         return DNSEndpoint("system_resolver", nameserver, object(), weight)
 
@@ -52,8 +97,10 @@ def test_executor_runs_replacement_delegation_writer(
     cache = tmp_path / "cache.sqlite"
     runtime = WorkerRuntimeConfig().model_dump(mode="json")
     runtime["stage_concurrency"]["adaptive"]["enabled"] = False
+    bundle = WorkerCacheBundle.for_path(cache)
     executor = PipelineExecutor(
         {"config_name": "fixture", "cache": {"cache_file": str(cache)}, "runtime": runtime},
+        cache_bundle=bundle,
         prepared_metadata=validated_worker_assignment({"example.com": {"example.com"}}),
     )
     written_domains: list[str] = []
@@ -63,7 +110,7 @@ def test_executor_runs_replacement_delegation_writer(
 
     try:
         monkeypatch.setattr(
-            executor._resources.cache.bundle,
+            bundle,
             "delegation_writer",
             CacheWriteDispatcher(cache, record_write),
         )

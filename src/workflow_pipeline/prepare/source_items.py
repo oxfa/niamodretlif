@@ -83,7 +83,7 @@ class SourceItemHandoff:
         prepared_inputs: PreparedInputSet,
     ) -> SourceItemHandoff:
         """Build indexed source-item records from prepare's parsed source jobs."""
-        excluded_hosts = prepared_inputs.excluded_source_hosts
+        excluded_hosts = prepared_inputs.manual_inputs.excluded_hosts
         source_metadata: list[dict[str, Any]] = []
         rows = _SourceRows()
 
@@ -134,6 +134,7 @@ class SourceItemHandoff:
         return cls(ordered, sources, tuple(diagnostics))
 
     def replay(self, excluded_source_hosts: set[str]) -> SourceItemHandoff:
+        """Reparse source records and return the verified lookup collection."""
         return replace(
             self,
             parsed_items_by_id=self.validate_source_semantics(

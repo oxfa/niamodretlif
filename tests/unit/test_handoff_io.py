@@ -21,6 +21,7 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 
 
 def test_prepare_manifests_roundtrip_through_their_own_readers(tmp_path: Path):
+    """Verify prepare manifests roundtrip through their own readers."""
     worker_id = "worker-01"
     batch = write_prepared_batch(tmp_path, config_name="block", worker_ids=[worker_id])
     aggregate = prepare_aggregate_handoff_path(state_root=tmp_path)
@@ -34,13 +35,16 @@ def test_prepare_manifests_roundtrip_through_their_own_readers(tmp_path: Path):
 
 
 def test_worker_handoff_roundtrip_preserves_utf8_and_trailing_newline(tmp_path: Path):
+    """Verify worker handoff roundtrip preserves utf8 and trailing newline."""
     manifest = WorkerAggregateManifest(
         worker_id="worker-01",
         public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
         conclusion="failure",
         failure_reason="域\nfixture",
     )
-    path = write_worker_aggregate_manifest(manifest, worker_aggregate_handoff_path(state_root=tmp_path, worker_id=manifest.worker_id))
+    path = write_worker_aggregate_manifest(
+        manifest, worker_aggregate_handoff_path(state_root=tmp_path, worker_id=manifest.worker_id)
+    )
     document = path.read_bytes()
     assert "域".encode() in document
     assert document.endswith(b"\n")
@@ -59,6 +63,7 @@ def test_worker_handoff_roundtrip_preserves_utf8_and_trailing_newline(tmp_path: 
     ],
 )
 def test_producer_json_readers_reject_invalid_documents(tmp_path: Path, text: str, error: str):
+    """Verify producer JSON readers reject invalid documents."""
     path = tmp_path / "records.json"
     path.write_text(text, encoding="utf-8")
     with pytest.raises(ValueError, match=error):

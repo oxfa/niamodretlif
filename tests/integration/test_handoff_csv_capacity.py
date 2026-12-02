@@ -5,15 +5,19 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
-from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
-from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
-from workflow_pipeline.prepare.config import InputConfig
-from workflow_pipeline.prepare.planner import PreparationPlanner
-from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
 from tests.support.handoff_test_support import (
     prepare_aggregate_handoff_path,
     write_prepared_handoffs,
 )
+from workflow_pipeline.aggregate.review import (
+    ReviewRowProjector,
+    write_projected_review_rows,
+)
+from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
+from workflow_pipeline.prepare.config import InputConfig
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
+from workflow_pipeline.prepare.planner import PreparationPlanner
+from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
 
 
 def test_public_suffix_item_preserves_provenance_without_review(
@@ -59,11 +63,7 @@ def test_public_suffix_item_preserves_provenance_without_review(
 
 
 def test_final_review_preserves_long_reason(tmp_path: Path) -> None:
-    from workflow_pipeline.aggregate.review import (
-        ReviewRowProjector,
-        write_projected_review_rows,
-    )
-
+    """Verify final review preserves long reason."""
     value = "x" * 200_000
     row = ReviewRowProjector().project({
         "host": "ads.example.com", "registrable_domain": "example.com",

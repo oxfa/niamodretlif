@@ -59,9 +59,8 @@ def test_configured_adblock_unanchored_domain_is_retained_without_host_target(
     render_filtered_output(source_items, [], [], (adblock_path, "adblock"))
 
     assert isinstance(entries, list) and not entries
-    assert source_items.index_payload[
-        "valid_source_items_by_input_domain"
-    ] == {}
+    by_domain = source_items.index_payload["valid_source_items_by_input_domain"]
+    assert isinstance(by_domain, dict) and not by_domain
     assert no_target_items == [
         {
             "item_id": "source:1",
@@ -529,12 +528,12 @@ def test_excluded_public_suffix_is_not_indexed_or_rendered(tmp_path: Path) -> No
         (target_path, "adblock"),
     )
 
-    assert source_items.index_payload[
-        "valid_source_items_by_input_domain"
-    ] == {}
-    assert source_items.index_payload[
+    by_domain = source_items.index_payload["valid_source_items_by_input_domain"]
+    assert isinstance(by_domain, dict) and not by_domain
+    without_root = source_items.index_payload[
         "valid_source_items_without_extractable_registrable_domain"
-    ] == []
+    ]
+    assert isinstance(without_root, list) and not without_root
     assert source_items.item_records[0]["target_associations"][0][
         "excluded_from_sources"
     ] is True
@@ -546,12 +545,12 @@ def test_strict_psl_miss_is_invalid_and_never_rendered(tmp_path: Path) -> None:
     source_items = source_item_handoff(["example.invalid\n"], file_format="plain")
     target_path = tmp_path / "filtered" / "invalid-psl-target.txt"
 
-    assert source_items.index_payload[
-        "valid_source_items_by_input_domain"
-    ] == {}
-    assert source_items.index_payload[
+    by_domain = source_items.index_payload["valid_source_items_by_input_domain"]
+    assert isinstance(by_domain, dict) and not by_domain
+    without_root = source_items.index_payload[
         "valid_source_items_without_extractable_registrable_domain"
-    ] == []
+    ]
+    assert isinstance(without_root, list) and not without_root
     assert source_items.item_records[0]["target_associations"][0][
         "error_reason"
     ] == "no_strict_public_suffix_match"
@@ -585,9 +584,10 @@ def test_strict_psl_miss_adblock_rule_is_not_reemitted(tmp_path: Path) -> None:
 
     by_domain = source_items.index_payload["valid_source_items_by_input_domain"]
     assert isinstance(by_domain, dict) and not by_domain
-    assert source_items.index_payload[
+    without_root = source_items.index_payload[
         "valid_source_items_without_extractable_registrable_domain"
-    ] == []
+    ]
+    assert isinstance(without_root, list) and not without_root
     association = source_items.item_records[0]["target_associations"][0]
     assert association["error_reason"] == "no_strict_public_suffix_match"
     assert source_items.diagnostic_records[0]["reason"] == (
@@ -688,9 +688,10 @@ def test_hosts_line_separates_excluded_invalid_and_eligible_targets(
             }
         ]
     }
-    assert source_items.index_payload[
+    without_root = source_items.index_payload[
         "valid_source_items_without_extractable_registrable_domain"
-    ] == []
+    ]
+    assert isinstance(without_root, list) and not without_root
     assert target_path.read_text(encoding="utf-8") == (
         "0.0.0.0 good.example.org\n"
     )

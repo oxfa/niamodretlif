@@ -81,6 +81,7 @@ def _entry(cache_id: int, key: str, day: int, ref: str = MAIN) -> dict:
 def test_prepare_selects_one_exact_shared_cache_key(
     project_root: Path, tmp_path: Path, scenario: str
 ) -> None:
+    """Verify prepare selects one exact shared cache key."""
     step = _batch_step(project_root, "prepare_run", "select_worker_cache")
     pages = [[_entry(1, PREVIOUS, 1)], [
         _entry(2, LATEST, 2),
@@ -89,7 +90,9 @@ def test_prepare_selects_one_exact_shared_cache_key(
         _entry(5, "worker-cache-direct-1796126403", 3),
     ]] if scenario == "newest" else [[]]
     _install_cache_api(tmp_path, pages)
-    result = _run_step(tmp_path, step["run"], CACHE_API_ERROR="1" if scenario == "api-failure" else "")
+    result = _run_step(
+        tmp_path, step["run"], CACHE_API_ERROR="1" if scenario == "api-failure" else ""
+    )
     output = tmp_path / "outputs"
     if scenario == "api-failure":
         assert result.returncode == 69
@@ -108,6 +111,7 @@ def test_prepare_selects_one_exact_shared_cache_key(
 def test_aggregate_verifies_the_saved_key_before_publication(
     project_root: Path, tmp_path: Path, present: bool
 ) -> None:
+    """Verify aggregate verifies the saved key before publication."""
     step = _batch_step(project_root, "aggregate_and_publish", "confirm_worker_cache")
     pages = [[_entry(1, LATEST, 2, PREVIEW), _entry(2, LATEST + "0", 2)]]
     if present:
@@ -118,7 +122,9 @@ def test_aggregate_verifies_the_saved_key_before_publication(
     )
     assert result.returncode == (0 if present else 1), result.stderr
     log = (tmp_path / "aggregate.log").read_text()
-    assert (f"saved Worker cache: {LATEST}" if present else f"Could not confirm Worker cache {LATEST}") in log
+    assert (
+        f"saved Worker cache: {LATEST}" if present else f"Could not confirm Worker cache {LATEST}"
+    ) in log
     assert f"ref={MAIN}" in (tmp_path / "list-calls").read_text()
     assert f"key={LATEST}" in (tmp_path / "list-calls").read_text()
     steps = _load_job(project_root, "_pipeline-run-batch.yml", "aggregate_and_publish")["steps"]
@@ -140,6 +146,7 @@ def test_aggregate_verifies_the_saved_key_before_publication(
 def test_aggregate_generates_a_fresh_unix_seconds_key(
     project_root: Path, tmp_path: Path, timestamps: list[str], expected: str | None
 ) -> None:
+    """Verify aggregate generates a fresh unix seconds key."""
     step = _batch_step(project_root, "aggregate_and_publish", "inspect_merged_worker_cache")
     (tmp_path / "aggregate.json").write_text(
         json.dumps({"cache_merge_summary": {"merged_cache_count": 1}})
@@ -173,8 +180,11 @@ def test_aggregate_generates_a_fresh_unix_seconds_key(
 def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
     project_root: Path, tmp_path: Path
 ) -> None:
+    """Verify cleanup keeps latest worker snapshot per ref and two codeql caches."""
     cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
-    step = next(step for step in cleanup["steps"] if step["name"] == "Delete stale Worker and CodeQL caches")
+    step = next(
+        step for step in cleanup["steps"] if step["name"] == "Delete stale Worker and CodeQL caches"
+    )
     _install_cache_api(tmp_path, [
         [_entry(1, PREVIOUS, 1), _entry(3, PREVIOUS, 1, PREVIEW)],
         [
@@ -197,6 +207,7 @@ def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
 def test_scheduled_dispatch_requests_block_on_the_direct_ref(
     project_root: Path, tmp_path: Path, exit_code: int,
 ) -> None:
+    """Verify scheduled dispatch requests block on the direct ref."""
     job = _load_job(project_root, "pipeline-direct.yml", "dispatch_block")
     assert len(job["steps"]) == 1
     step = job["steps"][0]
@@ -223,8 +234,12 @@ def test_scheduled_dispatch_requests_block_on_the_direct_ref(
 def test_run_history_cleanup_retains_two_completed_runs_per_profile_and_preserves_active_runs(
     project_root: Path, tmp_path: Path
 ) -> None:
+    """Verify run history cleanup retains two completed runs per profile and preserves active runs.
+    """
     cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
-    step = next(step for step in cleanup["steps"] if step["name"] == "Delete stale pipeline workflow runs")
+    step = next(
+        step for step in cleanup["steps"] if step["name"] == "Delete stale pipeline workflow runs"
+    )
     records = [
         {"id": index, "status": status, "created_at": f"2026-12-{index:02d}T00:00:00Z"}
         for index, status in enumerate(
@@ -273,6 +288,7 @@ esac
 def test_batch_identity_disambiguates_diagnostics_and_handoffs(
     project_root: Path, tmp_path: Path, profile: str
 ) -> None:
+    """Verify batch identity disambiguates diagnostics and handoffs."""
     step = _batch_step(project_root, "prepare_run", "identity")
     result = _run_step(
         tmp_path, step["run"],
@@ -282,7 +298,11 @@ def test_batch_identity_disambiguates_diagnostics_and_handoffs(
     batch_id = f"batch-{profile}-123-attempt-2"
     assert (tmp_path / "outputs").read_text() == f"batch_id={batch_id}\n"
     prepare = _load_job(project_root, "_pipeline-run-batch.yml", "prepare_run")
-    stage = next(step for step in prepare["steps"] if step.get("name") == "Stage Prepare diagnostics for upload")
+    stage = next(
+        step
+        for step in prepare["steps"]
+        if step.get("name") == "Stage Prepare diagnostics for upload"
+    )
     log = tmp_path / "prepare.log"
     log.write_text("Prepare diagnostic\n")
     result = _run_step(
@@ -290,7 +310,10 @@ def test_batch_identity_disambiguates_diagnostics_and_handoffs(
         BATCH_ID=batch_id, DIAGNOSTIC_PATHS=stage["env"]["DIAGNOSTIC_PATHS"],
     )
     assert result.returncode == 0, result.stderr
-    assert {path.name for path in tmp_path.glob("*.log")} == {"prepare.log", f"{batch_id}-prepare.log"}
+    assert {path.name for path in tmp_path.glob("*.log")} == {
+        "prepare.log",
+        f"{batch_id}-prepare.log",
+    }
     assert (tmp_path / f"{batch_id}-prepare.log").read_bytes() == b"Prepare diagnostic\n"
     for job, id_expression in (
         ("prepare_run", "steps.identity.outputs.batch_id"),

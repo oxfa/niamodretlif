@@ -124,7 +124,9 @@ def _finish_worker(
     tmp_path: Path, *, results: dict[str, list[dict]] | None = None
 ) -> None:
     """Create deterministic worker outputs and finalize the handoff."""
-    results = results if results is not None else _domain_results_fixture()
+    evidence = WorkerDomainResultsEnvelope.model_validate(
+        results if results is not None else _domain_results_fixture()
+    )
     worker_root = tmp_path / "worker"
     assignment = prepare_worker_handoff_path(worker_id=WORKER, state_root=worker_root)
     manifest = load_prepare_worker_assignment(assignment)
@@ -159,7 +161,9 @@ def _finish_worker(
     write_worker_aggregate_manifest(
         WorkerAggregateManifest(
             worker_id=WORKER, conclusion="success", cache=snapshot,
-            public_suffix_snapshot_sha256=digest, **results,
+            public_suffix_snapshot_sha256=digest,
+            registrable_domain_results=evidence.registrable_domain_results,
+            input_domain_results=evidence.input_domain_results,
         ),
         worker_aggregate_handoff_path(state_root=worker_root, worker_id=WORKER),
     )
@@ -253,6 +257,7 @@ def test_aggregate_cli_publishes_from_restored_handoffs(prepared_pipeline: Path)
 def test_aggregate_checks_the_psl_digest_from_the_worker_run(
     prepared_pipeline: Path, monkeypatch: pytest.MonkeyPatch, case: str,
 ) -> None:
+    """Verify aggregate checks the PSL digest from the worker run."""
     worker_root = prepared_pipeline / "worker"
     assignment = prepare_worker_handoff_path(state_root=worker_root, worker_id=WORKER)
     payload = json.loads(assignment.read_bytes())
@@ -263,12 +268,12 @@ def test_aggregate_checks_the_psl_digest_from_the_worker_run(
         snapshot["sha256"] = hashlib.sha256(snapshot["text"].encode()).hexdigest()
         assignment.write_text(json.dumps(payload), encoding="utf-8")
 
-    def run_pipeline(*_args, **_kwargs):
+    async def run_pipeline(*_args, **_kwargs):
         if case == "failed":
             raise ValueError("fixture runtime failure")
         return WorkerDomainResultsEnvelope.model_validate(_domain_results_fixture())
 
-    monkeypatch.setattr(worker_runner, "run_prepared_pipeline", run_pipeline)
+    monkeypatch.setattr(worker_runner, "run_prepared_pipeline_async", run_pipeline)
     worker = run_fixture_worker(worker_id=WORKER, state_root=worker_root)
     assert worker["overall_conclusion"] == ("failure" if case == "failed" else "success")
     handoff = worker_aggregate_handoff_path(state_root=worker_root, worker_id=WORKER)
@@ -281,7 +286,11 @@ def test_aggregate_checks_the_psl_digest_from_the_worker_run(
     aggregate_root = prepared_pipeline / "aggregate"
     publish_root = prepared_pipeline / "rendered"
     if case in {"mismatch", "missing"}:
-        message = "PSL snapshot digest mismatch" if case == "mismatch" else "public_suffix_snapshot_sha256"
+        message = (
+            "PSL snapshot digest mismatch"
+            if case == "mismatch"
+            else "public_suffix_snapshot_sha256"
+        )
         with pytest.raises(ValueError, match=message):
             aggregate_fixture(state_root=aggregate_root, output_root=publish_root)
         assert not publish_root.exists()
@@ -302,6 +311,7 @@ def test_duplicate_final_output_still_merges_cache(
     _download_worker_result(prepared_pipeline)
 
     class DuplicateResultMerger(AggregateOutputMerger):
+        """Provide overlapping result sections to exercise duplicate detection."""
         def validate_unique_result_rows(self, source_payloads):
             sections = list(source_payloads)
             _, rows = sections[0]
@@ -400,5 +410,7 @@ def test_worker_ip_evidence_with_unicode_line_separator_survives_download(
     assert outcome["state"] == "aggregated"
     handoff = worker_aggregate_handoff_path(worker_id=WORKER, state_root=aggregate_root)
     manifest = load_worker_aggregate_manifest(handoff, worker_id=WORKER)
-    result = next(row for row in manifest.input_domain_results if row.input_domain == "ads.example.com")
+    result = next(
+        row for row in manifest.input_domain_results if row.input_domain == "ads.example.com"
+    )
     assert result.ip_location_results[0].region_name == region

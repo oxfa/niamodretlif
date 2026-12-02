@@ -5,14 +5,15 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.aggregate.readiness import (
-    AggregateReadinessChecker,
     VerifiedAggregateInputs,
+    check_aggregate_readiness,
 )
 from workflow_pipeline.aggregate.review import ReviewRowProjector
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
@@ -32,9 +33,9 @@ logger = logging.getLogger(__name__)
 class AggregateRunnerServices:
     """Collaborators used by aggregate batch execution."""
 
-    readiness_checker: AggregateReadinessChecker = dataclasses.field(
-        default_factory=AggregateReadinessChecker
-    )
+    readiness_checker: Callable[
+        [Path, Path], tuple[dict[str, Any], VerifiedAggregateInputs | None]
+    ] = check_aggregate_readiness
     output_merger: AggregateOutputMerger = dataclasses.field(
         default_factory=AggregateOutputMerger
     )
@@ -55,9 +56,8 @@ class AggregateBatchRunner:
         cache_output: Path,
     ) -> dict[str, Any]:
         """Aggregate downloaded handoffs into the caller's destinations."""
-        readiness, inputs = self.services.readiness_checker.check(
-            prepare_path=prepare_handoff,
-            worker_handoffs_dir=worker_handoffs_dir,
+        readiness, inputs = self.services.readiness_checker(
+            prepare_handoff, worker_handoffs_dir,
         )
         if inputs is not None:
             spec = inputs.prepare_manifest.aggregate_output_spec

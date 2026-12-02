@@ -73,6 +73,17 @@ def capture_completed_runtime() -> SimpleNamespace:
     )
 
 
+async def lookup_actionable_delegation(
+    _checker: Any, domain: str, **_kwargs: Any,
+) -> DelegationResult:
+    """Return an actionable delegation for an offline worker invocation."""
+    return DelegationResult(
+        domain=domain,
+        dns=DelegationDnsEvidence(ns_records_exist=True),
+        nameservers=["ns.example.com"],
+    )
+
+
 def actionable_delegation() -> DelegationResult:
     """Return one successful delegation outcome suitable for fan-out."""
     return DelegationResult(

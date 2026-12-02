@@ -7,8 +7,9 @@ import pytest
 from tests.support.public_suffix_test_support import TEST_PSL
 
 
-@pytest.fixture(scope="session")
-def public_suffix_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+@pytest.fixture(scope="session", name="public_suffix_cache")
+def build_public_suffix_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Seed a deterministic PSL cache for repository tests."""
     root = tmp_path_factory.mktemp("public-suffix-cache")
     directory = root / "workflow-pipeline"
     directory.mkdir()
@@ -20,6 +21,7 @@ def public_suffix_cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def use_fixture_public_suffix_cache(
     monkeypatch: pytest.MonkeyPatch, public_suffix_cache: Path,
 ) -> None:
+    """Point the runtime at the test session PSL cache."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(public_suffix_cache))
 
 

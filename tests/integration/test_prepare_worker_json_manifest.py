@@ -10,8 +10,10 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from tests.support.handoff_test_support import (
+    prepare_worker_handoff_path,
+)
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
-from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.assignment import (
     PreparedWorkerManifest,
     WorkerAssignmentPlanner,
@@ -22,7 +24,7 @@ from workflow_pipeline.prepare.models import (
     PreparedManualRouting,
     PreparedRootPlan,
 )
-from workflow_pipeline.worker.public_suffix import current_public_suffix_snapshot
+from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.worker.assignment_manifest import (
     PreparedDelegationProfile,
     PreparedRuntimeMetadata,
@@ -37,9 +39,7 @@ from workflow_pipeline.worker.profiles import (
     effective_host_resolution_profile,
     effective_ip_location_profile,
 )
-from tests.support.handoff_test_support import (
-    prepare_worker_handoff_path,
-)
+from workflow_pipeline.worker.public_suffix import current_public_suffix_snapshot
 
 PROFILE_MODELS = {
     "delegation": PreparedDelegationProfile,
@@ -309,7 +309,9 @@ def test_loader_rejects_missing_effective_settings(
         worker_root_plans={worker_id: {root: plan}},
     )
     prepared = WorkerAssignmentPlanner().build_worker_manifests(request)[0].manifest
-    path = write_prepare_worker_handoff(prepared, prepare_worker_handoff_path(state_root=tmp_path, worker_id=prepared.worker_id))
+    path = write_prepare_worker_handoff(
+        prepared, prepare_worker_handoff_path(state_root=tmp_path, worker_id=prepared.worker_id)
+    )
     assert json.loads(path.read_bytes())["runtime_spec"] == {
         "runtime": config["worker_runtime"]
     }

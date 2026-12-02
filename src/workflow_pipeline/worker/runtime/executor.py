@@ -138,6 +138,7 @@ class RuntimeInputContext:
 
     config: dict[str, Any]
     prepared_metadata: PreparedRuntimeMetadata
+    cache_path: Path
 
 
 @dataclasses.dataclass(frozen=True)
@@ -147,6 +148,7 @@ class RuntimeWorkerResources:
     cache: RuntimeCacheResources
     writer: WorkerResultCollector
     dns_coordinator_state: DNSQueryCoordinatorState
+    dns_factory: RuntimeDNSCheckerFactory
     busy_state: BusyStateRecorder
 
 
@@ -301,26 +303,31 @@ class PipelineExecutor:
         config: dict[str, Any],
         *,
         prepared_metadata: PreparedRuntimeMetadata,
+        cache_bundle: WorkerCacheBundle | None = None,
+        dns_coordinator_state: DNSQueryCoordinatorState | None = None,
     ) -> None:
         cache_payload, stage_payload = validate_worker_runtime_payload(config)
+        cache_file = str(cache_payload.get("cache_file", "")).strip()
+        cache_path = Path(cache_file).absolute()
+        bundle = (
+            cache_bundle if cache_bundle is not None else WorkerCacheBundle.for_path(cache_path)
+        )
+        bundle.require_cache_path(cache_path)
         self._input_context = RuntimeInputContext(
             config=config,
             prepared_metadata=prepared_metadata,
+            cache_path=cache_path,
         )
         self._loader = RuntimeItemLoader(prepared_metadata=prepared_metadata)
-        cache_file = str(cache_payload.get("cache_file", "")).strip()
-        cache_path = Path(cache_file)
         cache = CacheRepository.load(cache_path)
         cache.close()
-        cache_bundle = WorkerCacheBundle(cache_path)
+        dns_state = dns_coordinator_state or DNSQueryCoordinatorState()
         self._resources = RuntimeWorkerResources(
-            cache=RuntimeCacheResources(bundle=cache_bundle),
+            cache=RuntimeCacheResources(bundle=bundle),
             writer=WorkerResultCollector(assignment=prepared_metadata),
-            dns_coordinator_state=DNSQueryCoordinatorState(),
+            dns_coordinator_state=dns_state,
+            dns_factory=RuntimeDNSCheckerFactory(coordinator_state=dns_state),
             busy_state=BusyStateRecorder(),
-        )
-        self._dns_factory = RuntimeDNSCheckerFactory(
-            coordinator_state=self._resources.dns_coordinator_state
         )
         stage_concurrency = _runtime_stage_concurrency_counts(stage_payload)
         concurrency_settings = _runtime_stage_concurrency_settings(
@@ -421,7 +428,7 @@ class PipelineExecutor:
         self, delegation_profile: Mapping[str, Any], registrable_domain: str
     ) -> DelegationResult:
         """Run or join one root-level delegation lookup."""
-        checker = self._dns_factory.build_delegation(delegation_profile)
+        checker = self._resources.dns_factory.build_delegation(delegation_profile)
         resolver_key = checker.delegation_resolver_key()
         task_key = (registrable_domain, resolver_key)
         task = self._delegation_tasks.get(task_key)
@@ -466,7 +473,7 @@ class PipelineExecutor:
         host_profile = parsed.host_resolution_profile
         if host_profile is None:
             raise ValueError(f"host resolution is disabled for {parsed.entry.host!r}")
-        checker = self._dns_factory.build_host_resolution(host_profile)
+        checker = self._resources.dns_factory.build_host_resolution(host_profile)
         if parsed.entry.registrable_domain is None:
             raise ValueError(
                 f"host resolution requires a registrable root: {parsed.entry.host!r}"
@@ -903,6 +910,7 @@ class PipelineExecutor:
 
     async def run_async(self) -> WorkerDomainResultsEnvelope:
         """Run the prepared assignments through async stage queues."""
+        self._resources.cache.bundle.require_cache_path(self._input_context.cache_path)
         queue_bundle = RuntimeQueueSet.create()
         self._log_run_start()
         tasks = await self._start_runtime_tasks(queue_bundle)

@@ -68,6 +68,8 @@ class DelegationStage:
                         )
                         else delegation_transition.route
                     )
+                    if disposition == "filtered":
+                        raise ValueError("delegation cannot terminate with a filtered route")
                     await self.runtime.put_root_result(
                         queue_bundle,
                         RegistrableDomainResult(

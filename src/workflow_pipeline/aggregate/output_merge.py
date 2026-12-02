@@ -6,14 +6,14 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Callable, Iterable, cast
+from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel
 
 from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.review import (
-    REVIEW_OUTPUT_COLUMNS,
     ReviewOutputRow,
+    normalize_projected_review_row,
     review_row_signature,
     write_projected_review_rows,
 )
@@ -293,7 +293,7 @@ class AggregateOutputMerger:
 
     def merge_review_payloads(
         self,
-        source_payloads: Iterable[tuple[str, Iterable[Mapping[str, Any]]]],
+        source_payloads: Iterable[tuple[str, Iterable[Mapping[str, object]]]],
         target_path: Path,
     ) -> None:
         """Merge embedded projected review rows in deterministic order."""
@@ -301,7 +301,7 @@ class AggregateOutputMerger:
         seen_review_rows: dict[str, str] = {}
         for source_label, rows in source_payloads:
             for row in rows:
-                normalized_row = self._normalize_projected_review_row(row)
+                normalized_row = normalize_projected_review_row(row)
                 signature = review_row_signature(normalized_row)
                 existing = seen_review_rows.get(signature)
                 if existing is not None:
@@ -323,15 +323,6 @@ class AggregateOutputMerger:
 
     def _canonical_row_signature(self, row: dict[str, Any]) -> str:
         return json.dumps(row, sort_keys=True, separators=(",", ":"))
-
-    def _normalize_projected_review_row(
-        self, row: Mapping[str, Any]
-    ) -> ReviewOutputRow:
-        """Normalize one aggregate review CSV row without reprojecting values."""
-        return cast(
-            ReviewOutputRow,
-            {column: str(row.get(column, "")) for column in REVIEW_OUTPUT_COLUMNS},
-        )
 
     def _write_projected_review_rows(
         self, review_path: Path, review_rows: list[ReviewOutputRow]

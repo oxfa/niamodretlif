@@ -13,7 +13,7 @@ from workflow_pipeline.worker.dns_query.lookup import (
 def test_dns_resolver_entries_require_mapping_shape() -> None:
     """Resolver entries use the normalized object shape from configuration."""
     with pytest.raises(ValueError, match="resolver entries must be mappings"):
-        dns_resolver_entry_values(["1.1.1.1"])  # type: ignore[arg-type]
+        dns_resolver_entry_values(["1.1.1.1"])
 
 
 def test_dns_stage_rejects_separate_resolver_weights() -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
@@ -96,7 +96,7 @@ class RegistrableDomainResult:
     """One root-level delegation result and its application disposition."""
 
     registrable_domain: str
-    disposition: str
+    disposition: Literal["actionable", "review", "unactionable"]
     delegation_result: DelegationResult
 
 

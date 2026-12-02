@@ -101,7 +101,7 @@ class PreparedBatchWriter:
         valid_source_hosts = source_item_handoff.valid_source_hosts
         manually_added_domains = [
             ManuallyAddedDomain(host=host, registrable_domain=entry.registrable_domain)
-            for host, entry in sorted(prepared_inputs.manually_added_entries.items())
+            for host, entry in sorted(prepared_inputs.manual_inputs.added_entries.items())
             if host not in valid_source_hosts
         ]
         planning_inputs = self.assignment_planner.planning_inputs_from_prepared(
@@ -128,7 +128,7 @@ class PreparedBatchWriter:
                     manifest.worker_id
                     for manifest in assignment_artifacts.worker_manifests
                 ],
-                excluded_source_hosts=sorted(prepared_inputs.excluded_source_hosts),
+                excluded_source_hosts=sorted(prepared_inputs.manual_inputs.excluded_hosts),
                 manually_added_domains=manually_added_domains,
                 preparation_terminal_rows=prepared_inputs.preparation_terminal_rows,
                 source_metadata=source_item_handoff.source_metadata,

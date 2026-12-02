@@ -226,22 +226,42 @@ def build_ip_location_cache_writer(
     return CacheWriteDispatcher(path, _write_ip_location, maxsize=maxsize)
 
 
+@dataclass
 class WorkerCacheBundle:
     """Own the cache reader and the three named Worker stage writers."""
 
-    def __init__(self, cache_path: Path) -> None:
-        self.reader = AsyncCacheService(cache_path)
-        self.delegation_writer = build_delegation_cache_writer(
-            cache_path, maxsize=DELEGATION_WRITER_QUEUE_SIZE
-        )
-        self.host_resolution_writer = build_host_resolution_cache_writer(
-            cache_path, maxsize=HOST_RESOLUTION_WRITER_QUEUE_SIZE
-        )
-        self.ip_location_writer = build_ip_location_cache_writer(
-            cache_path, maxsize=IP_LOCATION_WRITER_QUEUE_SIZE
+    reader: AsyncCacheService
+    delegation_writer: CacheWriteDispatcher[DelegationCacheWriteRequest]
+    host_resolution_writer: CacheWriteDispatcher[HostResolutionCacheWriteRequest]
+    ip_location_writer: CacheWriteDispatcher[IpLocationCacheWriteRequest]
+
+    @classmethod
+    def for_path(cls, cache_path: Path) -> WorkerCacheBundle:
+        """Construct the reader and bounded writer queues for a Worker cache."""
+        return cls(
+            reader=AsyncCacheService(cache_path),
+            delegation_writer=build_delegation_cache_writer(
+                cache_path, maxsize=DELEGATION_WRITER_QUEUE_SIZE
+            ),
+            host_resolution_writer=build_host_resolution_cache_writer(
+                cache_path, maxsize=HOST_RESOLUTION_WRITER_QUEUE_SIZE
+            ),
+            ip_location_writer=build_ip_location_cache_writer(
+                cache_path, maxsize=IP_LOCATION_WRITER_QUEUE_SIZE
+            ),
         )
 
     @property
     def writers(self) -> tuple[CacheWriteDispatcher[Any], ...]:
         """Return the stage writers for startup and shutdown."""
         return self.delegation_writer, self.host_resolution_writer, self.ip_location_writer
+
+    def require_cache_path(self, configured: Path) -> None:
+        """Require the reader and named writers to use the configured database."""
+        expected = configured.resolve()
+        for component in (self.reader, *self.writers):
+            if component.path.resolve() != expected:
+                raise ValueError(
+                    f"cache bundle must use the configured cache path {configured}; "
+                    f"got {component.path}"
+                )

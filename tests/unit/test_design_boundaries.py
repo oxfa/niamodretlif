@@ -6,7 +6,6 @@ import dataclasses
 import json
 from importlib.util import resolve_name
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -19,10 +18,14 @@ from tests.support.runtime_stage_support import (
 )
 from workflow_pipeline.worker.assignment_manifest import load_prepare_worker_assignment
 from workflow_pipeline.worker import routing
+from workflow_pipeline.worker.cache.service import WorkerCacheBundle
 from workflow_pipeline.worker.config import WorkerRuntimeConfig, WorkerSourceSettings
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.dns_query import lookup as dns_lookup
-from workflow_pipeline.worker.dns_query.query_coordinator import DNSEndpoint
+from workflow_pipeline.worker.dns_query.query_coordinator import (
+    DNSEndpoint,
+    DNSQueryCoordinatorState,
+)
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.outcomes import DELEGATION_TO_HOST_RESOLUTION_NS_NODATA
 from workflow_pipeline.worker.profiles import (
@@ -37,6 +40,7 @@ from workflow_pipeline.worker.runtime.contracts import (
     RegistrableDomainResult,
     RuntimeItemPosition,
 )
+from workflow_pipeline.worker.runtime.dns_factory import RuntimeDNSCheckerFactory
 from workflow_pipeline.worker.runtime.executor import PipelineExecutor
 from workflow_pipeline.worker.runtime.result_collector import WorkerResultCollector
 from workflow_pipeline.worker.runtime.results import CompletedResultRequest, build_completed_result
@@ -51,6 +55,7 @@ def _runtime_payload(cache_path: Path) -> dict[str, Any]:
 
 
 def test_worker_rejects_nonpositive_stage_minimum_in_assignment(tmp_path: Path) -> None:
+    """Verify worker rejects nonpositive stage minimum in assignment."""
     runtime = _runtime_payload(tmp_path / "cache.sqlite")["runtime"]
     runtime["stage_concurrency"]["minimums"]["ip_location"] = 0
     path = tmp_path / "prepare-to-worker-01.json"
@@ -67,6 +72,7 @@ def test_worker_rejects_nonpositive_stage_minimum_in_assignment(tmp_path: Path) 
 
 
 def test_direct_runtime_rejects_nonpositive_stage_minimum(tmp_path: Path) -> None:
+    """Verify direct runtime rejects nonpositive stage minimum."""
     payload = _runtime_payload(tmp_path / "cache.sqlite")
     payload["runtime"]["stage_concurrency"]["minimums"]["ip_location"] = 0
     with pytest.raises(ValueError, match=r"minimums\.ip_location"):
@@ -77,13 +83,16 @@ def test_direct_runtime_rejects_nonpositive_stage_minimum(tmp_path: Path) -> Non
 def test_lookup_registers_only_its_own_dns_stage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
+    """Verify lookup registers only its own DNS stage."""
     def endpoint(*, nameserver, weight, **_):
         return DNSEndpoint("system_resolver", nameserver, object(), weight)
 
     monkeypatch.setattr(dns_lookup, "build_dns_endpoint", endpoint)
+    dns_state = DNSQueryCoordinatorState()
     runtime = PipelineExecutor(
         _runtime_payload(tmp_path / "cache.sqlite"),
         prepared_metadata=validated_worker_assignment({}),
+        dns_coordinator_state=dns_state,
     )
     settings = WorkerSourceSettings().effective_payload(source_id="fixture")
     try:
@@ -105,15 +114,17 @@ def test_lookup_registers_only_its_own_dns_stage(
                 position=RuntimeItemPosition(0, 1),
                 host_resolution_profile=effective_host_resolution_profile(settings),
             )))
-        registered = runtime._resources.dns_coordinator_state.coordinators.values()
+        registered = dns_state.coordinators.values()
         assert {coordinator.stage for coordinator in registered} == {stage}
     finally:
         runtime.close()
 
 
 def test_worker_handoff_projects_only_declared_evidence_fields() -> None:
+    """Verify worker handoff projects only declared evidence fields."""
     @dataclasses.dataclass(frozen=True)
     class InstrumentedDelegationResult(DelegationResult):
+        """Attach runtime-only evidence to exercise result projection."""
         diagnostic: str = "internal only"
 
     observed = actionable_delegation()
@@ -136,6 +147,7 @@ def test_worker_handoff_projects_only_declared_evidence_fields() -> None:
 def test_delegation_actionability_tracks_the_routing_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Verify delegation actionability tracks the routing decision."""
     result = actionable_delegation()
     monkeypatch.setattr(routing, "_DELEGATION_STAGE_ROUTE_CODES", {
         "ns_nodata": DELEGATION_TO_HOST_RESOLUTION_NS_NODATA,
@@ -148,18 +160,27 @@ def test_delegation_actionability_tracks_the_routing_decision(
 
 
 def test_delegation_cache_write_uses_the_named_writer(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    delegation_writer = SimpleNamespace(enqueue=AsyncMock())
-    unrelated_writer = SimpleNamespace(enqueue=AsyncMock())
-    cache = SimpleNamespace(
-        bundle=SimpleNamespace(
-            delegation_writer=delegation_writer,
-            writers=[unrelated_writer, delegation_writer],
-        ),
-        reader=SimpleNamespace(get_fresh_delegation=AsyncMock(return_value=None)),
-        stats={"delegation_cache_misses": 0},
+    """Verify delegation cache write uses the named writer."""
+    bundle = WorkerCacheBundle.for_path(tmp_path / "cache.sqlite")
+    delegation_enqueue = AsyncMock()
+    host_enqueue = AsyncMock()
+    monkeypatch.setattr(bundle.delegation_writer, "enqueue", delegation_enqueue)
+    monkeypatch.setattr(bundle.host_resolution_writer, "enqueue", host_enqueue)
+    monkeypatch.setattr(
+        WorkerCacheBundle, "writers",
+        property(lambda cache: (cache.host_resolution_writer, cache.delegation_writer)),
     )
+    cache = lookup_services.RuntimeCacheResources(bundle)
+    monkeypatch.setattr(
+        dns_lookup, "build_dns_endpoint",
+        lambda *, nameserver, weight, **_: DNSEndpoint(
+            "system_resolver", nameserver, object(), weight
+        ),
+    )
+    settings = WorkerSourceSettings().effective_payload(source_id="fixture")
+    checker = RuntimeDNSCheckerFactory().build_delegation(effective_delegation_profile(settings))
     monkeypatch.setattr(
         lookup_services, "lookup_delegation_async",
         AsyncMock(return_value=actionable_delegation()),
@@ -171,13 +192,13 @@ def test_delegation_cache_write_uses_the_named_writer(
         busy_state=lookup_services.BusyStateRecorder(),
     )
     asyncio.run(service.lookup_delegation_root_once(
-        checker=object(),
+        checker=checker,
         registrable_domain="example.com",
         resolver_key="system",
         cache_ttl_days={"actionable": 7, "unactionable": 1},
     ))
-    delegation_writer.enqueue.assert_awaited_once()
-    unrelated_writer.enqueue.assert_not_awaited()
+    delegation_enqueue.assert_awaited_once()
+    host_enqueue.assert_not_awaited()
 
 
 def _import_targets(node: ast.AST, package: str) -> list[str]:
@@ -194,6 +215,7 @@ def _import_targets(node: ast.AST, package: str) -> list[str]:
 def test_stage_source_dependencies_follow_the_handoff_direction(
     project_root: Path,
 ) -> None:
+    """Verify stage source dependencies follow the handoff direction."""
     allowed = {
         "pipeline_run": {"prepare", "worker", "aggregate", "shared"},
         "aggregate": {"prepare", "worker", "shared"},
@@ -208,6 +230,8 @@ def test_stage_source_dependencies_follow_the_handoff_direction(
         owner = relative.parts[0] if len(relative.parts) > 1 else "shared"
         containing_package = ".".join(("workflow_pipeline", *relative.parent.parts))
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
             for imported in _import_targets(node, containing_package):
                 if not imported.startswith("workflow_pipeline."):
                     continue

@@ -1,3 +1,5 @@
+"""Validate the JSON handoff formats shared by pipeline stages."""
+
 import json
 import logging
 import os
@@ -15,14 +17,18 @@ from tests.support.handoff_test_support import (
     prepare_aggregate_handoff_path,
     prepare_worker_handoff_path,
     run_fixture_worker,
-    worker_aggregate_handoff_path,
     simulate_handoff_download,
+    worker_aggregate_handoff_path,
+    write_prepare_worker_fixture,
     write_prepared_batch,
     write_prepared_handoffs,
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
+from tests.support.runtime_stage_support import lookup_actionable_delegation
+from workflow_pipeline.pipeline_run.commands import main
 from workflow_pipeline.prepare.batch_writer import PreparedBatchWriter
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import load_prepare_aggregate_manifest
+from workflow_pipeline.worker.runtime import lookup_services
 from workflow_pipeline.worker.runtime import runner as worker_runner
 from workflow_pipeline.worker.worker_to_aggregate_manifest import (
     WorkerAggregateManifest,
@@ -31,6 +37,7 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 
 
 def test_restored_prepare_handoff_requires_original_source_text(tmp_path):
+    """Verify restored prepare handoff requires original source text."""
     source_root = tmp_path / "prepared"
     workers = ["worker-01", "worker-02", "worker-03"]
     write_prepared_batch(source_root, config_name="block", worker_ids=workers)
@@ -50,6 +57,7 @@ def test_restored_prepare_handoff_requires_original_source_text(tmp_path):
 
 @pytest.mark.parametrize("worker_id", ["aggregate", "Aggregate", "worker-01-to-aggregate"])
 def test_prepare_assignment_rejects_worker_ids_that_overlap_other_handoffs(tmp_path, worker_id):
+    """Verify prepare assignment rejects worker ids that overlap other handoffs."""
     with pytest.raises(ValueError):
         prepare_worker_handoff_path(
             state_root=tmp_path, worker_id=worker_id
@@ -64,12 +72,11 @@ def _step_run_references_host(step, expected_host):
     return False
 
 
-def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, tmp_path):
+def _worker_network_step(project_root):
     workflow = yaml.safe_load(
         (project_root / ".github/workflows/_pipeline-run-batch.yml").read_text()
     )
     worker_job = workflow["jobs"]["run_workers"]
-    batch_id = "batch-direct-123-attempt-1"
     worker_steps = worker_job["steps"]
     report = next(
         index
@@ -106,6 +113,13 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
     assert "steps.process.outcome == 'failure'" in network["if"]
     assert worker_steps.index(network) < worker_steps.index(stage) < worker_steps.index(uploads[0])
 
+    return network
+
+
+def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, tmp_path):
+    """Verify workflow uploads diagnostics after worker failure report."""
+    network = _worker_network_step(project_root)
+    batch_id = "batch-direct-123-attempt-1"
     curl = tmp_path / "curl"
     curl.write_text(
         '#!/bin/bash\n'
@@ -142,6 +156,7 @@ def test_workflow_uploads_diagnostics_after_worker_failure_report(project_root, 
 
 
 def test_worker_with_invalid_assignment_clears_prior_result(tmp_path):
+    """Verify worker with invalid assignment clears prior result."""
     worker_id = "worker-01"
     assignment = prepare_worker_handoff_path(
         worker_id=worker_id, state_root=tmp_path
@@ -165,14 +180,45 @@ def test_worker_with_invalid_assignment_clears_prior_result(tmp_path):
 
 
 def test_production_code_has_four_package_owners(project_root):
+    """Verify production code has four package owners."""
     package = project_root / "src/workflow_pipeline"
     entries = {path.relative_to(package).parts[0] for path in package.rglob("*.py")}
     assert entries == {"__init__.py", "aggregate", "pipeline_run", "prepare", "worker"}
 
 
+def test_worker_reports_cache_snapshot_allocation_failure(tmp_path, monkeypatch, capsys):
+    """Keep the terminal failure result when cache snapshot allocation fails."""
+    worker_id = "worker-01"
+    write_prepare_worker_fixture(tmp_path, worker_id=worker_id)
+    assignment = prepare_worker_handoff_path(state_root=tmp_path, worker_id=worker_id)
+    handoff = worker_aggregate_handoff_path(state_root=tmp_path, worker_id=worker_id)
+    cache = tmp_path / "cache.sqlite"
+
+    def fail_snapshot(path: Path) -> None:
+        assert path == cache and path.is_file()
+        raise MemoryError("cache snapshot allocation failed")
+
+    monkeypatch.setattr(worker_runner, "snapshot_worker_cache", fail_snapshot)
+    assert main([
+        "worker",
+        "--prepare-to-worker-handoff", str(assignment),
+        "--worker-to-aggregate-handoff", str(handoff),
+        "--worker-cache", str(cache),
+    ]) == 1
+
+    reply = json.loads(capsys.readouterr().out)
+    terminal = json.loads(handoff.read_text(encoding="utf-8"))
+    assert reply["overall_conclusion"] == terminal["conclusion"] == "failure"
+    assert reply["handoff_path"] == str(handoff)
+    assert reply["error_reason"] == terminal["failure_reason"] == "cache snapshot allocation failed"
+    assert terminal["worker_id"] == worker_id
+    assert terminal["public_suffix_snapshot_sha256"] == fixture_public_suffix_snapshot()["sha256"]
+
+
 def test_retry_does_not_publish_stale_batch_when_worker_write_fails(
     tmp_path, monkeypatch
 ):
+    """Verify retry does not publish stale batch when worker write fails."""
     workers = ["worker-01", "worker-02", "worker-03"]
     prepared = write_prepared_batch(tmp_path, config_name="block", worker_ids=workers)
     real_replace = os.replace
@@ -199,23 +245,31 @@ def test_retry_does_not_publish_stale_batch_when_worker_write_fails(
         assert not path.exists()
 
 
+def _deliver_worker_result(tmp_path, prepared, download_dir, worker_id, monkeypatch):
+    work_root = tmp_path / worker_id
+    assignment = prepare_worker_handoff_path(
+        state_root=prepared, worker_id=worker_id,
+    )
+    target = prepare_worker_handoff_path(
+        state_root=work_root, worker_id=worker_id,
+    )
+    simulate_handoff_download(assignment, target.parent)
+    with monkeypatch.context() as worker_environment:
+        worker_environment.chdir(work_root)
+        result = run_fixture_worker(worker_id=worker_id, state_root=work_root)
+    assert result["overall_conclusion"] == "success", result
+    assert not (work_root / "output").exists()
+    result_upload = work_root / result["handoff_path"]
+    simulate_handoff_download(result_upload, download_dir)
+
+
 def test_batch_with_three_workers_reaches_aggregate_with_validated_results(
     tmp_path, monkeypatch
 ):
-    from workflow_pipeline.worker.delegation.lookup import (
-        DelegationDnsEvidence,
-        DelegationResult,
+    """Verify batch with three workers reaches aggregate with validated results."""
+    monkeypatch.setattr(
+        lookup_services, "lookup_delegation_async", lookup_actionable_delegation
     )
-    from workflow_pipeline.worker.runtime import lookup_services
-
-    async def lookup_delegation(_checker, domain, **_kwargs):
-        return DelegationResult(
-            domain=domain,
-            dns=DelegationDnsEvidence(ns_records_exist=True),
-            nameservers=["ns.example.com"],
-        )
-
-    monkeypatch.setattr(lookup_services, "lookup_delegation_async", lookup_delegation)
     workers = ["worker-01", "worker-02", "worker-03"]
     prepared = tmp_path / "prepared"
     aggregate_root = tmp_path / "aggregate"
@@ -224,28 +278,14 @@ def test_batch_with_three_workers_reaches_aggregate_with_validated_results(
     prepare_target = prepare_aggregate_handoff_path(state_root=aggregate_root)
     simulate_handoff_download(prepare_upload, prepare_target.parent)
     with pytest.raises(ValueError, match="handoff file set mismatch") as error:
-        check_fixture_handoffs(aggregate_root)[0]
+        check_fixture_handoffs(aggregate_root)
     missing = [worker_aggregate_handoff_path(
         worker_id=worker_id, state_root=aggregate_root,
     ).name for worker_id in workers]
     assert str(error.value) == f"handoff file set mismatch: missing={missing!r} unexpected=[]"
 
     for worker_id in workers:
-        work_root = tmp_path / worker_id
-        assignment = prepare_worker_handoff_path(
-            state_root=prepared, worker_id=worker_id,
-        )
-        target = prepare_worker_handoff_path(
-            state_root=work_root, worker_id=worker_id,
-        )
-        simulate_handoff_download(assignment, target.parent)
-        with monkeypatch.context() as worker_environment:
-            worker_environment.chdir(work_root)
-            result = run_fixture_worker(worker_id=worker_id, state_root=work_root)
-        assert result["overall_conclusion"] == "success", result
-        assert not (work_root / "output").exists()
-        result_upload = work_root / result["handoff_path"]
-        simulate_handoff_download(result_upload, prepare_target.parent)
+        _deliver_worker_result(tmp_path, prepared, prepare_target.parent, worker_id, monkeypatch)
 
     output_root = tmp_path / "rendered results"
     outcome = aggregate_fixture(
@@ -264,10 +304,11 @@ def test_batch_with_three_workers_reaches_aggregate_with_validated_results(
     ]
 
 
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("failure_type", [None, RuntimeError, TypeError])
 def test_direct_worker_protects_http_debug_logs_and_restores_logging(
-    tmp_path, caplog, monkeypatch, fails,
+    tmp_path, caplog, monkeypatch, failure_type,
 ):
+    """Redact Worker failure handoffs and restore the HTTP logger after execution."""
     workers = ["worker-01", "worker-02"]
     write_prepared_batch(tmp_path, config_name="block", worker_ids=workers)
     worker_id = workers[-1]
@@ -277,29 +318,32 @@ def test_direct_worker_protects_http_debug_logs_and_restores_logging(
     pool_logger = logging.getLogger("urllib3.connectionpool")
     caplog.set_level(logging.DEBUG, logger=pool_logger.name)
 
+    token = "synthetic token marker"
+    monkeypatch.setenv("IP_LOCATION_IPINFO_TOKEN", token)
     invocation_directory = Path.cwd()
 
-    def process(*args, **kwargs):
+    async def process(*_args, **_kwargs):
         assert Path.cwd() == invocation_directory
         pool_logger.debug("HTTP request path with a synthetic token marker")
         pool_logger.info("HTTP progress without a token")
-        if fails:
-            raise RuntimeError("fixture runtime failure")
+        if failure_type is not None:
+            raise failure_type(f"fixture runtime failure: {token}")
         return worker_runner.WorkerDomainResultsEnvelope(
             registrable_domain_results=[], input_domain_results=[],
         )
 
-    monkeypatch.setattr(worker_runner, "run_prepared_pipeline", process)
+    monkeypatch.setattr(worker_runner, "run_prepared_pipeline_async", process)
     outcome = run_fixture_worker(
         worker_id=worker_id, state_root=worker_root,
     )
 
-    assert outcome["overall_conclusion"] == ("failure" if fails else "success")
+    assert outcome["overall_conclusion"] == ("failure" if failure_type is not None else "success")
     terminal = json.loads((worker_root / outcome["handoff_path"]).read_text(encoding="utf-8"))
     assert terminal["conclusion"] == outcome["overall_conclusion"]
-    if fails:
-        assert terminal["failure_reason"] == "fixture runtime failure"
+    if failure_type is not None:
+        assert terminal["failure_reason"] == "fixture runtime failure: [REDACTED]"
+        assert outcome["error_reason"] == terminal["failure_reason"]
     assert pool_logger.level == logging.DEBUG
     assert "HTTP progress without a token" in caplog.text
-    assert "synthetic token marker" not in caplog.text
+    assert token not in caplog.text
     assert not list(tmp_path.rglob("*.log"))

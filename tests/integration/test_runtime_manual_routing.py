@@ -9,12 +9,12 @@ from tests.support.runtime_stage_support import (
     capture_completed_runtime,
     review_delegation,
 )
-from workflow_pipeline.prepare.sources.parser import DomainEntry
 from workflow_pipeline.worker.routing import (
     DelegationRoutingPolicy,
     ManualRoutingPolicy,
 )
 from workflow_pipeline.worker.runtime.contracts import (
+    AssignedDomain,
     ParsedInputDomain,
     RuntimeItemPosition,
     RuntimeManualRouting,
@@ -32,7 +32,7 @@ def _parsed(
 ) -> ParsedInputDomain:
     """Build one input-domain work item with explicit routing settings."""
     return ParsedInputDomain(
-        entry=DomainEntry(host=input_domain, registrable_domain="example.com"),
+        entry=AssignedDomain(host=input_domain, registrable_domain="example.com"),
         position=RuntimeItemPosition(sequence=0, total=1),
         manual_routing=RuntimeManualRouting(
             manually_selected_for_filtered=manually_selected_for_filtered,

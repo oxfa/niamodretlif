@@ -9,9 +9,14 @@ from typing import Any
 import pytest
 
 from tests.support.runtime_stage_support import runtime_stage_settings
+from workflow_pipeline.worker.assignment_manifest import (
+    PreparedRuntimeMetadata,
+)
+from workflow_pipeline.worker.runtime import config_validation
 from workflow_pipeline.worker.runtime.config_validation import (
     validate_worker_runtime_payload,
 )
+from workflow_pipeline.worker.runtime.executor import PipelineExecutor
 
 
 def _runtime_payload() -> dict[str, Any]:
@@ -41,6 +46,7 @@ def test_runtime_payload_accepts_exact_canonical_shape() -> None:
 
 @pytest.mark.parametrize("value", ["1", "1.0", 1.5, True])
 def test_direct_runtime_rejects_noninteger_minimum_inputs(value: object) -> None:
+    """Verify direct runtime rejects noninteger minimum inputs."""
     payload = _runtime_payload()
     payload["runtime"]["stage_concurrency"]["minimums"]["delegation"] = value
 
@@ -49,6 +55,7 @@ def test_direct_runtime_rejects_noninteger_minimum_inputs(value: object) -> None
 
 
 def test_runtime_payload_rejects_a_second_cache_path() -> None:
+    """Verify runtime payload rejects a second cache path."""
     payload = _runtime_payload()
     payload["cache"] = {
         "cache_file": "/state/cache.sqlite",
@@ -63,6 +70,7 @@ def test_runtime_payload_rejects_a_second_cache_path() -> None:
     [("sources", []), ("output_spec", {"filtered": "/state/filtered.txt"})],
 )
 def test_runtime_payload_rejects_source_and_publish_fields(field: str, value: object) -> None:
+    """Verify runtime payload rejects source and publish fields."""
     payload = _runtime_payload()
     payload[field] = value
 
@@ -73,12 +81,7 @@ def test_runtime_payload_rejects_source_and_publish_fields(field: str, value: ob
 def test_executor_reads_validated_runtime_sections_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from workflow_pipeline.worker.assignment_manifest import (
-        PreparedRuntimeMetadata,
-    )
-    from workflow_pipeline.worker.runtime import config_validation
-    from workflow_pipeline.worker.runtime.executor import PipelineExecutor
-
+    """Verify executor reads validated runtime sections once."""
     counts: Counter[str] = Counter()
     original_mapping_payload = config_validation.mapping_payload
 

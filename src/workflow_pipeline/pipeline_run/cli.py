@@ -10,6 +10,7 @@ from typing import Any
 
 
 def print_json(payload: dict[str, Any]) -> None:
+    """Print one formatted JSON result to stdout."""
     print(json.dumps(payload, indent=2, sort_keys=True))
 
 
@@ -39,11 +40,13 @@ def add_arguments(
     parser: argparse.ArgumentParser,
     arguments: list[tuple[str, dict[str, Any]]],
 ) -> None:
+    """Register the argument specifications on the parser."""
     for name, kwargs in arguments:
         parser.add_argument(name, **kwargs)
 
 
 def add_log_level_argument(parser: argparse.ArgumentParser) -> None:
+    """Add the shared log-level option."""
     parser.add_argument(
         "--log-level",
         choices=["warning", "info", "debug"],

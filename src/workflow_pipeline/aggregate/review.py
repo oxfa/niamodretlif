@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import csv
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any, TypedDict, cast
 
 from workflow_pipeline.prepare.outcomes import PREPARE_ROUTE_REASONS
+from workflow_pipeline.worker.outcomes import IPLocationOutputFields
 from workflow_pipeline.worker import outcomes
 
 REVIEW_OUTPUT_COLUMNS = (
@@ -38,16 +38,6 @@ _IP_LOCATION_LOOKUP_FAILURE_REVIEW_REASON = {
 }
 
 
-class IPLocationOutputFields(TypedDict):
-    """IP-location diagnostics shared by raw terminal rows and review output."""
-
-    ip_location_status: str
-    ip_location_reason: str
-    ip_location_policy_status: str
-    ip_location_policy_reason: str
-    ip_location_provider: str
-
-
 class ReviewOutputRow(IPLocationOutputFields):
     """Typed projection used by the review CSV output."""
 
@@ -61,7 +51,7 @@ class ReviewOutputRow(IPLocationOutputFields):
     host_resolution_reason: str
 
 
-def review_reason_for_row(row: dict[str, Any]) -> str:
+def review_reason_for_row(row: Mapping[str, object]) -> str:
     """Return a user-facing reason for why one row landed in review output."""
     route_code = str(row.get("route_code", ""))
     host_resolution_reason = str(row.get("host_resolution_reason", ""))
@@ -93,29 +83,37 @@ def review_reason_for_row(row: dict[str, Any]) -> str:
     )
 
 
+def _review_output_row(row: Mapping[str, object], *, reason: str) -> ReviewOutputRow:
+    return {
+        "host": str(row.get("host", "")),
+        "registrable_domain": str(row.get("registrable_domain", "")),
+        "route_code": str(row.get("route_code", "")),
+        "review_reason": reason,
+        "delegation_status": str(row.get("delegation_status", "")),
+        "delegation_reason": str(row.get("delegation_reason", "")),
+        "host_resolution_status": str(row.get("host_resolution_status", "")),
+        "host_resolution_reason": str(row.get("host_resolution_reason", "")),
+        "ip_location_status": str(row.get("ip_location_status", "")),
+        "ip_location_reason": str(row.get("ip_location_reason", "")),
+        "ip_location_policy_status": str(row.get("ip_location_policy_status", "")),
+        "ip_location_policy_reason": str(row.get("ip_location_policy_reason", "")),
+        "ip_location_provider": str(row.get("ip_location_provider", "")),
+    }
+
+
+def normalize_projected_review_row(row: Mapping[str, object]) -> ReviewOutputRow:
+    """Normalize the CSV fields and preserve the already projected review reason."""
+    return _review_output_row(row, reason=str(row.get("review_reason", "")))
+
+
 class ReviewRowProjector:
     """Project raw terminal rows into the review CSV schema."""
 
-    def project(self, row: dict[str, Any]) -> ReviewOutputRow:
+    def project(self, row: Mapping[str, object]) -> ReviewOutputRow:
         """Project one raw terminal row into the public review CSV schema."""
-        projected: ReviewOutputRow = {
-            "host": str(row.get("host", "")),
-            "registrable_domain": str(row.get("registrable_domain", "")),
-            "route_code": str(row.get("route_code", "")),
-            "review_reason": review_reason_for_row(row),
-            "delegation_status": str(row.get("delegation_status", "")),
-            "delegation_reason": str(row.get("delegation_reason", "")),
-            "host_resolution_status": str(row.get("host_resolution_status", "")),
-            "host_resolution_reason": str(row.get("host_resolution_reason", "")),
-            "ip_location_status": str(row.get("ip_location_status", "")),
-            "ip_location_reason": str(row.get("ip_location_reason", "")),
-            "ip_location_policy_status": str(row.get("ip_location_policy_status", "")),
-            "ip_location_policy_reason": str(row.get("ip_location_policy_reason", "")),
-            "ip_location_provider": str(row.get("ip_location_provider", "")),
-        }
-        return projected
+        return _review_output_row(row, reason=review_reason_for_row(row))
 
-    def project_many(self, rows: Iterable[dict[str, Any]]) -> list[ReviewOutputRow]:
+    def project_many(self, rows: Iterable[Mapping[str, object]]) -> list[ReviewOutputRow]:
         """Project multiple raw terminal rows in input order."""
         return [self.project(row) for row in rows]
 
@@ -126,7 +124,7 @@ def write_projected_review_rows(
     """Replace the CSV review output with already-projected rows."""
     review_path.parent.mkdir(parents=True, exist_ok=True)
     with review_path.open("w", encoding="utf-8", newline="") as review_handle:
-        writer = csv.DictWriter(
+        writer: csv.DictWriter[str] = csv.DictWriter(
             review_handle,
             fieldnames=REVIEW_OUTPUT_COLUMNS,
             extrasaction="ignore",
@@ -134,7 +132,7 @@ def write_projected_review_rows(
         )
         writer.writeheader()
         for row in sorted(review_rows, key=lambda current: str(current["host"])):
-            writer.writerow(cast(Any, row))
+            writer.writerow(row)
 
 
 def review_row_signature(row: ReviewOutputRow) -> str:

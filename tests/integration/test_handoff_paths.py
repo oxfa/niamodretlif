@@ -47,6 +47,7 @@ def _files(root: Path) -> dict[str, bytes]:
 
 @pytest.mark.parametrize("worker", ["prepare", "Prepare"])
 def test_worker_result_cannot_claim_prepare_manifest_name(worker: str) -> None:
+    """Verify worker result cannot claim prepare manifest name."""
     with pytest.raises(ValueError):
         worker_aggregate_handoff_path(
             state_root=Path("."), worker_id=worker
@@ -55,6 +56,7 @@ def test_worker_result_cannot_claim_prepare_manifest_name(worker: str) -> None:
 
 @pytest.mark.parametrize("value", ["", ".", "..", "../worker", "a/b"])
 def test_handoff_identity_rejects_paths(value: str) -> None:
+    """Verify handoff identity rejects paths."""
     with pytest.raises(ValueError):
         prepare_worker_handoff_path(state_root=Path("."), worker_id=value)
     with pytest.raises(ValueError):
@@ -62,6 +64,7 @@ def test_handoff_identity_rejects_paths(value: str) -> None:
 
 
 def test_worker_roster_requires_a_positive_count() -> None:
+    """Verify worker roster requires a positive count."""
     workers = default_worker_ids(21)
     assert len(workers) == 21
     assert workers[:2] == ["worker-01", "worker-02"]
@@ -73,6 +76,7 @@ def test_worker_roster_requires_a_positive_count() -> None:
 
 @pytest.mark.parametrize("with_json", [False, True], ids=["only-yaml", "extra-yaml"])
 def test_aggregate_rejects_retired_prepare_yaml(tmp_path: Path, with_json: bool) -> None:
+    """Verify aggregate rejects retired prepare YAML."""
     manifest = _prepare_file(tmp_path)
     for filename in ("output-config.yaml", "preparation-terminal.yaml"):
         manifest.with_name(filename).write_text("{}")
@@ -87,6 +91,7 @@ def test_aggregate_rejects_retired_prepare_yaml(tmp_path: Path, with_json: bool)
 
 @pytest.mark.parametrize("case", ["directory", "symlink"])
 def test_aggregate_requires_a_regular_prepare_download(tmp_path: Path, case: str) -> None:
+    """Verify aggregate requires a regular prepare download."""
     manifest = _prepare_file(tmp_path)
     original = tmp_path / "original.json"
     manifest.replace(original)
@@ -152,13 +157,17 @@ def test_prepare_aggregate_rejects_invalid_manifest_at_both_boundaries(
 def test_worker_reader_rejects_invalid_runtime_identity(
     tmp_path: Path, runtime_identity: dict[str, str]
 ) -> None:
+    """Verify worker reader rejects invalid runtime identity."""
     runtime_path = _worker_file(tmp_path, "worker-01")
     document = json.loads(runtime_path.read_bytes())
     for field in ("worker_id", "config_name"):
         document.pop(field)
     document.update(runtime_identity)
     runtime_path.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(ValueError, match="invalid worker ID|config_name is required|invalid prepare worker configuration"):
+    with pytest.raises(
+        ValueError,
+        match="invalid worker ID|config_name is required|invalid prepare worker configuration",
+    ):
         load_prepare_worker_assignment(runtime_path)
 
 
@@ -191,6 +200,7 @@ def test_worker_reader_rejects_invalid_runtime_identity(
 def test_worker_reader_rejects_invalid_runtime_json(
     tmp_path: Path, runtime_config: str
 ) -> None:
+    """Verify worker reader rejects invalid runtime JSON."""
     runtime_path = _worker_file(tmp_path, "worker-01")
     runtime_path.write_text(runtime_config, encoding="utf-8")
     with pytest.raises(ValueError, match="unable to read JSON handoff"):
@@ -201,6 +211,7 @@ def test_worker_reader_rejects_invalid_runtime_json(
 def test_worker_cli_reports_invalid_minimum_for_an_identified_worker(
     tmp_path: Path, project_root: Path, worker_id: str,
 ) -> None:
+    """Verify worker CLI reports invalid minimum for an identified worker."""
     assignment = _worker_file(tmp_path, "worker-01")
     document = json.loads(assignment.read_bytes())
     document["worker_id"] = worker_id
@@ -233,13 +244,17 @@ def test_worker_cli_reports_invalid_minimum_for_an_identified_worker(
         terminal = json.loads(handoff.read_bytes())
         assert terminal["conclusion"] == "failure"
         assert terminal["worker_id"] == worker_id
-        assert terminal["public_suffix_snapshot_sha256"] == document["public_suffix_snapshot"]["sha256"]
+        assert (
+            terminal["public_suffix_snapshot_sha256"]
+            == document["public_suffix_snapshot"]["sha256"]
+        )
         assert terminal["failure_reason"] == report["error_reason"]
         assert "minimums.delegation" in terminal["failure_reason"]
 
 
 @pytest.mark.parametrize("filename", ["worker-identity.json", "unexpected.txt"])
 def test_worker_rejects_extra_downloaded_files(tmp_path: Path, filename: str) -> None:
+    """Verify worker rejects extra downloaded files."""
     assignment = _worker_file(tmp_path, "worker-01")
     assignment.with_name(filename).write_text("{}")
     result = run_fixture_worker(

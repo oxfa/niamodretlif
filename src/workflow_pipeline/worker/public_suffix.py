@@ -46,6 +46,7 @@ class PublicSuffixSnapshot(BaseModel):
 
     @classmethod
     def from_bytes(cls, data: bytes) -> PublicSuffixSnapshot:
+        """Decode the list and compute its SHA-256 digest."""
         return cls(text=data.decode("utf-8"), sha256=hashlib.sha256(data).hexdigest())
 
     @model_validator(mode="after")
@@ -59,10 +60,13 @@ class PublicSuffixSnapshot(BaseModel):
         return self
 
     def index(self) -> publicsuffix2.PublicSuffixList:
+        """Return the parsed public suffix index."""
         return _parse(self.text)
 
 
-_snapshot: ContextVar[PublicSuffixSnapshot | None] = ContextVar("public_suffix_snapshot", default=None)
+_snapshot: ContextVar[PublicSuffixSnapshot | None] = ContextVar(
+    "public_suffix_snapshot", default=None
+)
 
 
 @contextmanager

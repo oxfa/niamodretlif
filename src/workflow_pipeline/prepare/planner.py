@@ -5,14 +5,15 @@ from __future__ import annotations
 import dataclasses
 import json
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from workflow_pipeline.prepare.delegation_conflicts import (
     conflicting_delegation_behavior_message,
 )
-from workflow_pipeline.prepare.manual_inputs import ManualInputLoader, ManualInputSet
+from workflow_pipeline.prepare.manual_inputs import ManualInputSet, load_manual_inputs
 from workflow_pipeline.prepare.merger import (
     PreparedEntryMerger,
     prepared_entry_merge_key,
@@ -21,6 +22,7 @@ from workflow_pipeline.prepare.models import (
     MANUALLY_SELECTED_FOR_FILTERED_SOURCE_ID,
     PreparedInputDomainPlan,
     PreparedInputSet,
+    PreparedManualInputs,
     PreparedManualRouting,
     PreparedRootPlan,
     PreparedSources,
@@ -131,11 +133,11 @@ class PreparationPlanner:
         *,
         source_root: Path,
         entry_merger: PreparedEntryMerger | None = None,
-        manual_loader: ManualInputLoader | None = None,
+        manual_loader: Callable[[Mapping[str, str]], ManualInputSet] | None = None,
     ) -> None:
         self.source_root = source_root
         self.entry_merger = entry_merger or PreparedEntryMerger()
-        self.manual_loader = manual_loader or ManualInputLoader(source_root=source_root)
+        self.manual_loader = manual_loader or partial(load_manual_inputs, source_root=source_root)
 
     def prepare_config(self, config: dict[str, Any]) -> PreparedInputSet:
         """Prepare worker entries plus terminal rows from an already-loaded config."""
@@ -152,7 +154,7 @@ class PreparationPlanner:
         state = PreparationState(
             jobs=jobs,
             source_jobs_by_id={job.source_id: job for job in jobs},
-            manual_inputs=self.manual_loader.load(config["manual_inputs"]),
+            manual_inputs=self.manual_loader(config["manual_inputs"]),
             parser=DomainListParser(),
         )
 
@@ -184,9 +186,9 @@ class PreparationPlanner:
             manual_routing_by_host=dict(state.collections.manual_routing_by_host),
             root_plans=root_plans,
             preparation_terminal_rows=state.collections.terminal_rows,
-            manually_added_entries=dict(state.manual_inputs.manually_added_entries),
-            excluded_source_hosts=set(
-                state.manual_inputs.manually_excluded_from_sources_entries
+            manual_inputs=PreparedManualInputs(
+                added_entries=dict(state.manual_inputs.manually_added_entries),
+                excluded_hosts=set(state.manual_inputs.manually_excluded_from_sources_entries),
             ),
             public_suffix_snapshot=snapshot,
         )

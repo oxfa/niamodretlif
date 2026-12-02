@@ -42,7 +42,7 @@ def test_prepare_worker_downloads_populated_and_empty_assignments(
     assignment_names = {
         Path(f"prepare-to-{worker_id}.json") for worker_id in assignments
     }
-    assert set(produced) == assignment_names | {Path(f"prepare-to-aggregate.json")}
+    assert set(produced) == assignment_names | {Path("prepare-to-aggregate.json")}
     for worker_id, roots in assignments.items():
         upload = prepare_worker_handoff_path(
             state_root=prepare_root, worker_id=worker_id,

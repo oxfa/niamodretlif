@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 import yaml
@@ -17,6 +18,7 @@ from tests.support.handoff_test_support import (
     write_prepare_aggregate_fixture,
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
+from tests.support.workflow_step_support import run_bash_step
 
 WORKERS = ("worker-01", "worker-02", "worker-03")
 
@@ -29,6 +31,7 @@ WORKERS = ("worker-01", "worker-02", "worker-03")
 def test_job_requires_prepare_from_current_attempt(
     project_root, job_id, prepared_profile, prepared_attempt, accepted
 ):
+    """Verify job requires prepare from current attempt."""
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     job = yaml.safe_load(workflow.read_text())["jobs"][job_id]
     step = job["steps"][0]
@@ -50,11 +53,22 @@ def test_job_requires_prepare_from_current_attempt(
         assert "Re-run all jobs" in result.stdout
 
 
+class _WorkerHandoffDocument(TypedDict, total=False):
+    worker_id: str
+    conclusion: str
+    public_suffix_snapshot_sha256: str
+    registrable_domain_results: list[dict[str, object]]
+    input_domain_results: list[dict[str, object]]
+    cache: dict[str, str] | None
+    failure_reason: str
+    batch_id: str
+
+
 def _worker_download(
     downloads: Path, worker: str, *, problem: str | None = None
 ) -> tuple[str, bytes]:
     filename = f"{worker}-to-aggregate.json"
-    document = {
+    document: _WorkerHandoffDocument = {
         "worker_id": "worker-99" if problem == "identity" else worker,
         "conclusion": "success",
         "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
@@ -102,6 +116,7 @@ def _prepare_downloads(state_root: Path, workers: tuple[str, ...]) -> Path:
 
 @pytest.mark.parametrize("count", [1, 3])
 def test_aggregate_reads_complete_batch_from_download_directory(tmp_path, count):
+    """Verify aggregate reads complete batch from download directory."""
     workers = WORKERS[:count]
     downloads = _prepare_downloads(tmp_path, workers)
     expected = dict(_worker_download(downloads, worker) for worker in workers)
@@ -123,6 +138,7 @@ def test_aggregate_reads_complete_batch_from_download_directory(tmp_path, count)
     ],
 )
 def test_invalid_worker_download_prevents_aggregation(tmp_path, problem, error):
+    """Verify invalid worker download prevents aggregation."""
     state_root, output_root = tmp_path / "state", tmp_path / "output"
     workers = WORKERS[:2]
     downloads = _prepare_downloads(
@@ -139,6 +155,7 @@ def test_invalid_worker_download_prevents_aggregation(tmp_path, problem, error):
 
 
 def test_worker_failure_download_prevents_aggregation(tmp_path):
+    """Verify worker failure download prevents aggregation."""
     state_root, output_root = tmp_path / "state", tmp_path / "output"
     worker = WORKERS[0]
     downloads = _prepare_downloads(state_root, (worker,))
@@ -153,23 +170,28 @@ def test_worker_failure_download_prevents_aggregation(tmp_path):
 
 @pytest.mark.parametrize("case", ["fresh", "existing", "file", "symlink", "dangling-symlink"])
 def test_fresh_handoff_directory_protects_download_destination(project_root, tmp_path, case):
+    """Verify fresh handoff directory protects download destination."""
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     config = yaml.safe_load(workflow.read_text())
     jobs = config["jobs"]
     assert config["env"]["HANDOFFS_DIR"] == "handoffs"
     steps = [
-        next(step for step in jobs[job]["steps"] if step.get("name") == "Create fresh handoff directory")
+        next(
+            step
+            for step in jobs[job]["steps"]
+            if step.get("name") == "Create fresh handoff directory"
+        )
         for job in ("prepare_run", "run_workers", "aggregate_and_publish")
     ]
     assert steps[0] == steps[1] == steps[2]
     target = tmp_path / "handoffs"
+    destination = tmp_path if case == "symlink" else tmp_path / "missing"
     if case == "existing":
         target.mkdir()
         (target / "existing.json").write_text("unmodified")
     elif case == "file":
         target.write_text("unmodified")
     elif case in {"symlink", "dangling-symlink"}:
-        destination = tmp_path if case == "symlink" else tmp_path / "missing"
         target.symlink_to(destination, target_is_directory=True)
     result = subprocess.run(
         ["bash", "-c", steps[0]["run"]],
@@ -192,6 +214,7 @@ def test_fresh_handoff_directory_protects_download_destination(project_root, tmp
 
 
 def test_invalid_embedded_cache_is_skipped_during_aggregation(tmp_path):
+    """Verify invalid embedded cache is skipped during aggregation."""
     state_root, output_root = tmp_path / "state", tmp_path / "output"
     worker_id = WORKERS[0]
     downloads = _prepare_downloads(state_root, (worker_id,))
@@ -205,12 +228,13 @@ def test_invalid_embedded_cache_is_skipped_during_aggregation(tmp_path):
 
 
 def test_aggregate_workflow_consumes_current_batch_in_place(project_root, tmp_path):
+    """Verify aggregate workflow consumes current batch in place."""
     workflow = project_root / ".github/workflows/_pipeline-run-batch.yml"
     config = yaml.safe_load(workflow.read_text())
-    jobs = config["jobs"]
-    aggregate_job = jobs["aggregate_and_publish"]
-    steps = aggregate_job["steps"]
-    configuration = next(step for step in steps if step.get("name") == "Create fresh handoff directory")
+    steps = config["jobs"]["aggregate_and_publish"]["steps"]
+    configuration = next(
+        step for step in steps if step.get("name") == "Create fresh handoff directory"
+    )
     download = next(step for step in steps if step.get("name") == "Download Worker results")
     assert download["uses"] == "actions/download-artifact@v8"
     assert download["with"] == {
@@ -232,20 +256,14 @@ def test_aggregate_workflow_consumes_current_batch_in_place(project_root, tmp_pa
     script = aggregate["run"].replace("./src/pipeline_run.py", python_cli)
     script = script.replace("${{ inputs.aggregate_log_level }}", "warning")
     output_root = tmp_path / "published"
-    result = subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", script],
-        cwd=tmp_path,
-        env={
-            **os.environ,
-            "HANDOFFS_DIR": config["env"]["HANDOFFS_DIR"],
-            "PUBLISH_WORKTREE": str(output_root), "AGGREGATE_LOG_PATH": "aggregate.log",
-            "MERGED_WORKER_CACHE_PATH": config["env"]["MERGED_WORKER_CACHE_PATH"],
-            "GITHUB_OUTPUT": str(tmp_path / "github-output"),
-        },
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    env = {
+        **os.environ,
+        "HANDOFFS_DIR": config["env"]["HANDOFFS_DIR"],
+        "PUBLISH_WORKTREE": str(output_root), "AGGREGATE_LOG_PATH": "aggregate.log",
+        "MERGED_WORKER_CACHE_PATH": config["env"]["MERGED_WORKER_CACHE_PATH"],
+        "GITHUB_OUTPUT": str(tmp_path / "github-output"),
+    }
+    result = run_bash_step(script, flags=("-eo", "pipefail"), cwd=tmp_path, env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "github-output").read_text() == "state=aggregated\n"
     assert (output_root / "output/filtered/block.txt").is_file()
