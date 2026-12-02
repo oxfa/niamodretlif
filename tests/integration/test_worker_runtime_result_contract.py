@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, TypeGuard
 
 import pytest
 from pydantic import ValidationError
@@ -309,13 +309,13 @@ def _assert_shared_profile_items(
     _assert_profile_write_rejected(delegation_profile, "dns_query", {})
 
 
-@runtime_checkable
-class _IndexedProfileContainer(Protocol):
-    """Describe containers whose contents can be read and written by index."""
+class _SupportsIndexedAssignment(ABC):
+    """Recognize the class-level hook used by indexed assignment."""
 
-    @abstractmethod
-    def __getitem__(self, key: str | int, /) -> object:
-        raise NotImplementedError
+    @staticmethod
+    def supports(container: object) -> TypeGuard[_SupportsIndexedAssignment]:
+        """Look up the current assignment hook on the container's class."""
+        return any("__setitem__" in base.__dict__ for base in type(container).__mro__)
 
     @abstractmethod
     def __setitem__(self, key: str | int, value: object, /) -> None:
@@ -323,11 +323,45 @@ class _IndexedProfileContainer(Protocol):
 
 
 def _assert_profile_write_rejected(container: object, key: str | int, value: object) -> None:
-    if isinstance(container, _IndexedProfileContainer):
-        previous = container[key]
-        with pytest.raises(TypeError):
-            container[key] = value
-        assert container[key] == previous
+    if not _SupportsIndexedAssignment.supports(container):
+        return
+    read_item: object = getattr(container, "__getitem__", None)
+    previous = read_item(key) if callable(read_item) else None
+    with pytest.raises(TypeError):
+        container[key] = value
+    if callable(read_item):
+        assert read_item(key) == previous
+
+
+@pytest.mark.parametrize(
+    "check_before_installing", [False, True], ids=["ready", "previously-read-only"],
+)
+def test_profile_write_check_probes_containers_without_indexed_reads(
+    monkeypatch: pytest.MonkeyPatch, check_before_installing: bool,
+) -> None:
+    """Catch a successful indexed write even if the container only supports iteration."""
+    class WritableIterable:
+        """An iterable profile value that supports replacing its items."""
+
+        def __init__(self) -> None:
+            self.items = ["original"]
+
+        def __iter__(self):
+            return iter(self.items)
+
+        def replace_item(self, key: int, value: str) -> None:
+            """Replace an item when installed as the indexed assignment hook."""
+            self.items[key] = value
+
+    profile = WritableIterable()
+    if check_before_installing:
+        _assert_profile_write_rejected(profile, 0, "initial attempt")
+    monkeypatch.setattr(
+        WritableIterable, "__setitem__", WritableIterable.replace_item, raising=False,
+    )
+    with pytest.raises(pytest.fail.Exception, match="DID NOT RAISE"):
+        _assert_profile_write_rejected(profile, 0, "replacement")
+    assert list(profile) == ["replacement"]
 
 
 @pytest.mark.parametrize(

@@ -127,19 +127,23 @@ def test_worker_owns_nonterminal_transitions() -> None:
     assert routing.stage_transition.__module__ == routing.__name__
 
 
+def _assert_route_code_matches(actual: str, expected: str) -> None:
+    assert type(actual) is type(expected)
+    assert actual == expected
+
+
 def test_worker_owns_terminal_transitions_with_plain_string_codes() -> None:
     """Verify worker owns terminal transitions with plain string codes."""
     transition = routing.HostResolutionRoutingPolicy().skipped()
     assert type(transition).__module__ == routing.__name__
-    assert type(transition.route_code) is str
-    assert transition.route_code == "host_resolution_to_filtered_skipped"
+    _assert_route_code_matches(transition.route_code, "host_resolution_to_filtered_skipped")
 
 
 def test_worker_result_validates_and_serializes_a_plain_string_route_code() -> None:
     """Verify worker result validates and serializes a plain string route code."""
     payload = filtered_input_row()
     row = InputDomainResultRow.model_validate(payload)
-    assert type(row.route_code) is str
+    _assert_route_code_matches(row.route_code, "host_resolution_to_filtered_skipped")
     assert row.model_dump(mode="json") == payload
 
 
