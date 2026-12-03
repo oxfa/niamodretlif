@@ -178,7 +178,42 @@ def _download_worker_result(tmp_path: Path) -> None:
     simulate_handoff_download(upload, destination)
 
 
-def _assert_aggregate(tmp_path: Path) -> None:
+def _assert_published_outputs(
+    publish_root: Path, profile: str, expected_filtered: bytes,
+) -> None:
+    """Verify the files and bytes published by this Block profile."""
+    filtered = publish_root / f"output/filtered/{profile}.txt"
+    unactionable = publish_root / f"output/unactionable/{profile}.txt"
+    review_path = publish_root / f"output/review/{profile}.csv"
+    assert {path for path in publish_root.rglob("*") if path.is_file()} == {
+        filtered, unactionable, review_path,
+    }
+    assert filtered.read_bytes() == expected_filtered
+    assert unactionable.read_bytes() == b"bad.example.net\n"
+    expected_review = io.StringIO(newline="")
+    review = csv.writer(expected_review, quoting=csv.QUOTE_ALL)
+    review.writerow(REVIEW_OUTPUT_COLUMNS)
+    review.writerow(
+        (
+            "ads.example.com",
+            "example.com",
+            "host_resolution_to_review_nxdomain",
+            "host resolution returned NXDOMAIN",
+            "ns_records_exist",
+            "ns_records_exist",
+            "nxdomain",
+            "host resolution returned NXDOMAIN",
+            "skipped",
+            "skipped",
+            "skipped",
+            "skipped",
+            "",
+        )
+    )
+    assert review_path.read_bytes() == expected_review.getvalue().encode("utf-8")
+
+
+def _assert_aggregate(tmp_path: Path, profile: str, expected_filtered: bytes) -> None:
     """Run aggregation and verify published data and merged cache."""
     aggregate_root = tmp_path / "aggregate"
     publish_root = tmp_path / "rendered results"
@@ -205,36 +240,7 @@ def _assert_aggregate(tmp_path: Path) -> None:
     outcome = json.loads(aggregate_result.stdout)
     assert outcome["state"] == "aggregated"
     assert outcome["cache_merge_summary"]["merged_cache_count"] == 1
-    assert (publish_root / "output/filtered/block.txt").read_bytes() == b"co.uk\n"
-    assert (
-        publish_root / "output/unactionable/block.txt"
-    ).read_bytes() == b"bad.example.net\n"
-    assert (publish_root / "output/filtered/block_easylist.txt").read_bytes() == (
-        b"||co.uk^\n/example.*/\n"
-    )
-    expected_review = io.StringIO(newline="")
-    review = csv.writer(expected_review, quoting=csv.QUOTE_ALL)
-    review.writerow(REVIEW_OUTPUT_COLUMNS)
-    review.writerow(
-        (
-            "ads.example.com",
-            "example.com",
-            "host_resolution_to_review_nxdomain",
-            "host resolution returned NXDOMAIN",
-            "ns_records_exist",
-            "ns_records_exist",
-            "nxdomain",
-            "host resolution returned NXDOMAIN",
-            "skipped",
-            "skipped",
-            "skipped",
-            "skipped",
-            "",
-        )
-    )
-    assert (publish_root / "output/review/block.csv").read_bytes() == (
-        expected_review.getvalue().encode("utf-8")
-    )
+    _assert_published_outputs(publish_root, profile, expected_filtered)
     assert outcome["final_state_paths"] == {
         "cache": str(cache),
     }
@@ -246,11 +252,21 @@ def _assert_aggregate(tmp_path: Path) -> None:
         ]
 
 
-def test_aggregate_cli_publishes_from_restored_handoffs(prepared_pipeline: Path) -> None:
+@pytest.mark.parametrize(
+    ("profile", "expected_filtered"),
+    [
+        ("block", b"co.uk\n"),
+        ("block_easylist", b"||co.uk^\n/example.*/\n"),
+    ],
+)
+def test_aggregate_cli_publishes_from_restored_handoffs(
+    tmp_path: Path, profile: str, expected_filtered: bytes,
+) -> None:
     """Publish the expected files and cache from transferred Prepare and Worker data."""
-    _finish_worker(prepared_pipeline)
-    _download_worker_result(prepared_pipeline)
-    _assert_aggregate(prepared_pipeline)
+    prepare_and_download(tmp_path, config_name=profile)
+    _finish_worker(tmp_path)
+    _download_worker_result(tmp_path)
+    _assert_aggregate(tmp_path, profile, expected_filtered)
 
 
 @pytest.mark.parametrize("case", ["matching", "mismatch", "missing", "failed"])

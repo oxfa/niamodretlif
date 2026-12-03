@@ -3,16 +3,9 @@ sources:
     enabled: true
     input:
       type: url
-      # location: https://is.gd/vQFXgT
-      location: https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/refs/heads/master/anti-ad-easylist.txt
-      # Literal anchored request hosts, including exception-rule destinations,
-      # map to Worker inputs when strict PSL lookup yields a registrable domain.
-      # PSL misses are invalid. Valid suffix-only targets have no Worker input.
-      # Bare hostnames are unanchored filters. They join supported regex,
-      # wildcard-host, and cosmetic filters as targetless records for native
-      # AdBlock output.
-      # Plain and hosts project only simple positive ||hostname^ rules.
-      format: adblock
+      # Anti-AD domain list
+      location: https://is.gd/vQFXgT
+      format: plain
     settings:
       worker:
         ip_location:
@@ -94,7 +87,5 @@ aggregate:
     filtered:
       - path: output/filtered/block.txt
         format: plain
-      - path: output/filtered/block_easylist.txt
-        format: adblock
     review: output/review/block.csv
     unactionable: output/unactionable/block.txt

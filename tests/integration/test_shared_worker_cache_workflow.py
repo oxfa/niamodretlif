@@ -220,7 +220,7 @@ def test_cleanup_prunes_stale_github_actions_caches(
     ]
 
 
-def _write_direct_and_block_history(tmp_path: Path) -> None:
+def _write_pipeline_run_history(tmp_path: Path) -> None:
     records = [
         {
             "id": index,
@@ -245,6 +245,9 @@ def _write_direct_and_block_history(tmp_path: Path) -> None:
     ]
     (tmp_path / "block-runs.json").write_text(
         json.dumps({"workflow_runs": [dict(r, id=r["id"] + 10) for r in records] + skipped})
+    )
+    (tmp_path / "block-easylist-runs.json").write_text(
+        json.dumps({"workflow_runs": [dict(r, id=r["id"] + 16) for r in records]})
     )
 
 
@@ -335,6 +338,7 @@ source ./request-budget
 case "${!#}" in
   */workflows/direct.yml/runs[?]*) cat direct-runs.json ;;
   */workflows/block.yml/runs[?]*) cat block-runs.json ;;
+  */workflows/block_easylist.yml/runs[?]*) cat block-easylist-runs.json ;;
   */workflows/275454812/runs[?]*) cat codeql-runs.json ;;
   */workflows/260742063/runs[?]*) cat dependabot-runs.json ;;
   */workflows/pipeline-run-cleanup.yml/runs[?]*)
@@ -384,7 +388,7 @@ def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
     step = next(
         step for step in cleanup["steps"] if step["name"] == "Delete stale workflow runs"
     )
-    _write_direct_and_block_history(tmp_path)
+    _write_pipeline_run_history(tmp_path)
     _write_cleanup_history(tmp_path, scenario)
     dynamic_deletions = []
     for name, offset in (("codeql", 100), ("dependabot", 200)):
@@ -412,7 +416,7 @@ def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
         assert result.returncode == 0, result.stderr
     assert (tmp_path / "deleted-runs").read_text().splitlines() == [
         f"https://example.invalid/repos/example/pipeline/actions/runs/{run_id}"
-        for run_id in ["1", "11", "16", *cleanup_deletions, *dynamic_deletions]
+        for run_id in ["1", "11", "16", "17", *cleanup_deletions, *dynamic_deletions]
     ]
     lookups_path = tmp_path / "jobs-list-calls"
     lookups = lookups_path.read_text().splitlines() if lookups_path.exists() else []

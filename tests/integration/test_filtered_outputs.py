@@ -183,27 +183,28 @@ def test_source_item_handoff_requires_prepare_parse_results() -> None:
         )
 
 
-def test_block_config_explicitly_configures_each_filtered_output(project_root: Path) -> None:
-    """The block config lists every publish output at config scope."""
-    config = PipelineConfigLoader().load(project_root / "config/block.yaml")
+@pytest.mark.parametrize(
+    ("profile", "location", "format_name"),
+    [
+        ("block", "https://is.gd/vQFXgT", "plain"),
+        ("block_easylist", "https://is.gd/Gkhdor", "adblock"),
+    ],
+)
+def test_block_profiles_publish_their_own_source_format(
+    project_root: Path, profile: str, location: str, format_name: str,
+) -> None:
+    """Each Block profile reads one matching source and owns its publish paths."""
+    config = PipelineConfigLoader().load(project_root / "config" / f"{profile}.yaml")
+    assert len(config["sources"]) == 1
     source = config["sources"][0]
 
-    assert source["input"]["location"] == (
-        "https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/"
-        "refs/heads/master/anti-ad-easylist.txt"
-    )
-    assert source["input"]["format"] == "adblock"
+    assert source["input"]["location"] == location
+    assert source["input"]["format"] == format_name
     assert "output" not in source
     assert config["output"] == {
-        "filtered": [
-            {"path": "output/filtered/block.txt", "format": "plain"},
-            {
-                "path": "output/filtered/block_easylist.txt",
-                "format": "adblock",
-            },
-        ],
-        "review": "output/review/block.csv",
-        "unactionable": "output/unactionable/block.txt",
+        "filtered": [{"path": f"output/filtered/{profile}.txt", "format": format_name}],
+        "review": f"output/review/{profile}.csv",
+        "unactionable": f"output/unactionable/{profile}.txt",
     }
 
 
@@ -587,7 +588,7 @@ def test_prepare_emits_empty_manifests_for_every_configured_worker(
         source_id=source_config["id"],
         input_label="fixture",
         output_stem="block",
-        lines=["||blocked.example.com^\n"],
+        lines=["blocked.example.com\n"],
         config=source_config,
     )
     parsed_source_file = DomainListParser().parse_source_file(

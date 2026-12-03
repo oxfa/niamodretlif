@@ -164,7 +164,7 @@ def test_worker_result_validates_and_serializes_a_plain_string_route_code() -> N
     assert row.model_dump(mode="json") == payload
 
 
-@pytest.mark.parametrize("profile", ["direct", "block"])
+@pytest.mark.parametrize("profile", ["direct", "block", "block_easylist"])
 def test_config_callers_supply_only_the_profile_path_and_worker_count(
     project_root: Path, profile: str,
 ) -> None:
@@ -202,27 +202,41 @@ def test_block_runs_manually_or_after_direct_completion(
     assert "run-name" not in block
 
 
-def test_cleanup_runs_manually_or_after_block_completion(project_root: Path) -> None:
-    """Verify Cleanup runs on manual dispatch and Block completion."""
+def test_block_easylist_runs_manually_or_after_block_completion(project_root: Path) -> None:
+    """Give EasyList its own run after the plain Block run finishes."""
     workflows = project_root / ".github/workflows"
     block = yaml.safe_load((workflows / "block.yml").read_text())
+    easylist = yaml.safe_load((workflows / "block_easylist.yml").read_text())
+    assert easylist[True] == {
+        "workflow_dispatch": None,
+        "workflow_run": {"workflows": [block["name"]], "types": ["completed"]},
+    }
+    assert set(easylist["jobs"]) == {"run_pipeline"}
+    assert "if" not in easylist["jobs"]["run_pipeline"]
+
+
+def test_cleanup_runs_manually_or_after_block_easylist_completion(project_root: Path) -> None:
+    """Verify Cleanup runs on manual dispatch and after the last Block profile."""
+    workflows = project_root / ".github/workflows"
+    easylist = yaml.safe_load((workflows / "block_easylist.yml").read_text())
     cleanup = yaml.safe_load((workflows / "pipeline-run-cleanup.yml").read_text())
     assert cleanup[True] == {
         "workflow_dispatch": None,
-        "workflow_run": {"workflows": [block["name"]], "types": ["completed"]},
+        "workflow_run": {"workflows": [easylist["name"]], "types": ["completed"]},
     }
     assert "run-name" not in cleanup
     assert "if" not in cleanup["jobs"]["cleanup"]
 
 
-def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_root: Path) -> None:
-    """Verify pipeline holds one queue for both profiles and cache cleanup."""
+def test_pipeline_holds_one_queue_for_all_profiles_and_cache_cleanup(project_root: Path) -> None:
+    """Verify pipeline holds one queue for all profiles and cache cleanup."""
     workflows = project_root / ".github/workflows"
     direct = yaml.safe_load((workflows / "direct.yml").read_text())
     block = yaml.safe_load((workflows / "block.yml").read_text())
     cleanup = yaml.safe_load((workflows / "pipeline-run-cleanup.yml").read_text())
     reusable = yaml.safe_load((workflows / "_run-pipeline.yml").read_text())
-    for caller in (direct, block, cleanup):
+    easylist = yaml.safe_load((workflows / "block_easylist.yml").read_text())
+    for caller in (direct, block, easylist, cleanup):
         assert caller["concurrency"] == {"group": "worker-cache", "queue": "max"}
         assert all("concurrency" not in job for job in caller["jobs"].values())
     assert "concurrency" not in reusable
@@ -251,6 +265,14 @@ def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_ro
                 "manually_excluded_from_sources": (
                     "manual_inputs/manually_excluded_from_sources/block.txt"
                 )
+            },
+        ),
+        (
+            "block_easylist",
+            {
+                "manually_excluded_from_sources": (
+                    "manual_inputs/manually_excluded_from_sources/block.txt"
+                ),
             },
         ),
     ],

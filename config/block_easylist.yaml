@@ -1,0 +1,97 @@
+sources:
+  - id: block_easylist
+    enabled: true
+    input:
+      type: url
+      # Anti-AD EasyList
+      location: https://is.gd/Gkhdor
+      # Literal anchored request hosts, including exception-rule destinations,
+      # map to Worker inputs when strict PSL lookup yields a registrable domain.
+      # PSL misses are invalid. Valid suffix-only targets have no Worker input.
+      # Bare hostnames are unanchored filters. They join supported regex,
+      # wildcard-host, and cosmetic filters as targetless records for native
+      # AdBlock output.
+      format: adblock
+    settings:
+      worker:
+        ip_location:
+          enabled: false
+
+prepare:
+  manual_inputs:
+    manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources/block.txt
+
+worker:
+  defaults:
+    dns_query:
+      # Delegation-only block checks use the platform resolver plus Cloudflare
+      # Public DNS, Control D unfiltered, and DNS.SB with ECS disabled. Delegation
+      # starts with NS queries. Separate SOA fallback queries after NS NXDOMAIN
+      # or NS retry exhaustion use the same pool with ECS disabled. SOA fallback
+      # is not used for NS NODATA. SOA fallback stays in delegation because it
+      # determines registrable-domain actionability, not host A/AAAA resolution.
+      # Stage
+      # resolver entries can omit weight on every entry for equal first-attempt
+      # share, or set weight on every entry for explicit stage-local traffic
+      # preference. Weight is not rate control. Per-provider qps_per_worker values
+      # are worker-local project safety caps, not provider-published guarantees.
+      default_resolvers: []
+      timeout: 25.0
+      # Retryable DNS timeout/SERVFAIL waits use this exponential backoff base,
+      # capped at 2 seconds between attempts.
+      retry_backoff_base_seconds: 1.0
+      query_rate_limit:
+        enabled: true
+        providers:
+          system_resolver:
+            qps_per_worker: 60.0
+            burst: 10
+            max_pending: 32
+          cloudflare_public_dns:
+            qps_per_worker: 12.0
+            burst: 2
+            max_pending: 8
+          controld_unfiltered_public_dns:
+            qps_per_worker: 12.0
+            burst: 2
+            max_pending: 8
+          dns_sb_public_dns:
+            qps_per_worker: 12.0
+            burst: 2
+            max_pending: 8
+    delegation:
+      cache_ttl_days:
+        # Actionable delegation results use this TTL: NS records exist, NS NODATA,
+        # NS NXDOMAIN with same-owner SOA, and NS retry-exhausted with same-owner SOA.
+        actionable: 7
+        # Stable unactionable delegation uses this TTL: NS NXDOMAIN with SOA absent
+        # and successful NS answers with no nameserver targets. Review delegation
+        # outcomes are not cached.
+        unactionable: 1
+      resolvers:
+        - resolver: system_resolver
+          weight: 4
+        - resolver: 1.1.1.1
+          weight: 3
+        # - resolver: 1.0.0.1
+        #   weight: 3
+        - resolver: 76.76.2.0
+          weight: 2
+        # - resolver: 76.76.10.0
+        #   weight: 2
+        - resolver: 185.222.222.222
+          weight: 2
+        # - resolver: 45.11.45.11
+        #   weight: 2
+      retry_attempts: 4
+    host_resolution:
+      enabled: false
+      resolve_www_for_registrable_domain: true
+
+aggregate:
+  output:
+    filtered:
+      - path: output/filtered/block_easylist.txt
+        format: adblock
+    review: output/review/block_easylist.csv
+    unactionable: output/unactionable/block_easylist.txt

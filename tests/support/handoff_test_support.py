@@ -90,6 +90,27 @@ def run_fixture_worker(
     ))
 
 
+def _handoff_fixture_source(config_name: str, source_config: dict[str, Any]) -> SourceJob:
+    """Build the fixture input using the configured source format."""
+    input_format = source_config["input"]["format"]
+    if input_format == "plain":
+        lines = ["ads.example.com\n", "bad.example.net\n", "co.uk\n"]
+    else:
+        lines = [
+            "||ads.example.com^\n",
+            "||bad.example.net^\n",
+            "||co.uk^\n",
+            "/example.*/\n",
+        ]
+    return SourceJob(
+        source_id=source_config["id"],
+        input_label="local fixture",
+        output_stem=config_name,
+        lines=lines,
+        config=source_config,
+    )
+
+
 def write_prepared_run(
     prepare_root: Path, *, config_name: str, worker_ids: list[str]
 ) -> PreparedRun:
@@ -97,24 +118,12 @@ def write_prepared_run(
     config = PipelineConfigLoader().load(
         PROJECT_ROOT / "config" / f"{config_name}.yaml"
     )
-    source_config = config["sources"][0]
-    source = SourceJob(
-        source_id=source_config["id"],
-        input_label="local fixture",
-        output_stem=config_name,
-        lines=[
-            "||ads.example.com^\n",
-            "||bad.example.net^\n",
-            "||co.uk^\n",
-            "/example.*/\n",
-        ],
-        config=source_config,
-    )
+    source = _handoff_fixture_source(config_name, config["sources"][0])
     parser = DomainListParser()
     parsed_source_file = parser.parse_source_file(
         source.lines,
         source_name=source.input_label,
-        forced_format=source_config["input"]["format"],
+        forced_format=source.config["input"]["format"],
     )
     source_entries = list(parser.entries_from_parsed_source_file(parsed_source_file))
     source_jobs_by_id = {source.source_id: source}
@@ -156,12 +165,12 @@ def simulate_handoff_download(upload: Path, destination: Path) -> Path:
     return member
 
 
-def prepare_and_download(tmp_path: Path) -> None:
+def prepare_and_download(tmp_path: Path, *, config_name: str = "block") -> None:
     """Download actual Prepare outputs into separate Worker and Aggregate handoff directories."""
     prepare_root = tmp_path / "prepare"
     worker_root = tmp_path / "worker"
     aggregate_root = tmp_path / "aggregate"
-    write_prepared_run(prepare_root, config_name="block", worker_ids=[WORKER])
+    write_prepared_run(prepare_root, config_name=config_name, worker_ids=[WORKER])
 
     assignment = prepare_worker_handoff_path(
         state_root=prepare_root, worker_id=WORKER,

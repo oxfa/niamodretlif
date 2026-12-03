@@ -1,0 +1,23 @@
+name: Pipeline Block EasyList
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Pipeline Block]
+    types: [completed]
+
+concurrency:
+  group: worker-cache
+  queue: max
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  run_pipeline:
+    uses: ./.github/workflows/_run-pipeline.yml
+    with:
+      config_path: config/block_easylist.yaml
+      worker_count: 18
+    secrets: inherit

@@ -40,7 +40,7 @@ def test_restored_prepare_handoff_requires_original_source_text(tmp_path):
     """Verify restored prepare handoff requires original source text."""
     source_root = tmp_path / "prepared"
     workers = ["worker-01", "worker-02", "worker-03"]
-    write_prepared_run(source_root, config_name="block", worker_ids=workers)
+    write_prepared_run(source_root, config_name="block_easylist", worker_ids=workers)
     target = prepare_aggregate_handoff_path(state_root=tmp_path / "aggregate")
     upload = prepare_aggregate_handoff_path(state_root=source_root)
     member = simulate_handoff_download(upload, target.parent)
