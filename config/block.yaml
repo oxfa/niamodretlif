@@ -8,8 +8,9 @@ sources:
       # Literal anchored request hosts, including exception-rule destinations,
       # map to Worker inputs when strict PSL lookup yields a registrable domain.
       # PSL misses are invalid. Valid suffix-only targets have no Worker input.
-      # Bare hostnames are unanchored filters. They join regex, wildcard-host,
-      # and cosmetic filters as targetless records for native AdBlock output.
+      # Bare hostnames are unanchored filters. They join supported regex,
+      # wildcard-host, and cosmetic filters as targetless records for native
+      # AdBlock output.
       # Plain and hosts project only simple positive ||hostname^ rules.
       format: adblock
     settings:

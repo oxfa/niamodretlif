@@ -337,7 +337,7 @@ class CacheRepository:
 
     @classmethod
     def load(cls, path: Path) -> "CacheRepository":
-        """Open the SQLite cache and initialize the current schema."""
+        """Open the SQLite cache, initializing a new file or validating its schema."""
         path.parent.mkdir(parents=True, exist_ok=True)
         path_existed_before_open = path.exists()
         connection = sqlite3.connect(path, check_same_thread=False)

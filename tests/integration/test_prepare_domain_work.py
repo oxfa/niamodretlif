@@ -388,7 +388,7 @@ def test_prepare_only_run_publishes_native_records_and_terminal_review(
     tmp_path: Path,
     with_manual_review: bool,
 ) -> None:
-    """A Prepare-only run publishes native records and terminal review."""
+    """Aggregate publishes native records and terminal review without Workers."""
     manual_inputs = (
         {"manually_selected_for_filtered": "selected.list"} if with_manual_review else None
     )

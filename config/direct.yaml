@@ -8,11 +8,9 @@ sources:
       worker:
         ip_location:
           enabled: true
-          # GitHub Actions secret storage name: IPINFO_API_TOKEN.
-          # GitHub Actions checks IPINFO_API_TOKEN before batch preparation when set.
-          # A failed check blocks the batch. Worker reads IP_LOCATION_IPINFO_TOKEN
-          # for actual lookups.
-          # Credentials belong in the environment and never in config or manifests.
+          # GitHub Actions validates the IPINFO_API_TOKEN secret before Prepare
+          # writes handoffs, if the secret is set. A failed check stops Prepare.
+          # Worker reads IP_LOCATION_IPINFO_TOKEN from its environment for lookups.
           timeout: 5.0
           cache_ttl_days: 7
           policy:

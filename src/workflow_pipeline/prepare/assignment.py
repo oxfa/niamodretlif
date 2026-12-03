@@ -143,7 +143,7 @@ class WorkerAssignmentPlanner:
     def build_worker_manifests(
         self, request: WorkerManifestBuildRequest
     ) -> list[PreparedWorkerManifest]:
-        """Return the committed prepare-to-worker manifests for participating workers."""
+        """Build the Prepare handoff models for the configured Workers."""
         manifests: list[PreparedWorkerManifest] = []
         for worker_id in request.worker_ids:
             with use_public_suffix_snapshot(request.public_suffix_snapshot):

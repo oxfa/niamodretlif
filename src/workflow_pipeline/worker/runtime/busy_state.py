@@ -78,5 +78,5 @@ class BusyStateRecorder:
 
 
 def busy_reason_allows_scale_up(reason: BusyReason) -> bool:
-    """Return whether a busy reason represents stage DNS capacity pressure."""
+    """Return whether this busy state counts as DNS work for adaptive scale-up."""
     return reason in {BusyReason.LIVE_DNS, BusyReason.INFLIGHT_JOIN}

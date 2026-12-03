@@ -46,7 +46,7 @@ class IPLocationConfigPolicy:
     def validate_ip_locationjs_region_rules(
         self, ip_location_payload: dict[str, Any], *, source_label: str
     ) -> None:
-        """Validate region rules for IPLocationJS-backed lookups."""
+        """Validate region names for the GeoJS provider."""
         if (
             str(ip_location_payload.get("effective_provider", ""))
             != IP_LOCATION_PROVIDER_GEOJS

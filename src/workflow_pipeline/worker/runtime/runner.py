@@ -119,7 +119,7 @@ def _record_worker_failure(
 
 
 def run_worker(request: WorkerRunRequest) -> dict[str, Any]:
-    """Process one assignment and publish its terminal outcome."""
+    """Process an assignment and write the terminal result when possible."""
     assignment = request.assignment.absolute()
     handoff = request.result_output.absolute()
     cache = request.worker_cache.absolute()

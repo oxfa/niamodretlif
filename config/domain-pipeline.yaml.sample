@@ -43,8 +43,7 @@ prepare:
     manually_added: manual_inputs/manually_added/direct.txt
   defaults:
     fetch:
-      # Network timeout, in seconds, for retrieving source content before the
-      # pipeline gives up on the fetch step.
+      # HTTP request timeout in seconds for URL sources.
       request_timeout: 30.0
 
 # Worker results contain one registrable-domain DNS outcome and one final route
@@ -192,9 +191,8 @@ worker:
       retry_attempts: 3
 
     ip_location:
-      # Enable IP-location lookups and evaluate the resolved IPs against the policy block
-      # below. IP-location only runs after delegation passes and host_resolution passes
-      # when host_resolution is enabled.
+      # Evaluate resolved IPs against the policy below. Worker reaches IP location
+      # after actionable delegation and successful host resolution with addresses.
       enabled: false
       # Runtime provider selection is inferred from the policy below:
       # - no region rules -> ipinfo_lite
@@ -206,9 +204,9 @@ worker:
       # results are not cached.
       cache_ttl_days: 7
       # Set the GitHub Actions secret IPINFO_API_TOKEN for country-only IPinfo Lite.
-      # GitHub Actions checks IPINFO_API_TOKEN before batch preparation when set.
-      # A failed check blocks the batch. The timeout above applies to Worker lookups,
-      # which use IP_LOCATION_IPINFO_TOKEN.
+      # GitHub Actions validates IPINFO_API_TOKEN before Prepare writes handoffs,
+      # if the secret is set. A failed check stops Prepare. Worker lookups use
+      # IP_LOCATION_IPINFO_TOKEN and the timeout above.
       # Credentials belong in the environment and never in config or manifests.
       policy:
         enabled: false

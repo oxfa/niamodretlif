@@ -294,7 +294,7 @@ def validate_worker_result_bundle(
     registrable_domain_results: Sequence[RegistrableDomainResultRow],
     input_domain_results: Sequence[InputDomainResultRow],
 ) -> None:
-    """Require unique results, same-bundle root coverage, and exact terminal fanout."""
+    """Check unique rows, root-to-input links, and terminal delegation routing."""
     policy = DelegationRoutingPolicy()
     transitions = {
         root.registrable_domain: policy.for_result(root.delegation_result.to_evidence())

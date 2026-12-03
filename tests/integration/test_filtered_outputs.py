@@ -254,7 +254,7 @@ def test_aggregate_renders_actionable_manual_additions(
 
 
 def test_aggregate_omits_unactionable_manual_additions(tmp_path: Path) -> None:
-    """Filter separately handed-off manual hosts by their registrable domain."""
+    """Omit a manual host when its fixture root yields no filtered input route."""
     target_path = tmp_path / "filtered" / "manual.txt"
 
     render_filtered_output(

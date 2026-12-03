@@ -24,7 +24,7 @@ StageConcurrencyCount = Annotated[int, AfterValidator(_require_positive_stage_co
 
 
 class RuntimeStageConcurrencyMinimums(BaseModel, extra="forbid"):
-    """Effective concurrency counts with a consumer for every stage."""
+    """Positive minimum consumer counts configured for each stage."""
 
     delegation: StageConcurrencyCount
     host_resolution: StageConcurrencyCount

@@ -134,7 +134,7 @@ class DelegationResult:
 
     @property
     def actionable(self) -> bool:
-        """Return whether the domain is delegated and currently actionable."""
+        """Return whether the delegation status allows downstream processing."""
         return delegation_is_actionable(self.status)
 
 

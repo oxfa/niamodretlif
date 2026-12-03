@@ -24,25 +24,30 @@ Auto-detected-only formats:
 * **Surge DOMAIN-SET lists** - domain-list entries where leading-dot names map
   to suffix semantics including the apex domain.
 
-Comments follow the selected source grammar. AdBlock cosmetic filters are
-retained as valid non-domain source lines.
+Comments follow the selected source grammar. Supported AdBlock cosmetic
+filters are retained as valid source lines without request-host targets.
 
 Processing steps applied to each file:
 
-1. Select one file format, accounting for each grammar's blanks and comments.
+1. Use the configured format or detect it, accounting for each grammar's blanks
+   and comments.
 2. Extract literal domain targets under the chosen grammar.
 3. Lowercase and remove trailing dots.
 4. Encode IDN labels to Punycode (IDNA).
 5. Validate structural syntax (RFC 1035 label limits).
 6. Extract the DNS delegation target (PSL eTLD+1, including PRIVATE rules).
-7. Deduplicate normalized entries by host while preserving their registrable
-   domain.
+7. Retain per-line parses for source replay and derive unique host entries for
+   Worker planning.
 
-Files that are mixed-format or unrecognized are skipped.
+When automatic detection classifies a source as mixed or unrecognized,
+it yields no Worker entries. Prepare can still record diagnostics for its
+non-comment lines. With an explicit format, valid targets can be used even
+when other lines fail that format's grammar.
 
 Dependencies:
     - ``publicsuffix2`` (mandatory) for accurate PSL registrable-domain
       extraction, including complex suffixes like ``.co.uk`` and PRIVATE rules.
+    - Node.js for validation of AdBlock regular expressions.
 """
 
 from __future__ import annotations
@@ -87,7 +92,7 @@ ECMASCRIPT_REGEX_VALIDATION_TIMEOUT_SECONDS = 10
 
 @lru_cache(maxsize=128)
 def validate_ecmascript_regex(pattern: str) -> bool:
-    """Validate one regex using the hosted Node runtime's RegExp parser."""
+    """Validate one ECMAScript regular expression using Node.js."""
     try:
         result = subprocess.run(
             ["node", "-e", _ECMASCRIPT_REGEX_VALIDATOR],
@@ -619,12 +624,12 @@ class SurgeDomainSetFormatHandler(SourceFormatHandler):
 class DomainListParser:
     """Parses, cleans, and extracts hosts from various list formats.
 
-    Each input source must match one predefined format before any host extraction
-    runs. Supported explicit formats are plain domain lists, classic hosts
+    The parser uses one grammar per source, selected explicitly or by automatic
+    detection. Supported explicit formats are plain domain lists, classic hosts
     files, AdBlock network filters, and dnsmasq server rules. Auto-detected-only
     formats include supported Surge RULE-SET domain declarations and Surge
-    DOMAIN-SET domain lists. Extracted hosts are normalized, validated,
-    converted to PSL registrable domains with publicsuffix2, and deduplicated.
+    DOMAIN-SET domain lists. The parser normalizes, validates, and deduplicates
+    hosts. It uses publicsuffix2 to find a registrable domain when one exists.
     """
 
     def __init__(self) -> None:

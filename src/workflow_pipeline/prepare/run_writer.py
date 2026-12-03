@@ -29,7 +29,7 @@ from workflow_pipeline.worker.assignment_manifest import (
 
 @dataclass
 class PreparedRun:
-    """All committed handoffs written by the prepare step."""
+    """The planned Worker and Aggregate handoffs for one run."""
 
     config_name: str
     prepare_aggregate_manifest: PrepareAggregateManifest
@@ -220,6 +220,6 @@ def _prior_handoffs(assignments_dir: Path) -> list[Path]:
 
 
 def _invalidate_handoffs(completion: Path, stale_paths: list[Path]) -> None:
-    """Clear completion and previous handoffs for this run."""
+    """Remove the previous Prepare-to-Aggregate and Worker handoff files."""
     for path in [completion, *stale_paths]:
         path.unlink(missing_ok=True)

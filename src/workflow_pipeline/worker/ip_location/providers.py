@@ -451,7 +451,7 @@ class IPInfoLiteProvider(RequestsIPLocationProvider):
 
 
 class IPLocationJSProvider(RequestsIPLocationProvider):
-    """IPLocationJS implementation for region-name-aware lookups."""
+    """GeoJS adapter for region-name-aware lookups."""
 
     provider_name = PROVIDER_GEOJS
 
@@ -465,7 +465,7 @@ class IPLocationJSProvider(RequestsIPLocationProvider):
         return self._result_from_payload(ip, payload)
 
     def lookup_ips(self, ips: list[str]) -> list[IPLocationResult]:
-        """Return IPLocationJS results for multiple IPs with conservative chunking."""
+        """Return GeoJS results for multiple IPs in bounded chunks."""
         if not ips:
             return []
         if len(ips) == 1:
@@ -525,7 +525,7 @@ class IPLocationJSProvider(RequestsIPLocationProvider):
         return results
 
     def _result_from_payload(self, ip: str, payload: object) -> IPLocationResult:
-        """Build one normalized IPLocationJS result from one payload object."""
+        """Build one normalized result from a GeoJS payload object."""
         if not isinstance(payload, dict):
             logger.debug("IPLocationJS lookup for %s returned an invalid payload", ip)
             return self._invalid_payload_result(ip)
@@ -676,7 +676,7 @@ def evaluate_ip_location_policy(
     ip_location_results: list[IPLocationResult],
     policy: dict[str, Any],
 ) -> LocationPolicyDecision:
-    """Evaluate a source-local policy after the selected provider yields usable data."""
+    """Evaluate the input domain's policy using usable cached or fetched IP data."""
     criteria = _ip_location_policy_criteria(policy)
     _log_ip_location_policy_evaluation(criteria, len(ip_location_results))
     if not ip_location_results:

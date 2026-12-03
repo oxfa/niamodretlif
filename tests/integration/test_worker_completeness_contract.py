@@ -260,7 +260,7 @@ def test_finalized_worker_requires_exact_terminal_delegation_fanout(
     downstream_evidence: dict[str, object],
     message: str,
 ) -> None:
-    """Finalized worker requires exact terminal delegation fanout."""
+    """Reject a conflicting terminal route or downstream evidence for its input."""
     host = "example.com"
     _write_finalized_results(
         tmp_path,
