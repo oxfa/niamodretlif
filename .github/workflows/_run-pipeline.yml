@@ -23,6 +23,10 @@ permissions: {}
 env:
   HANDOFFS_DIR: handoffs
   MERGED_WORKER_CACHE_PATH: worker-cache-merged.sqlite3
+  # Reusable workflows receive their caller's event. Chained runs only restore.
+  SAVE_SHARED_CACHE: >-
+    ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    && 'true' || 'false' }}
 
 jobs:
   prepare_run:
@@ -78,6 +82,7 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: true
+          save-cache: ${{ env.SAVE_SHARED_CACHE }}
           cache-dependency-glob: src/pipeline_run.py
       - name: Validate settings
         id: validate
@@ -240,9 +245,9 @@ jobs:
         run: |
           seconds="$(date +%s)"
           printf 'key=public-suffix-list-cache-%s\n' "$seconds" >> "$GITHUB_OUTPUT"
-      - name: Cache the Public Suffix List between Prepare runs
+      - name: Restore the Public Suffix List cache
         id: public_suffix_cache
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/psl-cache/workflow-pipeline/public_suffix_list.dat
           key: ${{ steps.public_suffix_cache_key.outputs.key }}
@@ -435,6 +440,14 @@ jobs:
           path: attempt-${{ github.run_attempt }}-prepare.log
           archive: false
           if-no-files-found: ignore
+      - name: Save the Public Suffix List cache
+        if: >-
+          ${{ env.SAVE_SHARED_CACHE == 'true' &&
+          steps.public_suffix_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/psl-cache/workflow-pipeline/public_suffix_list.dat
+          key: ${{ steps.public_suffix_cache_key.outputs.key }}
 
   run_workers:
     name: Run workers
@@ -482,6 +495,7 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: true
+          save-cache: ${{ env.SAVE_SHARED_CACHE }}
           cache-dependency-glob: src/pipeline_run.py
       - name: Restore Worker cache
         id: restore_worker_cache
@@ -704,6 +718,7 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: true
+          save-cache: ${{ env.SAVE_SHARED_CACHE }}
           cache-dependency-glob: src/pipeline_run.py
       - name: Prepare publish worktree
         id: prepare_publish_worktree
@@ -798,7 +813,7 @@ jobs:
           rm -r -- "$HANDOFFS_DIR"
       - name: Inspect merged Worker cache
         id: inspect_merged_worker_cache
-        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
+        if: ${{ env.SAVE_SHARED_CACHE == 'true' && steps.aggregate_state.outputs.state == 'aggregated' }}
         env:
           CACHE_RESTORE_KEY: ${{ needs.prepare_run.outputs.worker_cache_key }}
         run: |
@@ -827,7 +842,9 @@ jobs:
             printf 'cache_key=%s\n' "$cache_key" >> "$GITHUB_OUTPUT"
           fi
       - name: Save merged Worker cache
-        if: &save_merged_cache ${{ steps.aggregate_state.outputs.state == 'aggregated' && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}
+        if: &save_merged_cache >-
+          ${{ env.SAVE_SHARED_CACHE == 'true' && steps.aggregate_state.outputs.state == 'aggregated'
+          && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ env.MERGED_WORKER_CACHE_PATH }}

@@ -61,7 +61,7 @@ def test_hosted_prepare_reuses_the_runtime_public_suffix_cache(
     ]
     assert len(cache_steps) == 1
     cache_step = cache_steps[0]
-    assert cache_step["uses"].startswith("actions/cache@")
+    assert cache_step["uses"] == "actions/cache/restore@v6"
     base = steps[prepare_index]["env"]["XDG_CACHE_HOME"]
     assert cache_step["with"]["path"] == f"{base}/workflow-pipeline/public_suffix_list.dat"
     assert cache_step["with"]["restore-keys"] == "public-suffix-list-cache-"
@@ -79,6 +79,41 @@ def test_hosted_prepare_reuses_the_runtime_public_suffix_cache(
         check=True,
     )
     assert output.read_text(encoding="utf-8") == "key=public-suffix-list-cache-1796126400\n"
+
+
+def test_hosted_prepare_saves_the_public_suffix_cache_on_a_non_exact_restore(
+    project_root: Path,
+) -> None:
+    """Publish the prepared PSL on eligible runs without an exact hit."""
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["prepare_run"]["steps"]
+    restore = next(step for step in steps if step.get("id") == "public_suffix_cache")
+    prepare = next(step for step in steps if step.get("id") == "prepare_handoffs")
+    saves = [step for step in steps if step.get("uses", "").startswith("actions/cache/save@")]
+    assert len(saves) == 1
+    save = saves[0]
+    assert save["uses"] == "actions/cache/save@v6"
+    assert steps.index(save) > steps.index(prepare)
+    assert save is steps[-1]
+    assert save["if"] == (
+        "${{ env.SAVE_SHARED_CACHE == 'true' && "
+        "steps.public_suffix_cache.outputs.cache-hit != 'true' }}"
+    )
+    assert save["with"] == {name: restore["with"][name] for name in ("path", "key")}
+
+
+@pytest.mark.parametrize("job_id", ["prepare_run", "run_workers", "aggregate_and_publish"])
+def test_hosted_jobs_restore_uv_cache_and_gate_saves(project_root: Path, job_id: str) -> None:
+    """Enable uv cache restores and share the workflow's save policy."""
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
+    steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"][job_id]["steps"]
+    setup_steps = [
+        step for step in steps if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    ]
+    assert len(setup_steps) == 1
+    inputs = setup_steps[0]["with"]
+    assert inputs["enable-cache"] is True
+    assert inputs["save-cache"] == "${{ env.SAVE_SHARED_CACHE }}"
 
 
 def _prepare_worker_cache_step(project_root: Path) -> tuple[str, dict[str, str]]:

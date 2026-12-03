@@ -110,6 +110,37 @@ def test_prepare_selects_one_exact_shared_cache_key(
     assert "key=worker-cache-" in args
 
 
+def test_shared_cache_writes_follow_the_calling_event(project_root: Path) -> None:
+    """Automatic Block runs can publish after aggregation with cache writes skipped."""
+    path = project_root / ".github/workflows/_run-pipeline.yml"
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    steps = {
+        step["name"]: step
+        for step in workflow["jobs"]["aggregate_and_publish"]["steps"] if "name" in step
+    }
+    assert workflow["env"].get("SAVE_SHARED_CACHE") == (
+        "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
+        "&& 'true' || 'false' }}"
+    )
+    cache_write_condition = (
+        "${{ env.SAVE_SHARED_CACHE == 'true' && steps.aggregate_state.outputs.state == 'aggregated'"
+    )
+    assert steps["Inspect merged Worker cache"]["if"] == cache_write_condition + " }}"
+    save_and_confirm_condition = (
+        cache_write_condition
+        + " && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}"
+    )
+    assert steps["Save merged Worker cache"]["if"] == save_and_confirm_condition
+    assert steps["Confirm the merged Worker cache was saved"]["if"] == save_and_confirm_condition
+
+    for name in (
+        "Validate publish candidate sizes", "Commit aggregate outputs", "Push published state",
+    ):
+        assert steps[name]["if"] == (
+            "${{ steps.aggregate_state.outputs.state == 'aggregated' }}"
+        )
+
+
 @pytest.mark.parametrize("present", [True, False])
 def test_aggregate_verifies_the_saved_key_before_publication(
     project_root: Path, tmp_path: Path, present: bool
