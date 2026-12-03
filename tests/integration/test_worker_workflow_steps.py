@@ -114,7 +114,7 @@ def test_worker_step_exports_cli_result(
 
 
 def _worker_log_environment(project_root: Path) -> dict[str, str]:
-    workflow_path = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow_path = project_root / ".github/workflows/_run-pipeline.yml"
     job = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))["jobs"]["run_workers"]
     return {
         key: value.replace("${{ matrix.worker_id }}", "worker-01")
@@ -128,7 +128,7 @@ def test_worker_restores_only_current_raw_assignment(
     project_root: Path, tmp_path: Path, current_present: bool,
 ) -> None:
     """Restore the selected attempt's JSON bytes at the Worker CLI input path."""
-    workflow_path = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow_path = project_root / ".github/workflows/_run-pipeline.yml"
     steps = yaml.safe_load(workflow_path.read_text())["jobs"]["run_workers"]["steps"]
     download = next(step for step in steps if step.get("id") == "download_worker_input")
     restore = next(step for step in steps if step.get("id") == "restore_worker_assignment")
@@ -162,7 +162,7 @@ def test_worker_restores_only_current_raw_assignment(
 
 
 def _worker_step_script(project_root: Path, step_id: str) -> str:
-    workflow_path = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow_path = project_root / ".github/workflows/_run-pipeline.yml"
     workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["run_workers"]["steps"]
     script = next(step["run"] for step in steps if step.get("id") == step_id)

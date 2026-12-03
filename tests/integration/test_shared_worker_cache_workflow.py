@@ -22,7 +22,7 @@ def _load_job(project_root: Path, workflow: str, job: str) -> dict:
 
 def _pipeline_step(project_root: Path, job: str, step_id: str) -> dict:
     return next(
-        step for step in _load_job(project_root, "_pipeline-run.yml", job)["steps"]
+        step for step in _load_job(project_root, "_run-pipeline.yml", job)["steps"]
         if step.get("id") == step_id
     )
 
@@ -68,12 +68,15 @@ esac
     gh.chmod(0o700)
 
 
-def _entry(cache_id: int, key: str, day: int, ref: str = MAIN) -> dict:
+def _entry(
+    cache_id: int, key: str, day: int, ref: str = MAIN, *, accessed_day: int | None = None,
+) -> dict:
     return {
         "id": cache_id,
         "key": key,
         "ref": ref,
         "created_at": f"2026-12-{day:02d}T00:00:00Z",
+        "last_accessed_at": f"2026-12-{accessed_day or day:02d}T00:00:00Z",
     }
 
 
@@ -127,7 +130,7 @@ def test_aggregate_verifies_the_saved_key_before_publication(
     ) in log
     assert f"ref={MAIN}" in (tmp_path / "list-calls").read_text()
     assert f"key={LATEST}" in (tmp_path / "list-calls").read_text()
-    steps = _load_job(project_root, "_pipeline-run.yml", "aggregate_and_publish")["steps"]
+    steps = _load_job(project_root, "_run-pipeline.yml", "aggregate_and_publish")["steps"]
     names = [step.get("name") for step in steps]
     save_index = names.index("Save merged Worker cache")
     assert save_index < steps.index(step) < names.index("Push published state")
@@ -177,16 +180,19 @@ def test_aggregate_generates_a_fresh_unix_seconds_key(
         assert not output.exists() or "cache_key=" not in output.read_text()
 
 
-def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
+def test_cleanup_prunes_stale_github_actions_caches(
     project_root: Path, tmp_path: Path
 ) -> None:
-    """Verify cleanup keeps latest worker snapshot per ref and two codeql caches."""
-    cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
-    step = next(
-        step for step in cleanup["steps"] if step["name"] == "Delete stale Worker and CodeQL caches"
-    )
+    """Exercise the cache retention rules across pages and Git refs."""
+    cleanup = _load_job(project_root, "pipeline-run-cleanup.yml", "cleanup")
+    step = cleanup["steps"][0]
     _install_cache_api(tmp_path, [
-        [_entry(1, PREVIOUS, 1), _entry(3, PREVIOUS, 1, PREVIEW)],
+        [
+            _entry(1, PREVIOUS, 1),
+            _entry(3, PREVIOUS, 1, PREVIEW),
+            _entry(11, "public-suffix-list-cache-1796126400", 1),
+            _entry(16, "setup-uv-older-but-reused", 1, accessed_day=5),
+        ],
         [
             _entry(2, LATEST, 2),
             _entry(4, LATEST, 3, PREVIEW),
@@ -196,16 +202,32 @@ def test_cleanup_keeps_latest_worker_snapshot_per_ref_and_two_codeql_caches(
             _entry(8, "worker-cache-1796126402-other", 3),
             _entry(9, "worker-cache-block-1796126402", 3),
             _entry(10, "uv-cache", 3),
+            _entry(12, "public-suffix-list-cache-1796126401", 2),
+            _entry(13, "public-suffix-list-cache-1796126400", 2, PREVIEW),
+            _entry(14, "public-suffix-list-cache-1796126401", 2, PREVIEW),
+            _entry(15, "public-suffix-list-cache-1796126402-extra", 3),
+            _entry(17, "setup-uv-stale", 2, accessed_day=3),
+            _entry(18, "setup-uv-recent", 3, accessed_day=4),
+            _entry(19, "setup-uv-preview-previous", 1, PREVIEW),
+            _entry(20, "setup-uv-preview-current", 2, PREVIEW),
+            _entry(21, "worker-cache-direct-1796126403", 3, "refs/heads/archive"),
         ],
     ])
     result = _run_step(tmp_path, step["run"], **cleanup["env"])
     assert result.returncode == 0, result.stderr
-    assert sorted((tmp_path / "deleted-ids").read_text().splitlines()) == ["1", "3", "5"]
+    assert sorted(map(int, (tmp_path / "deleted-ids").read_text().splitlines())) == [
+        1, 3, 5, 8, 9, 11, 13, 17, 21,
+    ]
 
 
 def _write_direct_and_block_history(tmp_path: Path) -> None:
     records = [
-        {"id": index, "status": status, "created_at": f"2026-12-{index:02d}T00:00:00Z"}
+        {
+            "id": index,
+            "status": status,
+            "conclusion": "success" if status == "completed" else None,
+            "created_at": f"2026-12-{index:02d}T00:00:00Z",
+        }
         for index, status in enumerate(
             ["completed", "completed", "completed", "pending", "in_progress"], start=1
         )
@@ -213,8 +235,11 @@ def _write_direct_and_block_history(tmp_path: Path) -> None:
     (tmp_path / "direct-runs.json").write_text(json.dumps({"workflow_runs": records}))
     skipped = [
         {
-            "id": index + 10, "status": status, "created_at": f"2026-12-{index:02d}T00:00:00Z",
-            "display_title": f"pipeline block skipped / {index + 10}",
+            "id": index + 10,
+            "status": status,
+            "conclusion": "skipped" if status == "completed" else None,
+            "created_at": f"2026-12-{index:02d}T00:00:00Z",
+            "display_title": f"pipeline block / {index + 10}",
         }
         for index, status in enumerate(["completed", "completed", "completed", "queued"], start=6)
     ]
@@ -233,7 +258,6 @@ def _write_cleanup_history(tmp_path: Path, scenario: str) -> None:
             "status": "in_progress" if run_id == active_run else "completed",
             "conclusion": None if run_id == active_run else "success",
             "created_at": f"2026-12-{run_id:02d}T00:00:00Z",
-            "display_title": f"pipeline cleanup / {run_id}",
         }
         for run_id in range(active_run, 20, -1)
     ]
@@ -309,9 +333,9 @@ cat "$jobs_path"
 set -eu
 source ./request-budget
 case "${!#}" in
-  */workflows/pipeline-direct.yml/runs[?]*) cat direct-runs.json ;;
-  */workflows/pipeline-block.yml/runs[?]*) cat block-runs.json ;;
-  */workflows/pipeline-cleanup.yml/runs[?]*)
+  */workflows/direct.yml/runs[?]*) cat direct-runs.json ;;
+  */workflows/block.yml/runs[?]*) cat block-runs.json ;;
+  */workflows/pipeline-run-cleanup.yml/runs[?]*)
     printf '%s\n' "${!#}" >> cleanup-list-calls
     for ((index = 1; index < $#; index++)); do
         if [[ "${!index}" == -D ]]; then
@@ -354,7 +378,7 @@ def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
     expected_lookups: list[str],
 ) -> None:
     """Preserve completed work alongside existing retention and active runs."""
-    cleanup = _load_job(project_root, "pipeline-cleanup.yml", "cleanup")
+    cleanup = _load_job(project_root, "pipeline-run-cleanup.yml", "cleanup")
     step = next(
         step for step in cleanup["steps"] if step["name"] == "Delete stale pipeline workflow runs"
     )
@@ -383,7 +407,7 @@ def test_run_history_cleanup_preserves_processing_and_executed_cleanup_runs(
     assert lookups == expected_lookups
     assert (tmp_path / "cleanup-list-calls").read_text().splitlines() == [
         "https://example.invalid/repos/example/pipeline/actions/workflows/"
-        "pipeline-cleanup.yml/runs?per_page=100&page=1",
+        "pipeline-run-cleanup.yml/runs?per_page=100&page=1",
     ]
 
 
@@ -399,7 +423,7 @@ def test_run_attempt_disambiguates_diagnostics(
     )
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "outputs").read_text() == f"profile={profile}\nprepare_attempt={attempt}\n"
-    prepare = _load_job(project_root, "_pipeline-run.yml", "prepare_run")
+    prepare = _load_job(project_root, "_run-pipeline.yml", "prepare_run")
     stage = next(
         step
         for step in prepare["steps"]
@@ -418,7 +442,7 @@ def test_run_attempt_disambiguates_diagnostics(
     }
     assert (tmp_path / f"attempt-{attempt}-prepare.log").read_bytes() == b"Prepare diagnostic\n"
     for job in ("prepare_run", "run_workers", "aggregate_and_publish"):
-        steps = _load_job(project_root, "_pipeline-run.yml", job)["steps"]
+        steps = _load_job(project_root, "_run-pipeline.yml", job)["steps"]
         uploads = [
             step for step in steps
             if step.get("uses") == "actions/upload-artifact@v7"

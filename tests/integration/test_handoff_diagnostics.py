@@ -198,7 +198,7 @@ def test_reprepare_clears_dropped_worker_assignments(tmp_path, local_prepare_con
 
 def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
     """Verify prepare diagnostics have their own best effort upload."""
-    jobs = yaml.safe_load((project_root / ".github/workflows/_pipeline-run.yml").read_text())[
+    jobs = yaml.safe_load((project_root / ".github/workflows/_run-pipeline.yml").read_text())[
         "jobs"
     ]
     steps = jobs["prepare_run"]["steps"]

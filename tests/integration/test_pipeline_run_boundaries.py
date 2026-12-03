@@ -97,7 +97,7 @@ def test_stage_cli_rejects_retired_arguments(command, retired, capsys) -> None:
 
 def test_workflow_keeps_stage_commands_at_their_entry_point(project_root: Path) -> None:
     """Verify workflow keeps stage commands at their entry point."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     commands = {
         "prepare_run": "prepare",
@@ -170,25 +170,25 @@ def test_config_callers_supply_only_the_profile_path_and_worker_count(
 ) -> None:
     """Verify config callers supply only the profile path and worker count."""
     workflows = project_root / ".github/workflows"
-    caller = yaml.safe_load((workflows / f"pipeline-{profile}.yml").read_text())
+    caller = yaml.safe_load((workflows / f"{profile}.yml").read_text())
     job = caller["jobs"]["run_pipeline"]
-    assert job["uses"] == "./.github/workflows/_pipeline-run.yml"
+    assert job["uses"] == "./.github/workflows/_run-pipeline.yml"
     assert job["with"] == {"config_path": f"config/{profile}.yaml", "worker_count": 18}
     assert job["secrets"] == "inherit"
     assert not job.get("needs")
-    reusable = yaml.safe_load((workflows / "_pipeline-run.yml").read_text())
+    reusable = yaml.safe_load((workflows / "_run-pipeline.yml").read_text())
     assert set(reusable[True]["workflow_call"]["inputs"]) == {
         "config_path", "worker_count", "worker_log_level", "aggregate_log_level",
     }
 
 
-def test_block_runs_manually_or_after_successful_scheduled_direct_runs(
+def test_block_runs_manually_or_after_direct_completion(
     project_root: Path,
 ) -> None:
-    """Verify Block gates processing on the origin and conclusion of Direct runs."""
+    """Verify both Block triggers run the job with GitHub's default title."""
     workflows = project_root / ".github/workflows"
-    direct = yaml.safe_load((workflows / "pipeline-direct.yml").read_text())
-    block = yaml.safe_load((workflows / "pipeline-block.yml").read_text())
+    direct = yaml.safe_load((workflows / "direct.yml").read_text())
+    block = yaml.safe_load((workflows / "block.yml").read_text())
     assert direct[True] == {"schedule": [{"cron": "0 20 * * *"}], "workflow_dispatch": None}
     assert set(direct["jobs"]) == {"run_pipeline"}
     assert "if" not in direct["jobs"]["run_pipeline"]
@@ -198,44 +198,35 @@ def test_block_runs_manually_or_after_successful_scheduled_direct_runs(
     }
     assert set(block["jobs"]) == {"run_pipeline"}
     assert direct["permissions"]["actions"] == "read"
-    should_run_block = (
-        "github.event_name == 'workflow_dispatch' || "
-        "(github.event.workflow_run.event == 'schedule' && "
-        "github.event.workflow_run.conclusion == 'success')"
-    )
-    assert block["jobs"]["run_pipeline"]["if"] == "${{ " + should_run_block + " }}"
-    assert block["run-name"] == (
-        "${{ (" + should_run_block + ") && format('pipeline block / {0}', github.run_id) || "
-        "format('pipeline block skipped / {0}', github.run_id) }}"
-    )
+    assert "if" not in block["jobs"]["run_pipeline"]
+    assert "run-name" not in block
 
 
-def test_cleanup_skips_block_runs_that_did_not_start_processing(project_root: Path) -> None:
-    """Keep manual Cleanup and cleanup after Block processing, including failures."""
-    cleanup = yaml.safe_load((project_root / ".github/workflows/pipeline-cleanup.yml").read_text())
-    assert "workflow_dispatch" in cleanup[True]
-    assert cleanup["jobs"]["cleanup"]["if"] == (
-        "${{ github.event_name == 'workflow_dispatch' || "
-        "!startsWith(github.event.workflow_run.display_title, 'pipeline block skipped / ') }}"
-    )
+def test_cleanup_runs_manually_or_after_block_completion(project_root: Path) -> None:
+    """Verify Cleanup runs on manual dispatch and Block completion."""
+    workflows = project_root / ".github/workflows"
+    block = yaml.safe_load((workflows / "block.yml").read_text())
+    cleanup = yaml.safe_load((workflows / "pipeline-run-cleanup.yml").read_text())
+    assert cleanup[True] == {
+        "workflow_dispatch": None,
+        "workflow_run": {"workflows": [block["name"]], "types": ["completed"]},
+    }
+    assert "run-name" not in cleanup
+    assert "if" not in cleanup["jobs"]["cleanup"]
 
 
 def test_pipeline_holds_one_queue_for_both_profiles_and_cache_cleanup(project_root: Path) -> None:
     """Verify pipeline holds one queue for both profiles and cache cleanup."""
     workflows = project_root / ".github/workflows"
-    direct = yaml.safe_load((workflows / "pipeline-direct.yml").read_text())
-    block = yaml.safe_load((workflows / "pipeline-block.yml").read_text())
-    cleanup = yaml.safe_load((workflows / "pipeline-cleanup.yml").read_text())
-    reusable = yaml.safe_load((workflows / "_pipeline-run.yml").read_text())
+    direct = yaml.safe_load((workflows / "direct.yml").read_text())
+    block = yaml.safe_load((workflows / "block.yml").read_text())
+    cleanup = yaml.safe_load((workflows / "pipeline-run-cleanup.yml").read_text())
+    reusable = yaml.safe_load((workflows / "_run-pipeline.yml").read_text())
     for caller in (direct, block, cleanup):
         assert caller["concurrency"] == {"group": "worker-cache", "queue": "max"}
         assert all("concurrency" not in job for job in caller["jobs"].values())
     assert "concurrency" not in reusable
     assert all("concurrency" not in job for job in reusable["jobs"].values())
-    assert cleanup[True]["workflow_run"] == {
-        "workflows": [block["name"]],
-        "types": ["completed"],
-    }
     assert not (workflows / "pipeline.yml").exists()
 
 
@@ -328,7 +319,7 @@ def test_inline_settings_validation(
     project_root: Path, tmp_path: Path, case: _SettingsCase,
 ) -> None:
     """Verify inline settings validation."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     prepare = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["prepare_run"]
     step = next(step for step in prepare["steps"] if step.get("id") == "validate")
     assert step["shell"] == "bash"
@@ -377,7 +368,7 @@ def test_inline_settings_validation(
 
 def test_settings_validation_reads_the_last_upload_slot(project_root: Path, tmp_path: Path) -> None:
     """Verify settings validation reads the last upload slot."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     prepare = yaml.safe_load(workflow.read_text())["jobs"]["prepare_run"]
     validate = next(step["run"] for step in prepare["steps"] if step.get("id") == "validate")
     result = subprocess.run(

@@ -174,7 +174,7 @@ def _prepare_upload_report(tmp_path: Path, handoff: str, case: str) -> dict[str,
 
 
 def _prepare_upload_build_step(project_root: Path) -> dict[str, Any]:
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     steps = yaml.safe_load(workflow.read_text())["jobs"]["prepare_run"]["steps"]
     upload = next(s for s in steps if s.get("name") == "Upload Prepare handoff for Aggregate")
     assert upload["uses"] == "actions/upload-artifact@v7"
@@ -264,7 +264,7 @@ def test_prepare_uploads_use_emitted_paths(
 
 
 def _worker_upload_check_step(project_root: Path) -> dict[str, Any]:
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     steps = yaml.safe_load(workflow.read_text())["jobs"]["run_workers"]["steps"]
     upload_index = next(
         i for i, step in enumerate(steps) if step.get("id") == "upload_worker_result"
@@ -464,7 +464,7 @@ def test_worker_cli_validates_downloaded_assignment(
 
 def test_workflow_matches_artifact_names_and_passes_handoff_paths(project_root: Path) -> None:
     """Verify handoff uploads and downloads agree on names and destination paths."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
     workers = {step.get("name"): step for step in jobs["run_workers"]["steps"]}
     aggregate = {step.get("name"): step for step in jobs["aggregate_and_publish"]["steps"]}

@@ -47,9 +47,11 @@ def test_stages_share_output_policy_without_reverse_imports(project_root: Path) 
 CACHE_KEY = "worker-cache-1796126400"
 
 
-def test_hosted_prepare_reuses_the_runtime_public_suffix_cache(project_root: Path) -> None:
+def test_hosted_prepare_reuses_the_runtime_public_suffix_cache(
+    project_root: Path, tmp_path: Path,
+) -> None:
     """Verify hosted prepare reuses the runtime public suffix cache."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["prepare_run"]["steps"]
     prepare_index = next(
         index for index, step in enumerate(steps) if step.get("id") == "prepare_handoffs"
@@ -62,11 +64,25 @@ def test_hosted_prepare_reuses_the_runtime_public_suffix_cache(project_root: Pat
     assert cache_step["uses"].startswith("actions/cache@")
     base = steps[prepare_index]["env"]["XDG_CACHE_HOME"]
     assert cache_step["with"]["path"] == f"{base}/workflow-pipeline/public_suffix_list.dat"
-    assert cache_step["with"]["key"].startswith(cache_step["with"]["restore-keys"])
+    assert cache_step["with"]["restore-keys"] == "public-suffix-list-cache-"
+    assert cache_step["with"]["key"] == "${{ steps.public_suffix_cache_key.outputs.key }}"
+    key_step = next(
+        step
+        for step in steps[:steps.index(cache_step)]
+        if step.get("id") == "public_suffix_cache_key"
+    )
+    output = tmp_path / "step-output"
+    date_stub = "date() { [[ \"$*\" == '+%s' ]] && printf '%s\\n' 1796126400; }\n"
+    subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", date_stub + key_step["run"]],
+        env={**os.environ, "GITHUB_OUTPUT": str(output)},
+        check=True,
+    )
+    assert output.read_text(encoding="utf-8") == "key=public-suffix-list-cache-1796126400\n"
 
 
 def _prepare_worker_cache_step(project_root: Path) -> tuple[str, dict[str, str]]:
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     config = yaml.safe_load(workflow.read_text(encoding="utf-8"))
     job = config["jobs"]["run_workers"]
     steps = job["steps"]

@@ -1,0 +1,25 @@
+name: Pipeline Block
+
+# Start Block manually or let it run after a scheduled or manually triggered
+# Pipeline Direct run completes.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Pipeline Direct]
+    types: [completed]
+
+concurrency:
+  group: worker-cache
+  queue: max
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  run_pipeline:
+    uses: ./.github/workflows/_run-pipeline.yml
+    with:
+      config_path: config/block.yaml
+      worker_count: 18
+    secrets: inherit

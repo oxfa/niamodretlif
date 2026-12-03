@@ -34,7 +34,7 @@ def test_job_requires_prepare_from_current_attempt(
     project_root, job_id, prepared_profile, prepared_attempt, accepted
 ):
     """Verify job requires prepare from current attempt."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     job = yaml.safe_load(workflow.read_text())["jobs"][job_id]
     step = job["steps"][0]
     assert step["env"] == {
@@ -176,7 +176,7 @@ def test_worker_failure_download_prevents_aggregation(tmp_path):
 @pytest.mark.parametrize("case", ["fresh", "existing", "file", "symlink", "dangling-symlink"])
 def test_fresh_handoff_directory_protects_download_destination(project_root, tmp_path, case):
     """Verify fresh handoff directory protects download destination."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     config = yaml.safe_load(workflow.read_text())
     jobs = config["jobs"]
     assert config["env"]["HANDOFFS_DIR"] == "handoffs"
@@ -278,7 +278,7 @@ def _stage_attempt_downloads(
 @pytest.mark.parametrize("count", [1, 3])
 def test_aggregate_workflow_consumes_current_attempt_in_place(project_root, tmp_path, count):
     """Restore the current attempt's downloaded JSON before invoking Aggregate."""
-    config = yaml.safe_load((project_root / ".github/workflows/_pipeline-run.yml").read_text())
+    config = yaml.safe_load((project_root / ".github/workflows/_run-pipeline.yml").read_text())
     pattern, restore_script, aggregate_script = _check_aggregate_handoff_steps(config)
     downloads, expected = _stage_attempt_downloads(tmp_path, WORKERS[:count], pattern)
     restored = run_bash_step(

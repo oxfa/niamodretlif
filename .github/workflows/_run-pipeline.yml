@@ -234,13 +234,19 @@ jobs:
       - &create_handoff_directory
         name: Create fresh handoff directory
         run: mkdir -- "${HANDOFFS_DIR:?Handoff directory is missing}"
+      - name: Set the Public Suffix List cache key
+        id: public_suffix_cache_key
+        shell: bash
+        run: |
+          seconds="$(date +%s)"
+          printf 'key=public-suffix-list-cache-%s\n' "$seconds" >> "$GITHUB_OUTPUT"
       - name: Cache the Public Suffix List between Prepare runs
         id: public_suffix_cache
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/psl-cache/workflow-pipeline/public_suffix_list.dat
-          key: pipeline-psl-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: pipeline-psl-v1-
+          key: ${{ steps.public_suffix_cache_key.outputs.key }}
+          restore-keys: public-suffix-list-cache-
       - name: Write Prepare handoffs
         id: prepare_handoffs
         env:
@@ -282,7 +288,7 @@ jobs:
                 echo "Prepare handoff path must be a regular file in the state root: $path" >&2
                 exit 1
               fi
-              # Raw artifact uploads use the source basename as their name.
+              # The attempt-specific basename becomes the raw artifact name.
               ln -- "$path" "$HANDOFFS_DIR/prepare-to-$recipient-attempt-$GITHUB_RUN_ATTEMPT.json"
             done <<< "$paths"
             jq -r '"config_name=\(.config_name)",
@@ -539,7 +545,7 @@ jobs:
         run: |
           set -eo pipefail
           # The prepare step emits root-atomic worker manifests. Matrix
-          # max-parallel controls GitHub worker count. Runtime
+          # max-parallel caps concurrent GitHub Worker jobs. Runtime
           # stage_concurrency controls worker-local async consumers. Delegation
           # and enabled host-resolution can adapt independently; disabled
           # host-resolution starts no host-resolution consumers. Delegation

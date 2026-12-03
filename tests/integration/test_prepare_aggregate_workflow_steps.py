@@ -18,7 +18,7 @@ from workflow_pipeline.pipeline_run.settings import default_worker_ids
 @pytest.fixture(name="jobs")
 def workflow_jobs(project_root: Path) -> dict[str, Any]:
     """Load the actual reusable workflow."""
-    path = project_root / ".github/workflows/_pipeline-run.yml"
+    path = project_root / ".github/workflows/_run-pipeline.yml"
     return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
 
 
@@ -281,7 +281,7 @@ def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
     project_root: Path, jobs: dict[str, Any],
 ) -> None:
     """Verify aggregate saves single merged database to the worker restore path."""
-    workflow = project_root / ".github/workflows/_pipeline-run.yml"
+    workflow = project_root / ".github/workflows/_run-pipeline.yml"
     config = yaml.safe_load(workflow.read_text())
     steps = jobs["aggregate_and_publish"]["steps"]
     worker = jobs["run_workers"]

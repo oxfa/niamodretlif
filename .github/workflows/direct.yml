@@ -15,20 +15,22 @@ permissions:
   actions: read
 
 # Each profile declares its operator input files under prepare.manual_inputs.
-# manually_selected_for_filtered and manually_added require actionable
-# delegation before routing to filtered: NS records exist, NS NODATA, NS
-# NXDOMAIN with same-owner SOA, or NS retry-exhausted with same-owner SOA.
+# For inputs with a registrable domain, manually_selected_for_filtered and
+# manually_added require actionable delegation before routing to filtered:
+# NS records exist, NS NODATA, NS NXDOMAIN with same-owner SOA, or NS
+# retry-exhausted with same-owner SOA.
 # Valid public-suffix-only source targets have no worker route and create no
 # preparation review or terminal row solely because they lack a registrable
 # domain; the aggregate renders them according to each output format.
-# Unmatched selected entries route to review without DNS lookup; unmatched
-# manually_added entries require all enabled sources to share the same
-# dns_query/delegation profile.
+# An unmatched selected entry routes to review without DNS lookup. An
+# unmatched manually_added entry with a registrable domain requires all
+# enabled sources to share the same dns_query/delegation profile. A valid
+# public-suffix-only addition can reach filtered output without a Worker route.
 # manually_excluded_from_sources removes matching source domains before worker
 # manifests and emits no output rows; non-matches are silent no-ops.
 jobs:
   run_pipeline:
-    uses: ./.github/workflows/_pipeline-run.yml
+    uses: ./.github/workflows/_run-pipeline.yml
     with:
       config_path: config/direct.yaml
       # Stage-specific resolver weights for enabled DNS stages control

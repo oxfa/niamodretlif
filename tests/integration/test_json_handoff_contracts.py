@@ -74,7 +74,7 @@ def _step_run_references_host(step, expected_host):
 
 def _worker_network_step(project_root):
     workflow = yaml.safe_load(
-        (project_root / ".github/workflows/_pipeline-run.yml").read_text()
+        (project_root / ".github/workflows/_run-pipeline.yml").read_text()
     )
     worker_job = workflow["jobs"]["run_workers"]
     worker_steps = worker_job["steps"]
