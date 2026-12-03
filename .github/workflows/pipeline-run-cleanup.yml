@@ -20,10 +20,14 @@ jobs:
     timeout-minutes: 15
     env:
       KEEP_COUNT: "2"
-      WORKFLOW_HISTORY_FILES: |
+      # GitHub-managed workflows use numeric IDs because they have no repository YAML.
+      # For this repository, 275454812 is CodeQL and 260742063 is Dependabot Updates.
+      WORKFLOW_HISTORY_TARGETS: |
         direct.yml
         block.yml
         pipeline-run-cleanup.yml
+        275454812
+        260742063
     steps:
       - name: Delete stale GitHub Actions caches
         env:
@@ -65,7 +69,7 @@ jobs:
             gh api "$endpoint/$cache_id" --method DELETE
           done <<< "$caches_to_delete"
 
-      - name: Delete stale pipeline workflow runs
+      - name: Delete stale workflow runs
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -76,25 +80,25 @@ jobs:
           trap 'rm -rf "${temp_dir}"' EXIT
 
           total_deleted=0
-          while IFS= read -r workflow_file; do
-            [ -n "${workflow_file}" ] || continue
+          while IFS= read -r workflow_target; do
+            [ -n "${workflow_target}" ] || continue
 
-            workflow_runs_path="${temp_dir}/${workflow_file}-runs.json"
-            headers_path="${temp_dir}/${workflow_file}-headers.txt"
+            workflow_runs_path="${temp_dir}/${workflow_target}-runs.json"
+            headers_path="${temp_dir}/${workflow_target}-headers.txt"
             printf '[]\n' > "${workflow_runs_path}"
 
             page=1
             while :; do
-              response_path="${temp_dir}/${workflow_file}-page-${page}.json"
+              response_path="${temp_dir}/${workflow_target}-page-${page}.json"
               curl -fsSL -D "${headers_path}" \
                 -H "Accept: application/vnd.github+json" \
                 -H "Authorization: Bearer ${GITHUB_TOKEN}" \
                 -H "X-GitHub-Api-Version: 2022-11-28" \
-                "${api_root}/workflows/${workflow_file}/runs?per_page=100&page=${page}" \
+                "${api_root}/workflows/${workflow_target}/runs?per_page=100&page=${page}" \
                 > "${response_path}"
 
               page_count="$(jq '.workflow_runs | length' "${response_path}")"
-              merged_path="${temp_dir}/${workflow_file}-merged-${page}.json"
+              merged_path="${temp_dir}/${workflow_target}-merged-${page}.json"
               jq -s 'add' "${workflow_runs_path}" <(jq '.workflow_runs' "${response_path}") \
                 > "${merged_path}"
               mv "${merged_path}" "${workflow_runs_path}"
@@ -106,12 +110,12 @@ jobs:
             done
 
             workflow_run_count="$(jq 'length' "${workflow_runs_path}")"
-            echo "Found ${workflow_run_count} workflow runs for workflow=${workflow_file}"
+            echo "Found ${workflow_run_count} workflow runs for workflow=${workflow_target}"
 
             protected_ids='[]'
             confirmed_skipped_ids='null'
             cleanup_requests_left=0
-            if [ "${workflow_file}" = "pipeline-run-cleanup.yml" ]; then
+            if [ "${workflow_target}" = "pipeline-run-cleanup.yml" ]; then
               # Look up jobs only if completed Cleanup runs could be pruned.
               completed_ids="$(jq -r --argjson keep "${KEEP_COUNT}" '
                 map(select(.status == "completed"))
@@ -176,7 +180,7 @@ jobs:
             workflow_deleted=0
             while IFS= read -r encoded_row; do
               [ -n "${encoded_row}" ] || continue
-              if [[ "${workflow_file}" == "pipeline-run-cleanup.yml" && "${workflow_deleted}" -ge "${cleanup_requests_left}" ]]; then
+              if [[ "${workflow_target}" == "pipeline-run-cleanup.yml" && "${workflow_deleted}" -ge "${cleanup_requests_left}" ]]; then
                 echo "Deferring remaining Cleanup deletions to a later run"
                 break
               fi
@@ -190,7 +194,7 @@ jobs:
               html_url="$(jq -r '.html_url' <<< "${row_json}")"
 
               echo \
-                "Deleting workflow run id=${run_id} run_number=${run_number} workflow=${workflow_file} status=${status} conclusion=${conclusion} created_at=${created_at} url=${html_url}"
+                "Deleting workflow run id=${run_id} run_number=${run_number} workflow=${workflow_target} status=${status} conclusion=${conclusion} created_at=${created_at} url=${html_url}"
               curl -fsSL \
                 -X DELETE \
                 -H "Accept: application/vnd.github+json" \
@@ -201,7 +205,7 @@ jobs:
               workflow_deleted=$((workflow_deleted + 1))
               total_deleted=$((total_deleted + 1))
             done < <(
-              jq -r --arg workflow "${workflow_file}" --argjson keep "${KEEP_COUNT}" \
+              jq -r --arg workflow "${workflow_target}" --argjson keep "${KEEP_COUNT}" \
                 --argjson protected "${protected_ids}" --argjson skipped "${confirmed_skipped_ids}" '
                 map(select(.status == "completed"))
                 | group_by($workflow == "block.yml" and .conclusion == "skipped")
@@ -217,7 +221,7 @@ jobs:
               ' "${workflow_runs_path}"
             )
 
-            echo "Deleted ${workflow_deleted} stale workflow runs for workflow=${workflow_file}"
-          done <<< "${WORKFLOW_HISTORY_FILES}"
+            echo "Deleted ${workflow_deleted} stale workflow runs for workflow=${workflow_target}"
+          done <<< "${WORKFLOW_HISTORY_TARGETS}"
 
-          echo "Deleted ${total_deleted} stale pipeline workflow runs in total."
+          echo "Deleted ${total_deleted} stale workflow runs in total."
