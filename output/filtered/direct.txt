@@ -1078,6 +1078,7 @@
 15kuaixiu.com
 15ms.com
 15tianqi.com
+15tqj.com
 15tqw.com
 15xdd.com
 15yl.com
@@ -1507,7 +1508,6 @@
 197784.com
 198274.com
 198358.com
-19840423.com
 198434.com
 198526.com
 1985qg.com
@@ -6569,6 +6569,7 @@ aiboce.com
 aiboco.com
 aibreeno.com
 aibrm.com
+aibsd.com
 aic707.com
 aicai.com
 aicaicdn.com
@@ -17640,7 +17641,6 @@ coocaatv.com
 coocare.com
 coodesker.com
 coodir.com
-coodove.com
 coofans.com
 cooffee.net
 cooh5.com
@@ -19802,7 +19802,6 @@ danmaku.live
 danmakupie.com
 danmi.com
 danming-ic.com
-danmoshui.com
 danmu.com
 danniao.com
 danotest.com
@@ -30904,7 +30903,6 @@ gxty.com
 gxty.ltd
 gxtydt.com
 gxtydzqy.com
-gxtyjc.com
 gxtykj.com
 gxtyw.com
 gxtywj.com
@@ -32163,6 +32161,7 @@ haishun.com
 haishuokj.com
 haishuu.com
 haita.io
+haita.tv
 haitaibrowser.com
 haitaichina.com
 haitakuajing.com
@@ -33594,6 +33593,7 @@ hellof1.com
 hellogithub.com
 hellogitlab.com
 helloglobal.com
+hellogroup.com
 hellogslb.com
 helloimg.com
 hellokidvip.com
@@ -39473,7 +39473,6 @@ iteer.net
 itek-training.com
 itelecloud.com
 itensoft.com
-itest.info
 itexamprep.com
 iteye.com
 itfanr.cc
@@ -43320,6 +43319,7 @@ jxhyxx.com
 jxiaolan.com
 jxic.com
 jximage.com
+jxinplay.com
 jxjatv.com
 jxjee.com
 jxjianwei.com
@@ -54424,7 +54424,6 @@ oilcn.com
 oildigital.com
 oilepay.com
 oilmooc.com
-oinbag.com
 oinva5yl.com
 oioidesign.com
 oishi-tm.com
@@ -56849,7 +56848,6 @@ qbboss.com
 qbdgame.com
 qbgxl.com
 qbide.com
-qbihui.com
 qbitai.com
 qbj.cc
 qbjwater.com
@@ -63873,7 +63871,6 @@ silkroadtechnologies.com
 sillumin.com
 sillydong.com
 siloon.com
-siludao.com
 siluecai.com
 sim800.com
 simagic.com
@@ -64288,7 +64285,6 @@ sjwec-tencentclb.work
 sjwj.com
 sjwt.net
 sjwtlm.com
-sjxinxiwang.com
 sjxtcw.com
 sjxydc.com
 sjy2.com
@@ -70374,7 +70370,6 @@ tsinghua-wx.org
 tsinghuaic.com
 tsinghuajournals.com
 tsinghuan.com
-tsinghuawoman.com
 tsinghuawuxigz.net
 tsinghydrogen.com
 tsingj.com
@@ -72262,7 +72257,6 @@ vips100.com
 vipshare.com
 vipshop.com
 vipshou.com
-vipsinaapp.com
 vipskill.com
 vipslib.com
 vipsmt.com
@@ -72978,7 +72972,6 @@ wanganke.com
 wangcaio2o.com
 wangcanmou.com
 wangchanggou.com
-wangdafeed.com
 wangdahn.com
 wangdai114.com
 wangdali.net
