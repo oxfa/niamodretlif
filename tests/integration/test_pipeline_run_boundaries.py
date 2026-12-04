@@ -264,7 +264,8 @@ def test_pipeline_holds_one_queue_for_all_profiles_and_cache_cleanup(project_roo
             {
                 "manually_excluded_from_sources": (
                     "manual_inputs/manually_excluded_from_sources/block.txt"
-                )
+                ),
+                "manually_added": "manual_inputs/manually_added/block.txt",
             },
         ),
         (
@@ -273,6 +274,7 @@ def test_pipeline_holds_one_queue_for_all_profiles_and_cache_cleanup(project_roo
                 "manually_excluded_from_sources": (
                     "manual_inputs/manually_excluded_from_sources/block.txt"
                 ),
+                "manually_added": "manual_inputs/manually_added/block.txt",
             },
         ),
     ],

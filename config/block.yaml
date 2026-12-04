@@ -14,6 +14,7 @@ sources:
 prepare:
   manual_inputs:
     manually_excluded_from_sources: manual_inputs/manually_excluded_from_sources/block.txt
+    manually_added: manual_inputs/manually_added/block.txt
 
 worker:
   defaults:
