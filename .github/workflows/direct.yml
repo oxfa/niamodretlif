@@ -1,5 +1,4 @@
 name: Pipeline Direct
-run-name: pipeline direct / ${{ github.run_id }}
 
 on:
   schedule:
