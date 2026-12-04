@@ -42570,6 +42570,7 @@ smatrix.hbo.com
 link.hbogo.com
 metrics.hbogo.com
 smetrics.hbogo.com
+metrics.hbogola.com
 images.updates.hbonow.com
 link.hbonow.com
 smetrics.hbonow.com
@@ -69565,9 +69566,6 @@ phpbjalhigtqe.site
 phphtscriver.com
 phprntlacurd.com
 phpstat.com
-init.phpwind.com
-nt.phpwind.com
-s.phpwind.com
 init.phpwind.net
 phpzsathmoeon.online
 phqcjlykoydpg.space
