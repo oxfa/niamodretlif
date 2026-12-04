@@ -656,6 +656,7 @@ pl.1feed.app
 1g46ls536.de
 1gbjadpsq.de
 m.1gr.cz
+1h2h54jkw.com
 1hkmr7jb0.de
 1hotu9uyll.com
 counter.1i.kz
@@ -42570,7 +42571,6 @@ smatrix.hbo.com
 link.hbogo.com
 metrics.hbogo.com
 smetrics.hbogo.com
-metrics.hbogola.com
 images.updates.hbonow.com
 link.hbonow.com
 smetrics.hbonow.com
@@ -43415,7 +43415,6 @@ highcpmrevenuegate.com
 highcpmrevenuenetwork.com
 higherengine.com
 higherhub.com
-smetrics.higheroneaccount.com
 highfalutinbox.com
 highfalutinhoney.com
 waawuu.highfashionhome.com
@@ -44721,6 +44720,7 @@ ads.huantest.com
 huaqiss.cn
 huatakj.com
 huavdntfzhprm.online
+mldy.huaxiays.cn
 kdl.huaxinsp.cn
 huayiav.cn
 inner-hw.huazirc.com
@@ -46674,6 +46674,7 @@ imwppbluqkaql.space
 imwwdjmnfcans.space
 imyanmarads.com
 imymobi.com
+imzahrwl.xyz
 in-appadvertising.com
 pyk.in-neo.cn
 in-page-push.com
@@ -52040,6 +52041,7 @@ app.kisikates.com.tr
 ad.kissanime.co
 ad.kissanime.com.ru
 ad.kissanime.org.ru
+ad.kissanime.sx
 kissbaketurpentine.com
 ad.kisscartoon.nz
 ad.kisscartoon.sh
@@ -60925,7 +60927,6 @@ mpferzoapbajb.online
 mpgldibmqlhwg.space
 mpglthexftdcz.space
 smetrics.mphasis.com
-mpianalytics.com
 mpibmrzoazlwa.online
 mpio.io
 mpjezkqsftand.online
@@ -69488,6 +69489,7 @@ smetrics.marketing.lighting.philips.pt
 smetrics.marketing.lighting.philips.ru
 smetrics.marketing.lighting.philips.se
 smetrics.marketing.lighting.philips.ua
+stats.philjava.com
 utjzyz.phillips.com
 philosophicalwarndrugged.com
 metric.philosophy.com
@@ -69566,6 +69568,9 @@ phpbjalhigtqe.site
 phphtscriver.com
 phprntlacurd.com
 phpstat.com
+init.phpwind.com
+nt.phpwind.com
+s.phpwind.com
 init.phpwind.net
 phpzsathmoeon.online
 phqcjlykoydpg.space
@@ -75277,6 +75282,7 @@ redads.com
 redamgdzdedoe.site
 redbasketball.com
 eventsink.api.redbee.live
+smetrics.redbox.com
 a.redbrickhealth.com
 b.redbrickhealth.com
 redbricksoap.com
@@ -87725,6 +87731,7 @@ metrics.time.com
 smetrics.time.com
 tiads.time.com
 time1.me
+stats.time2unfold.com
 session.timecommerce.net
 www2.timecommunications.biz
 timecrossed.com
@@ -97810,6 +97817,7 @@ wpbrntyjtbkda.site
 communications.wpcarey.com
 cookies.wpcarey.com
 corporate.wpcarey.com
+wpcc.io
 wpcklpeseoivx.online
 wpcnzz.com
 mdws.wpcu.ca
@@ -98853,6 +98861,9 @@ xiailvhqrdoml.website
 e.xiangchim0.com
 m.xiangchim0.com
 aa.xiangxiangmf.com
+cdn.xianliao.me
+xianliao.me
+www.xianliao.me
 b1.xiao84.com
 becode.xiao84.com
 salary.xiao84.com
@@ -100492,6 +100503,7 @@ ad.yieldlab.net
 yieldlift.com
 yieldlove-ad-serving.net
 yieldlove.com
+yieldmanager.com
 yieldmanager.net
 yieldmo.com
 yieldoptimizer.com
