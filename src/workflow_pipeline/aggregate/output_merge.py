@@ -296,7 +296,7 @@ class AggregateOutputMerger:
         source_payloads: Iterable[tuple[str, Iterable[Mapping[str, object]]]],
         target_path: Path,
     ) -> None:
-        """Merge embedded projected review rows in deterministic order."""
+        """Replace the review CSV, writing its header even without rows."""
         review_rows: list[ReviewOutputRow] = []
         seen_review_rows: dict[str, str] = {}
         for source_label, rows in source_payloads:
@@ -318,8 +318,7 @@ class AggregateOutputMerger:
                 review_rows.append(normalized_row)
         if target_path.exists():
             target_path.unlink()
-        if review_rows:
-            self._write_projected_review_rows(target_path, review_rows)
+        self._write_projected_review_rows(target_path, review_rows)
 
     def _canonical_row_signature(self, row: dict[str, Any]) -> str:
         return json.dumps(row, sort_keys=True, separators=(",", ":"))

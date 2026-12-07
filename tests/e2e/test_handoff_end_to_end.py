@@ -27,7 +27,7 @@ from tests.support.handoff_test_support import (
     worker_cache_path,
     write_prepare_aggregate_fixture,
 )
-from tests.support.worker_result_support import actionable_root_row
+from tests.support.worker_result_support import actionable_root_row, filtered_input_row
 from workflow_pipeline.aggregate.review import REVIEW_OUTPUT_COLUMNS
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.aggregate.runner import AggregateRunner, AggregateRunnerServices
@@ -267,6 +267,29 @@ def test_aggregate_cli_publishes_from_restored_handoffs(
     _finish_worker(tmp_path)
     _download_worker_result(tmp_path)
     _assert_aggregate(tmp_path, profile, expected_filtered)
+
+
+def test_aggregate_replaces_stale_review_when_workers_have_no_review_rows(
+    prepared_pipeline: Path,
+) -> None:
+    """Publish just the CSV header when the current run has no review rows."""
+    results = _domain_results_fixture()
+    results["input_domain_results"][0] = filtered_input_row("ads.example.com")
+    _finish_worker(prepared_pipeline, results=results)
+    _download_worker_result(prepared_pipeline)
+    publish_root = prepared_pipeline / "rendered"
+    review_path = publish_root / "output/review/block.csv"
+    review_path.parent.mkdir(parents=True)
+    review_path.write_text("host\nstale.example.com\n", encoding="utf-8")
+
+    outcome = aggregate_fixture(
+        state_root=prepared_pipeline / "aggregate", output_root=publish_root
+    )
+
+    assert outcome["state"] == "aggregated"
+    assert outcome["final_output_paths"]["review"] == "output/review/block.csv"
+    with review_path.open(encoding="utf-8", newline="") as handle:
+        assert list(csv.reader(handle)) == [list(REVIEW_OUTPUT_COLUMNS)]
 
 
 @pytest.mark.parametrize("case", ["matching", "mismatch", "missing", "failed"])

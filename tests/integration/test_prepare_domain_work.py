@@ -21,6 +21,7 @@ from tests.support.handoff_test_support import (
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
+from workflow_pipeline.aggregate.review import REVIEW_OUTPUT_COLUMNS
 from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.planner import PreparationPlanner
@@ -418,14 +419,16 @@ def test_prepare_only_run_publishes_native_records_and_terminal_review(
     assert (output_root / "output/filtered/native.txt").read_bytes() == b"/example.*/\n"
     assert outcome["final_output_paths"]["review"] == "output/review/fixture.csv"
     review = output_root / outcome["final_output_paths"]["review"]
+    with review.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == list(REVIEW_OUTPUT_COLUMNS)
+        rows = list(reader)
     if with_manual_review:
-        with review.open(encoding="utf-8", newline="") as handle:
-            rows = list(csv.DictReader(handle))
         assert [row["host"] for row in rows] == ["manual.example.net"]
         assert "source_id" not in rows[0]
         assert rows[0]["host_resolution_status"] == "skipped"
     else:
-        assert not review.exists()
+        assert rows == []
 
 
 def _write_prepare_only_run(
