@@ -296,7 +296,7 @@ class AggregateOutputMerger:
         source_payloads: Iterable[tuple[str, Iterable[Mapping[str, object]]]],
         target_path: Path,
     ) -> None:
-        """Replace the review CSV, writing its header even without rows."""
+        """Replace the review CSV when rows exist and remove it otherwise."""
         review_rows: list[ReviewOutputRow] = []
         seen_review_rows: dict[str, str] = {}
         for source_label, rows in source_payloads:
@@ -316,9 +316,9 @@ class AggregateOutputMerger:
                     )
                 seen_review_rows[signature] = source_label
                 review_rows.append(normalized_row)
-        if target_path.exists():
-            target_path.unlink()
-        self._write_projected_review_rows(target_path, review_rows)
+        target_path.unlink(missing_ok=True)
+        if review_rows:
+            self._write_projected_review_rows(target_path, review_rows)
 
     def _canonical_row_signature(self, row: dict[str, Any]) -> str:
         return json.dumps(row, sort_keys=True, separators=(",", ":"))

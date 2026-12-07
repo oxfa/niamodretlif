@@ -419,16 +419,16 @@ def test_prepare_only_run_publishes_native_records_and_terminal_review(
     assert (output_root / "output/filtered/native.txt").read_bytes() == b"/example.*/\n"
     assert outcome["final_output_paths"]["review"] == "output/review/fixture.csv"
     review = output_root / outcome["final_output_paths"]["review"]
-    with review.open(encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        assert reader.fieldnames == list(REVIEW_OUTPUT_COLUMNS)
-        rows = list(reader)
     if with_manual_review:
+        with review.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            assert reader.fieldnames == list(REVIEW_OUTPUT_COLUMNS)
+            rows = list(reader)
         assert [row["host"] for row in rows] == ["manual.example.net"]
         assert "source_id" not in rows[0]
         assert rows[0]["host_resolution_status"] == "skipped"
     else:
-        assert rows == []
+        assert not review.exists()
 
 
 def _write_prepare_only_run(

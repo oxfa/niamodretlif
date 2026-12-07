@@ -269,27 +269,30 @@ def test_aggregate_cli_publishes_from_restored_handoffs(
     _assert_aggregate(tmp_path, profile, expected_filtered)
 
 
-def test_aggregate_replaces_stale_review_when_workers_have_no_review_rows(
-    prepared_pipeline: Path,
+def test_aggregate_removes_stale_review_when_workers_have_no_review_rows(
+    tmp_path: Path,
 ) -> None:
-    """Publish just the CSV header when the current run has no review rows."""
+    """Remove the current profile's stale CSV when the run has no review rows."""
+    prepare_and_download(tmp_path, config_name="direct")
     results = _domain_results_fixture()
     results["input_domain_results"][0] = filtered_input_row("ads.example.com")
-    _finish_worker(prepared_pipeline, results=results)
-    _download_worker_result(prepared_pipeline)
-    publish_root = prepared_pipeline / "rendered"
-    review_path = publish_root / "output/review/block.csv"
+    _finish_worker(tmp_path, results=results)
+    _download_worker_result(tmp_path)
+    publish_root = tmp_path / "rendered"
+    review_path = publish_root / "output/review/direct.csv"
     review_path.parent.mkdir(parents=True)
     review_path.write_text("host\nstale.example.com\n", encoding="utf-8")
+    other_review = review_path.with_name("block.csv")
+    other_review.write_bytes(b"host\nblock.example.com\n")
 
     outcome = aggregate_fixture(
-        state_root=prepared_pipeline / "aggregate", output_root=publish_root
+        state_root=tmp_path / "aggregate", output_root=publish_root
     )
 
     assert outcome["state"] == "aggregated"
-    assert outcome["final_output_paths"]["review"] == "output/review/block.csv"
-    with review_path.open(encoding="utf-8", newline="") as handle:
-        assert list(csv.reader(handle)) == [list(REVIEW_OUTPUT_COLUMNS)]
+    assert outcome["final_output_paths"]["review"] == "output/review/direct.csv"
+    assert not review_path.exists()
+    assert other_review.read_bytes() == b"host\nblock.example.com\n"
 
 
 @pytest.mark.parametrize("case", ["matching", "mismatch", "missing", "failed"])
