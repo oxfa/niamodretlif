@@ -3763,7 +3763,6 @@ smetrics.insurancesaver.com
 smetrics.mediakademie.at
 smetrics.nordiclaan.se
 smetrics.pakietyserwisowe.pl
-smetrics.pfaassetmanagement.dk
 smetrics.twany-hadabae.jp
 smetrics.yourheartyourdecision.com
 smgru.net
