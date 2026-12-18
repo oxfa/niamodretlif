@@ -9622,6 +9622,7 @@
 ||connect.azulseven.com^
 ||azuredcalcar.com^
 ||connext-cdn.azureedge.net^
+||fp-cdn.azureedge.net^
 ||g2insights-cdn.azureedge.net^
 ||loader-cdn.azureedge.net^
 ||msadsscale.azureedge.net^
@@ -20965,6 +20966,7 @@
 ||cugoxnkpmryfe.space^
 ||cuhtgextakvil.online^
 ||cuhxctpshjemy.online^
+||cuhyucfeymzw.com^
 ||adobe-ep.cuidadodesalud.gov^
 ||tr.newsletter.cuisine-plus.tv^
 ||cqpmvc.cuisineactuelle.fr^
@@ -23395,6 +23397,7 @@
 ||dirwvuplonywi.space^
 ||disableadblock.com^
 ||disabledextraordinarycarpenter.com^
+||disacrads.in^
 ||disappearancetickfilth.com^
 ||disappearinghew.com^
 ||disappearsurgery.com^
@@ -26791,6 +26794,7 @@
 ||elastic-sync.xyz^
 ||elasticad.net^
 ||elasticchange.com^
+||elasticlay.pro^
 ||marketing.elastoproxy.com^
 ||elastx.net^
 ||elatedcamera.com^
@@ -47684,6 +47688,7 @@
 ||lindnerelektroanlagen.de^
 ||promotion.lindt.az^
 ||promotion.lindt.cr^
+||promotion.lindt.gt^
 ||images.loyalty.lindtusa.com^
 ||tracking.lindtusa.com^
 ||lindychat.com^
@@ -50923,6 +50928,7 @@
 ||mepuisgsxadha.site^
 ||mepuyu.xyz^
 ||meqpowqdpybrb.online^
+||mequyvgfqzj.com^
 ||images.news.meraas.com^
 ||mercadoclics.com^
 ||events.mercadolibre.com^
@@ -53108,6 +53114,7 @@
 ||t.msz-bahn.de^
 ||mszkhqkewqdnd.online^
 ||mszvexqqyxrgc.site^
+||mszxaubsojbxja.com^
 ||images.online.mt.com^
 ||sstats.mt.com^
 ||stats.mt.com^
@@ -54443,6 +54450,7 @@
 ||sstat.ncl.com^
 ||stat.ncl.com^
 ||nclacrzisshzq.online^
+||ncmwkzpijn.com^
 ||ncnqvqyekbvno.site^
 ||info.ncoi.nl^
 ||ncom.dk^
@@ -55068,6 +55076,7 @@
 ||rta2.newzit.com^
 ||site.newzstand.com^
 ||nexac.com^
+||nexage.com^
 ||stats.nexagon.dk^
 ||marketing.nexans.us^
 ||insights.nexansdatacenter.com^
@@ -57206,6 +57215,7 @@
 ||a8cv.off-site.jp^
 ||offaces-butional.com^
 ||offaloverapt.com^
+||offbeat-channel.pro^
 ||offenceperiod.com^
 ||offendedhush.com^
 ||offensivefountainrabbit.com^
@@ -62893,6 +62903,7 @@
 ||hrprwf.proteinocean.com^
 ||protestcopy.com^
 ||prothesistendon.com^
+||info.protiviti.co.kr^
 ||learnmore.protiviti.com^
 ||links.global.protiviti.com^
 ||trk.protiviti.com^
@@ -67234,6 +67245,7 @@
 ||ringsrecord.com^
 ||ringtonepartner.com^
 ||nbrngg.rinkaiseminar.co.jp^
+||rinncuot.in^
 ||tracking.rinoebastel.com^
 ||rinqgwqhyxozh.website^
 ||rinsbvaaqfyec.space^
@@ -67379,6 +67391,7 @@
 ||rknscandisvqp.space^
 ||rkomf.com^
 ||rkoockdu.in^
+||rkoqurba.in^
 ||rkplwnnwdmtec.site^
 ||rkpysrmmnhhwi.online^
 ||rkqfgycnzlatb.online^
@@ -67469,7 +67482,9 @@
 ||rmshqa.com^
 ||rmtag.com^
 ||rmtltkhgxeljc.site^
+||rmualgli.in^
 ||rmuancaxpzuj.com^
+||rmukifaq.in^
 ||rmveddje.com^
 ||rmygootvpjfti.online^
 ||rmzsglng.com^
@@ -68054,6 +68069,7 @@
 ||rthpetahceiol.space^
 ||tracking.rti-inc.com^
 ||rtibriolhapk.com^
+||rtidarth.in^
 ||rtjhxivohxnfx.online^
 ||rtjrbkhqqdcrw.site^
 ||rtjthfgyfbsfo.online^
@@ -71939,6 +71955,7 @@
 ||scispg.smu.edu.sg^
 ||smuengage.smu.edu.sg^
 ||ugmarketing.smu.edu.sg^
+||smubwisigsif.in^
 ||smucdn.com^
 ||smudgecarpal.com^
 ||smugbicrons.click^
@@ -73102,6 +73119,7 @@
 ||spotofspawn.com^
 ||spotscenered.info^
 ||spotted-alternative.com^
+||spottedcraft.pro^
 ||spottednoise.com^
 ||spottt.com^
 ||spotx.tv^
@@ -73159,6 +73177,7 @@
 ||spruceplant.biz^
 ||stats.sprune.com^
 ||sprungextraordinaryhonorary.com^
+||spry-glad.pro^
 ||spry-trick.com^
 ||sprysummit.com^
 ||cxasci.sprzedajemy.pl^
@@ -73232,6 +73251,7 @@
 ||sqtlbziegerqu.website^
 ||sqtueaeeidkhw.site^
 ||squalmdecator.com^
+||square-smoke.pro^
 ||squarecamel.com^
 ||squarelovin.com^
 ||marketing.squareonemea.com^
@@ -73252,6 +73272,7 @@
 ||squidanalytics.com^
 ||squidaugust.com^
 ||squidlogic.com^
+||squigglysense.pro^
 ||insights.squintopera.com^
 ||squirequintar.click^
 ||squirestankie.com^
@@ -73659,6 +73680,7 @@
 ||em.stauffersafety.com^
 ||staunchharmonious.com^
 ||staupsoaksy.net^
+||stavizokhbhe.in^
 ||staxwbrw.com^
 ||d.stay-app.com^
 ||marketing.stay-rlhc.com^
@@ -73707,6 +73729,7 @@
 ||steelreproach.com^
 ||tagging.steelseries.com^
 ||stats.steepandcheap.com^
+||steepinterview.pro^
 ||steepsister.com^
 ||steepsquirrel.com^
 ||steeptheme.com^
@@ -74246,6 +74269,7 @@
 ||payqjd.subito.it^
 ||subjectivepoint.com^
 ||subjecttimberinspiration.com^
+||sublimequartz.com^
 ||stats.blog.sublimesecurity.com^
 ||stats.sublimesecurity.com^
 ||hevqaz.submarino.com.br^
@@ -79634,6 +79658,7 @@
 ||images.info.tycosimplexgrinnell.com^
 ||tycskiddackgz.website^
 ||tyculoescvwxj.website^
+||photo.tycwpx.cn^
 ||lxsway.tyda.se^
 ||tydblsikrmwdg.site^
 ||tyeupgpxarrgq.site^
