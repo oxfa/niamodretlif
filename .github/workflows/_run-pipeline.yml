@@ -23,10 +23,6 @@ permissions: {}
 env:
   HANDOFFS_DIR: handoffs
   MERGED_WORKER_CACHE_PATH: worker-cache-merged.sqlite3
-  # Reusable workflows receive their caller's event. Chained runs only restore.
-  SAVE_SHARED_CACHE: >-
-    ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    && 'true' || 'false' }}
 
 jobs:
   prepare_run:
@@ -82,7 +78,6 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: true
-          save-cache: ${{ env.SAVE_SHARED_CACHE }}
           cache-dependency-glob: src/pipeline_run.py
       - name: Validate settings
         id: validate
@@ -259,6 +254,20 @@ jobs:
           XDG_CACHE_HOME: ${{ runner.temp }}/psl-cache
         run: |
           set -eo pipefail
+          psl_cache_path="$XDG_CACHE_HOME/workflow-pipeline/public_suffix_list.dat"
+          psl_cache_stamp() {
+            python - "$psl_cache_path" <<'PY'
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          if path.is_file():
+              stamp = path.stat()
+              print(stamp.st_ino, stamp.st_mtime_ns)
+          PY
+          }
+          # Refresh replaces the cached file even when the PSL contents have not changed.
+          previous_psl_stamp="$(psl_cache_stamp)"
           {
             echo "=== Write Prepare handoffs ==="
             ./src/pipeline_run.py prepare \
@@ -301,6 +310,10 @@ jobs:
                    "prepare_to_worker_handoff_paths=\(.prepare_to_worker_handoff_paths | tojson)",
                    "worker_ids_json=\(.expected_workers | tojson)"' \
               <<< "$handoffs" >> "$GITHUB_OUTPUT"
+            current_psl_stamp="$(psl_cache_stamp)"
+            if [[ -n "$current_psl_stamp" && "$current_psl_stamp" != "$previous_psl_stamp" ]]; then
+              printf 'public_suffix_cache_refreshed=true\n' >> "$GITHUB_OUTPUT"
+            fi
           } 2>&1 | tee prepare.log
       # Each upload creates one artifact. The last slot sets the hosted Worker limit.
       - if: &worker_assignment_present ${{ fromJSON(steps.prepare_handoffs.outputs.prepare_to_worker_handoff_paths)[env.UPLOAD_WORKER_ID] }}
@@ -393,7 +406,7 @@ jobs:
           archive: false
           if-no-files-found: error
       - name: Stage Prepare diagnostics for upload
-        if: ${{ !cancelled() && steps.identity.outputs.prepare_attempt != '' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           DIAGNOSTIC_PATHS: |
@@ -442,8 +455,9 @@ jobs:
           if-no-files-found: ignore
       - name: Save the Public Suffix List cache
         if: >-
-          ${{ env.SAVE_SHARED_CACHE == 'true' &&
-          steps.public_suffix_cache.outputs.cache-hit != 'true' }}
+          ${{ steps.prepare_handoffs.outputs.public_suffix_cache_refreshed == 'true'
+          && steps.public_suffix_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/psl-cache/workflow-pipeline/public_suffix_list.dat
@@ -495,7 +509,6 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: true
-          save-cache: ${{ env.SAVE_SHARED_CACHE }}
           cache-dependency-glob: src/pipeline_run.py
       - name: Restore Worker cache
         id: restore_worker_cache
@@ -625,7 +638,7 @@ jobs:
           if-no-files-found: error
       - name: Report worker failure
         id: report_worker_failure
-        if: ${{ failure() && !cancelled() }}
+        if: ${{ failure() }}
         env:
           WORKER_FAILURE_REASON: ${{ steps.process.outputs.error_reason }}
           WORKER_ID: ${{ matrix.worker_id }}
@@ -718,7 +731,6 @@ jobs:
         with:
           version: "0.13.9"
           enable-cache: true
-          save-cache: ${{ env.SAVE_SHARED_CACHE }}
           cache-dependency-glob: src/pipeline_run.py
       - name: Prepare publish worktree
         id: prepare_publish_worktree
@@ -736,14 +748,17 @@ jobs:
 
           start_point="$PUBLISH_BASE_REF"
           target_ref="refs/remotes/origin/$PUBLISH_TARGET_BRANCH"
+          target_missing=false
           if ref_error="$(git show-ref --exists "$target_ref" 2>&1)"; then
             start_point="$target_ref"
           elif (( $? != 2 )); then
             printf '%s\n' "$ref_error" >&2
             exit 1
+          else
+            target_missing=true
           fi
           git worktree add --detach "$publish_worktree" "$start_point"
-          printf 'path=%s\n' "$publish_worktree" >> "$GITHUB_OUTPUT"
+          printf 'path=%s\ntarget_missing=%s\n' "$publish_worktree" "$target_missing" >> "$GITHUB_OUTPUT"
       - name: Configure git actor
         working-directory: ${{ steps.prepare_publish_worktree.outputs.path }}
         run: |
@@ -813,7 +828,8 @@ jobs:
           rm -r -- "$HANDOFFS_DIR"
       - name: Inspect merged Worker cache
         id: inspect_merged_worker_cache
-        if: ${{ env.SAVE_SHARED_CACHE == 'true' && steps.aggregate_state.outputs.state == 'aggregated' }}
+        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
+        continue-on-error: true
         env:
           CACHE_RESTORE_KEY: ${{ needs.prepare_run.outputs.worker_cache_key }}
         run: |
@@ -842,16 +858,19 @@ jobs:
             printf 'cache_key=%s\n' "$cache_key" >> "$GITHUB_OUTPUT"
           fi
       - name: Save merged Worker cache
-        if: &save_merged_cache >-
-          ${{ env.SAVE_SHARED_CACHE == 'true' && steps.aggregate_state.outputs.state == 'aggregated'
+        id: save_merged_worker_cache
+        if: >-
+          ${{ steps.inspect_merged_worker_cache.outcome == 'success'
           && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ${{ env.MERGED_WORKER_CACHE_PATH }}
           key: ${{ steps.inspect_merged_worker_cache.outputs.cache_key }}
       - name: Confirm the merged Worker cache was saved
         id: confirm_worker_cache
-        if: *save_merged_cache
+        if: ${{ steps.save_merged_worker_cache.outcome == 'success' }}
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           CACHE_KEY: ${{ steps.inspect_merged_worker_cache.outputs.cache_key }}
@@ -862,7 +881,7 @@ jobs:
                jq -e --arg key "$CACHE_KEY" --arg ref "$GITHUB_REF" '
                  any(.[] | .actions_caches[]; .key == $key and .ref == $ref)
                ' > /dev/null; then
-            printf '::error::Could not confirm Worker cache %s on %s\n' "$CACHE_KEY" "$GITHUB_REF" \
+            printf '::warning::Could not confirm Worker cache %s on %s\n' "$CACHE_KEY" "$GITHUB_REF" \
               | tee -a "$AGGREGATE_LOG_PATH" >&2
             exit 1
           fi
@@ -902,6 +921,7 @@ jobs:
           } 2>&1 | tee -a "${AGGREGATE_LOG_PATH}"
           echo "=== Publish-size validation complete ===" | tee -a "${AGGREGATE_LOG_PATH}"
       - name: Commit aggregate outputs
+        id: commit_aggregate_outputs
         if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
         working-directory: ${{ steps.prepare_publish_worktree.outputs.path }}
         run: |
@@ -940,10 +960,14 @@ jobs:
             fi
             jq -cn --arg sha "$commit_sha" '{commit_sha: (if $sha == "" then null else $sha end)}' \
               | tee "$commit_report"
+            printf 'commit_sha=%s\n' "$commit_sha" >> "$GITHUB_OUTPUT"
           } 2>&1 | tee -a "$aggregate_log"
           echo "=== Aggregate commit metadata captured ===" | tee -a "$aggregate_log"
       - name: Push published state
-        if: ${{ steps.aggregate_state.outputs.state == 'aggregated' }}
+        if: >-
+          ${{ steps.commit_aggregate_outputs.outcome == 'success'
+          && (steps.commit_aggregate_outputs.outputs.commit_sha != ''
+          || steps.prepare_publish_worktree.outputs.target_missing == 'true') }}
         working-directory: ${{ steps.prepare_publish_worktree.outputs.path }}
         env:
           PUBLISH_TARGET_BRANCH: ${{ needs.prepare_run.outputs.target_branch }}
@@ -969,16 +993,17 @@ jobs:
             jq -cn --argjson retries "$retries_used" '{retries_used: $retries}'
           } 2>&1 | tee -a "$aggregate_log"
           echo "=== Push published state complete ===" | tee -a "$aggregate_log"
-      - name: Log aggregate artifact upload intent
-        if: ${{ always() }}
-        run: |
-          set -eo pipefail
-          echo "=== Upload aggregate log artifact ===" | tee -a "${AGGREGATE_LOG_PATH}"
-          ln -- "$AGGREGATE_LOG_PATH" "attempt-$GITHUB_RUN_ATTEMPT-$AGGREGATE_LOG_PATH"
+      - name: Stage Aggregate diagnostics for upload
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          DIAGNOSTIC_PATHS: ${{ env.AGGREGATE_LOG_PATH }}
+        run: *stage_diagnostics
       - name: Upload aggregate log artifact
-        if: ${{ always() }}
+        if: ${{ !cancelled() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           path: attempt-${{ github.run_attempt }}-${{ env.AGGREGATE_LOG_PATH }}
           archive: false
-          if-no-files-found: error
+          if-no-files-found: ignore

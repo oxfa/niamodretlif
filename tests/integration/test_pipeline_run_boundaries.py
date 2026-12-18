@@ -153,6 +153,7 @@ def test_block_runs_manually_or_after_direct_completion(
         "workflow_run": {"workflows": [direct["name"]], "types": ["completed"]},
     }
     assert set(block["jobs"]) == {"run_pipeline"}
+    assert block["cache-mode"] == "write"
     assert direct["permissions"]["actions"] == "read"
     assert "if" not in block["jobs"]["run_pipeline"]
     assert "run-name" not in block
@@ -168,6 +169,7 @@ def test_block_easylist_runs_manually_or_after_block_completion(project_root: Pa
         "workflow_run": {"workflows": [block["name"]], "types": ["completed"]},
     }
     assert set(easylist["jobs"]) == {"run_pipeline"}
+    assert easylist["cache-mode"] == "write"
     assert "if" not in easylist["jobs"]["run_pipeline"]
 
 

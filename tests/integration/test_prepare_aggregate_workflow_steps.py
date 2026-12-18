@@ -514,7 +514,8 @@ def test_publish_worktree_step_passes_the_prepared_path_to_aggregate(
         return
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert output == f"path={worktree}\n"
+    target_missing = "true" if scenario == "missing-target" else "false"
+    assert output == f"path={worktree}\ntarget_missing={target_missing}\n"
     assert "reference does not exist" not in result.stderr
     for name in ("Aggregate pipeline outputs", "Validate publish candidate sizes"):
         assert publish_steps[name]["env"]["PUBLISH_WORKTREE"] == (
@@ -586,16 +587,27 @@ def test_publish_commit_stages_only_outputs_and_skips_empty_commits(
         tmp_path, publish_steps["Commit aggregate outputs"], calls, cwd=worktree
     )
     report = tmp_path / "aggregate-commit.json"
-    assert (tmp_path / "github-output").read_text() == ""
+    output = (tmp_path / "github-output").read_text()
     if scenario in {"diff-error", "invalid-report"}:
         assert result.returncode != 0
         assert not report.exists()
+        assert output == ""
     else:
         assert result.returncode == 0, result.stdout + result.stderr
         sha = "commit-sha" if scenario == "changed" else None
         assert json.loads(report.read_text()) == {"commit_sha": sha}
+        assert output == f"commit_sha={sha or ''}\n"
         if sha:
             assert "Created commit" in (tmp_path / "aggregate.log").read_text()
+
+
+def test_push_requires_a_new_commit_or_a_missing_target(publish_steps: dict[str, Any]) -> None:
+    """Skip no-op pushes while still publishing newly configured branches."""
+    assert publish_steps["Push published state"]["if"] == (
+        "${{ steps.commit_aggregate_outputs.outcome == 'success' "
+        "&& (steps.commit_aggregate_outputs.outputs.commit_sha != '' "
+        "|| steps.prepare_publish_worktree.outputs.target_missing == 'true') }}"
+    )
 
 
 @pytest.mark.parametrize("scenario", ["success", "retry", "exhausted", "fetch-error", "conflict"])
@@ -712,7 +724,7 @@ def test_worker_failure_uses_native_step_status_and_reports_reason(
     assert not steps["process"].get("continue-on-error")
     assert not steps["upload_worker_result"].get("continue-on-error")
     report = steps["report_worker_failure"]
-    assert report["if"] == "${{ failure() && !cancelled() }}"
+    assert report["if"] == "${{ failure() }}"
     assert report["env"]["WORKER_FAILURE_REASON"] == "${{ steps.process.outputs.error_reason }}"
     result = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", report["run"]],
@@ -745,30 +757,41 @@ def test_prepare_requires_an_integer_worker_count(
     assert not list(tmp_path.iterdir())
 
 
-def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -> None:
-    """Verify aggregate uploads workflow logs."""
+@pytest.mark.parametrize("has_log", [True, False])
+def test_aggregate_stages_only_existing_logs(
+    tmp_path: Path, jobs: dict[str, Any], has_log: bool,
+) -> None:
+    """Attach real diagnostics without creating an artifact for an absent log."""
     job = jobs["aggregate_and_publish"]
     assert job["env"]["AGGREGATE_LOG_PATH"] == "aggregate.log"
     assert "CACHE_LOG_PATH" not in job["env"]
     steps = job["steps"]
     upload = next(step for step in steps if step.get("name") == "Upload aggregate log artifact")
     assert upload["uses"] == "actions/upload-artifact@v7"
-    assert upload["if"] == "${{ always() }}"
-    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["if"] == "${{ !cancelled() }}"
+    assert upload["continue-on-error"] is True
+    assert upload["with"]["if-no-files-found"] == "ignore"
+    assert upload["with"]["archive"] is False
     diagnostics = [step for step in steps if step.get("uses") == "actions/upload-artifact@v7"]
     assert [step["with"]["path"] for step in diagnostics] == [
         "attempt-${{ github.run_attempt }}-${{ env.AGGREGATE_LOG_PATH }}"
     ]
-    intent = next(
-        step for step in steps if step.get("name") == "Log aggregate artifact upload intent"
+    stage = next(
+        step for step in steps if step.get("name") == "Stage Aggregate diagnostics for upload"
     )
-    assert steps.index(intent) == steps.index(upload) - 1
+    assert steps.index(stage) == steps.index(upload) - 1
+    assert stage["if"] == "${{ !cancelled() }}"
+    assert stage["continue-on-error"] is True
+    assert stage["env"]["DIAGNOSTIC_PATHS"] == "${{ env.AGGREGATE_LOG_PATH }}"
+    log = tmp_path / "aggregate.log"
+    if has_log:
+        log.write_bytes(b"Aggregate produced a diagnostic\n")
     result = subprocess.run(
-        ["bash", "--noprofile", "--norc", "-c", intent["run"]],
+        ["bash", "--noprofile", "--norc", "-c", stage["run"]],
         cwd=tmp_path,
         env={
             "PATH": os.environ["PATH"],
-            "AGGREGATE_LOG_PATH": "aggregate.log",
+            "DIAGNOSTIC_PATHS": log.name,
             "GITHUB_RUN_ATTEMPT": "1",
         },
         capture_output=True,
@@ -776,8 +799,7 @@ def test_aggregate_uploads_workflow_logs(tmp_path: Path, jobs: dict[str, Any]) -
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    files = {f.relative_to(tmp_path).as_posix() for f in tmp_path.rglob("*") if f.is_file()}
-    assert files == {"aggregate.log", "attempt-1-aggregate.log"}
-    assert (tmp_path / "aggregate.log").read_bytes() == (
-        tmp_path / "attempt-1-aggregate.log"
-    ).read_bytes()
+    files = {path.name for path in tmp_path.iterdir()}
+    assert files == ({"aggregate.log", "attempt-1-aggregate.log"} if has_log else set())
+    if has_log:
+        assert (tmp_path / "attempt-1-aggregate.log").read_bytes() == log.read_bytes()

@@ -216,6 +216,7 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
     )
     files = ["settings.json", "validate-settings.log", "prepare.json", "prepare.log"]
     assert stage["env"]["DIAGNOSTIC_PATHS"].splitlines() == files
+    assert stage["if"] == "${{ !cancelled() }}"
     assert stage["continue-on-error"] is True
     assert steps.index(stage) < steps.index(diagnostics[0])
     assert [step["with"]["path"] for step in diagnostics] == [

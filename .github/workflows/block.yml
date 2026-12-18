@@ -8,6 +8,8 @@ on:
     workflows: [Pipeline Direct]
     types: [completed]
 
+cache-mode: write
+
 concurrency:
   group: worker-cache
   queue: max

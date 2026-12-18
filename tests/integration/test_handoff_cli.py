@@ -200,9 +200,35 @@ def _install_prepare_upload_stub(tmp_path: Path) -> None:
         '[[ " $* " == *" --prepare-to-worker-handoffs-dir handoffs "* ]] || exit 64\n'
         '[[ " $* " == *" --prepare-to-aggregate-handoff handoffs/prepare-to-aggregate.json "* ]]'
         ' || exit 64\n'
+        'if [[ "$REFRESH_PSL" == true ]]; then\n'
+        '  file="$XDG_CACHE_HOME/workflow-pipeline/public_suffix_list.dat"\n'
+        '  mkdir -p "${file%/*}"\n'
+        '  printf "fixture PSL\\n" > "$file.new"\n'
+        '  if [[ -f "$file" ]]; then touch -r "$file" "$file.new"; fi\n'
+        '  mv "$file.new" "$file"\n'
+        'fi\n'
         'printf "%s\\n" "$PREPARE_REPORT"\n'
     )
     stub.chmod(0o700)
+
+
+def _run_prepare_upload_build(
+    tmp_path: Path, project_root: Path, report: dict[str, Any], *, refresh_psl: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    build = _prepare_upload_build_step(project_root)
+    _install_prepare_upload_stub(tmp_path)
+    script = build["run"].replace("${{ inputs.config_path }}", "config/block.preview.yaml")
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(tmp_path / "github-output"),
+        "HANDOFFS_DIR": "handoffs",
+        "GITHUB_RUN_ATTEMPT": RUN_ATTEMPT,
+        "WORKER_COUNT": "1",
+        "XDG_CACHE_HOME": str(tmp_path / "psl-cache"),
+        "REFRESH_PSL": str(refresh_psl).lower(),
+        "PREPARE_REPORT": json.dumps(report),
+    }
+    return run_bash_step(script, flags=("-eo", "pipefail"), cwd=tmp_path, env=env)
 
 
 @pytest.mark.parametrize(
@@ -221,19 +247,8 @@ def test_prepare_uploads_use_emitted_paths(
 ) -> None:
     """Verify prepare uploads use emitted paths."""
     report = _prepare_upload_report(tmp_path, handoff, case)
-    build = _prepare_upload_build_step(project_root)
-    _install_prepare_upload_stub(tmp_path)
-    script = build["run"].replace("${{ inputs.config_path }}", "config/block.preview.yaml")
     output = tmp_path / "github-output"
-    env = {
-        **os.environ,
-        "GITHUB_OUTPUT": str(output),
-        "HANDOFFS_DIR": "handoffs",
-        "GITHUB_RUN_ATTEMPT": RUN_ATTEMPT,
-        "WORKER_COUNT": "1",
-        "PREPARE_REPORT": json.dumps(report),
-    }
-    result = run_bash_step(script, flags=("-eo", "pipefail"), cwd=tmp_path, env=env)
+    result = _run_prepare_upload_build(tmp_path, project_root, report)
     assert (
         json.loads((tmp_path / "prepare.json").read_text())["prepare_to_worker_handoff_paths"]
         == report["prepare_to_worker_handoff_paths"]
@@ -267,6 +282,23 @@ def test_prepare_uploads_use_emitted_paths(
         assert not output.exists()
 
 
+@pytest.mark.parametrize("case", ["reuse", "first-download", "refresh"])
+def test_prepare_reports_psl_cache_refresh(
+    tmp_path: Path, project_root: Path, case: str,
+) -> None:
+    """Report new or atomically replaced caches, including replacements with identical bytes."""
+    psl_path = tmp_path / "psl-cache/workflow-pipeline/public_suffix_list.dat"
+    if case != "first-download":
+        psl_path.parent.mkdir(parents=True)
+        psl_path.write_text("fixture PSL\n")
+    report = _prepare_upload_report(tmp_path, "aggregate", "present")
+    result = _run_prepare_upload_build(tmp_path, project_root, report, refresh_psl=case != "reuse")
+    assert result.returncode == 0, result.stdout + result.stderr
+    output = (tmp_path / "github-output").read_text().splitlines()
+    assert ("public_suffix_cache_refreshed=true" in output) is (case != "reuse")
+    assert psl_path.read_text() == "fixture PSL\n"
+
+
 def _worker_upload_check_step(project_root: Path) -> dict[str, Any]:
     workflow = project_root / ".github/workflows/_run-pipeline.yml"
     steps = yaml.safe_load(workflow.read_text())["jobs"]["run_workers"]["steps"]
@@ -282,7 +314,7 @@ def _worker_upload_check_step(project_root: Path) -> dict[str, Any]:
     assert "include-hidden-files" not in upload["with"]
     assert upload["with"]["if-no-files-found"] == "error"
     assert failure_report["id"] == "report_worker_failure"
-    assert failure_report["if"] == "${{ failure() && !cancelled() }}"
+    assert failure_report["if"] == "${{ failure() }}"
     return check
 
 

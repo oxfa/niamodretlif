@@ -110,42 +110,38 @@ def test_prepare_selects_one_exact_shared_cache_key(
     assert "key=worker-cache-" in args
 
 
-def test_shared_cache_writes_follow_the_calling_event(project_root: Path) -> None:
-    """Automatic Block runs can publish after aggregation with cache writes skipped."""
+def test_shared_cache_writes_are_independent_of_output_publication(project_root: Path) -> None:
+    """Keep cache failures advisory and gate each cache step on the preceding result."""
     path = project_root / ".github/workflows/_run-pipeline.yml"
     workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
     steps = {
         step["name"]: step
         for step in workflow["jobs"]["aggregate_and_publish"]["steps"] if "name" in step
     }
-    assert workflow["env"].get("SAVE_SHARED_CACHE") == (
-        "${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') "
-        "&& 'true' || 'false' }}"
+    aggregate_succeeded = "${{ steps.aggregate_state.outputs.state == 'aggregated' }}"
+    inspect = steps["Inspect merged Worker cache"]
+    save = steps["Save merged Worker cache"]
+    confirm = steps["Confirm the merged Worker cache was saved"]
+    assert inspect["if"] == aggregate_succeeded
+    assert save["if"] == (
+        "${{ steps.inspect_merged_worker_cache.outcome == 'success' "
+        "&& steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}"
     )
-    cache_write_condition = (
-        "${{ env.SAVE_SHARED_CACHE == 'true' && steps.aggregate_state.outputs.state == 'aggregated'"
-    )
-    assert steps["Inspect merged Worker cache"]["if"] == cache_write_condition + " }}"
-    save_and_confirm_condition = (
-        cache_write_condition
-        + " && steps.inspect_merged_worker_cache.outputs.should_save == 'true' }}"
-    )
-    assert steps["Save merged Worker cache"]["if"] == save_and_confirm_condition
-    assert steps["Confirm the merged Worker cache was saved"]["if"] == save_and_confirm_condition
+    assert confirm["if"] == "${{ steps." + save["id"] + ".outcome == 'success' }}"
+    for step in (inspect, save, confirm):
+        assert step["continue-on-error"] is True
 
-    for name in (
-        "Validate publish candidate sizes", "Commit aggregate outputs", "Push published state",
-    ):
-        assert steps[name]["if"] == (
-            "${{ steps.aggregate_state.outputs.state == 'aggregated' }}"
-        )
+    for name in ("Validate publish candidate sizes", "Commit aggregate outputs"):
+        step = steps[name]
+        assert step["if"] == aggregate_succeeded
+        assert not step.get("continue-on-error")
 
 
 @pytest.mark.parametrize("present", [True, False])
-def test_aggregate_verifies_the_saved_key_before_publication(
+def test_aggregate_confirms_the_exact_saved_cache_key(
     project_root: Path, tmp_path: Path, present: bool
 ) -> None:
-    """Verify aggregate verifies the saved key before publication."""
+    """Warn when the cache API cannot confirm the saved key on the current ref."""
     step = _pipeline_step(project_root, "aggregate_and_publish", "confirm_worker_cache")
     pages = [[_entry(1, LATEST, 2, PREVIEW), _entry(2, LATEST + "0", 2)]]
     if present:
@@ -156,17 +152,14 @@ def test_aggregate_verifies_the_saved_key_before_publication(
     )
     assert result.returncode == (0 if present else 1), result.stderr
     log = (tmp_path / "aggregate.log").read_text()
-    assert (
-        f"saved Worker cache: {LATEST}" if present else f"Could not confirm Worker cache {LATEST}"
-    ) in log
+    if present:
+        assert log == f"saved Worker cache: {LATEST}\n"
+    else:
+        warning = f"::warning::Could not confirm Worker cache {LATEST} on {MAIN}\n"
+        assert log == warning
+        assert warning in result.stderr
     assert f"ref={MAIN}" in (tmp_path / "list-calls").read_text()
     assert f"key={LATEST}" in (tmp_path / "list-calls").read_text()
-    steps = _load_job(project_root, "_run-pipeline.yml", "aggregate_and_publish")["steps"]
-    names = [step.get("name") for step in steps]
-    save_index = names.index("Save merged Worker cache")
-    assert save_index < steps.index(step) < names.index("Push published state")
-    assert step["if"] == steps[save_index]["if"]
-    assert not step.get("continue-on-error")
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,8 @@ on:
     workflows: [Pipeline Block]
     types: [completed]
 
+cache-mode: write
+
 concurrency:
   group: worker-cache
   queue: max

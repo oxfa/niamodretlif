@@ -81,10 +81,10 @@ def test_hosted_prepare_reuses_the_runtime_public_suffix_cache(
     assert output.read_text(encoding="utf-8") == "key=public-suffix-list-cache-1796126400\n"
 
 
-def test_hosted_prepare_saves_the_public_suffix_cache_on_a_non_exact_restore(
+def test_hosted_prepare_saves_the_public_suffix_cache_after_refresh(
     project_root: Path,
 ) -> None:
-    """Publish the prepared PSL on eligible runs without an exact hit."""
+    """Publish a refreshed PSL under a new cache key."""
     workflow = project_root / ".github/workflows/_run-pipeline.yml"
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["prepare_run"]["steps"]
     restore = next(step for step in steps if step.get("id") == "public_suffix_cache")
@@ -96,15 +96,16 @@ def test_hosted_prepare_saves_the_public_suffix_cache_on_a_non_exact_restore(
     assert steps.index(save) > steps.index(prepare)
     assert save is steps[-1]
     assert save["if"] == (
-        "${{ env.SAVE_SHARED_CACHE == 'true' && "
-        "steps.public_suffix_cache.outputs.cache-hit != 'true' }}"
+        "${{ steps.prepare_handoffs.outputs.public_suffix_cache_refreshed == 'true' "
+        "&& steps.public_suffix_cache.outputs.cache-hit != 'true' }}"
     )
+    assert save["continue-on-error"] is True
     assert save["with"] == {name: restore["with"][name] for name in ("path", "key")}
 
 
 @pytest.mark.parametrize("job_id", ["prepare_run", "run_workers", "aggregate_and_publish"])
-def test_hosted_jobs_restore_uv_cache_and_gate_saves(project_root: Path, job_id: str) -> None:
-    """Enable uv cache restores and share the workflow's save policy."""
+def test_hosted_jobs_enable_uv_caching(project_root: Path, job_id: str) -> None:
+    """Enable uv caching and use setup-uv's default save policy."""
     workflow = project_root / ".github/workflows/_run-pipeline.yml"
     steps = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"][job_id]["steps"]
     setup_steps = [
@@ -113,7 +114,7 @@ def test_hosted_jobs_restore_uv_cache_and_gate_saves(project_root: Path, job_id:
     assert len(setup_steps) == 1
     inputs = setup_steps[0]["with"]
     assert inputs["enable-cache"] is True
-    assert inputs["save-cache"] == "${{ env.SAVE_SHARED_CACHE }}"
+    assert "save-cache" not in inputs
 
 
 def _prepare_worker_cache_step(project_root: Path) -> tuple[str, dict[str, str]]:
