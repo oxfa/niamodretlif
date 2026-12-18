@@ -105,8 +105,8 @@ worker:
         nodata: 1
         nxdomain: 1
       enabled: true
-      # Resolve the input domain itself. When it is the registrable root, also
-      # resolve www.<root>; a specific subdomain input is resolved on its own.
+      # Resolve the input domain itself. When it equals its registrable domain,
+      # also resolve the www subdomain.
       resolve_www_for_registrable_domain: true
       # Host-resolution resolver entries accept the same all-or-none weight field
       # as delegation. Omitted weights mean equal first-attempt share for this

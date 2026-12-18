@@ -533,17 +533,17 @@ def test_noncanonical_create_sql_with_valid_columns_is_accepted(tmp_path: Path) 
         ).fetchall()
     generated.close()
 
-    legacy_path = tmp_path / "legacy.sqlite"
-    with sqlite3.connect(legacy_path) as legacy:
+    quoted_path = tmp_path / "quoted.sqlite"
+    with sqlite3.connect(quoted_path) as quoted:
         for name, sql in definitions:
-            legacy.execute(sql.replace(f"CREATE TABLE {name}", f'CREATE TABLE "{name}"', 1))
-        stored = legacy.execute("SELECT name, sql FROM sqlite_schema WHERE type = 'table'")
+            quoted.execute(sql.replace(f"CREATE TABLE {name}", f'CREATE TABLE "{name}"', 1))
+        stored = quoted.execute("SELECT name, sql FROM sqlite_schema WHERE type = 'table'")
         assert dict(stored) != dict(definitions)
-    legacy.close()
+    quoted.close()
     _write_delegation_cache_row(
-        legacy_path, checked_at="2025-01-01T00:00:00Z", expires_at="2025-03-01T00:00:00Z",
+        quoted_path, checked_at="2025-01-01T00:00:00Z", expires_at="2025-03-01T00:00:00Z",
     )
-    record = asyncio.run(AsyncCacheService(legacy_path).get_fresh_delegation(
+    record = asyncio.run(AsyncCacheService(quoted_path).get_fresh_delegation(
         "example.com", "resolver", datetime(2025, 2, 1, tzinfo=timezone.utc),
     ))
     assert record is not None

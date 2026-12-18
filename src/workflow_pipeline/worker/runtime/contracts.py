@@ -18,7 +18,7 @@ from workflow_pipeline.worker.routing import StageRouteTransition
 
 @dataclass(frozen=True)
 class AssignedDomain:
-    """Host and root from a validated worker assignment."""
+    """Host and registrable domain from a validated worker assignment."""
 
     host: str
     registrable_domain: str
@@ -63,8 +63,8 @@ class CompletedResultEvidence:
 
 
 @dataclass(frozen=True)
-class DelegationRootWorkItem:
-    """One root-level delegation lookup with input-domain fanout items."""
+class RegistrableDomainWorkItem:
+    """One delegation lookup for a registrable domain and its input domains."""
 
     registrable_domain: str
     delegation_profile: Mapping[str, Any]
@@ -93,7 +93,7 @@ class IpLocationWorkItem:
 
 @dataclass(frozen=True)
 class RegistrableDomainResult:
-    """One root-level delegation result and its application disposition."""
+    """Delegation result and disposition for one registrable domain."""
 
     registrable_domain: str
     disposition: Literal["actionable", "review", "unactionable"]

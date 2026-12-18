@@ -147,7 +147,7 @@ class PreparedRunWriter:
         input_record_count: int,
     ) -> _WorkerAssignmentArtifacts:
         total_work_units = sum(
-            plan.entry_count for plan in planning_inputs.root_plans.values()
+            plan.entry_count for plan in planning_inputs.registrable_domain_plans.values()
         )
         if (
             total_work_units < 1
@@ -161,7 +161,7 @@ class PreparedRunWriter:
                     "at least one worker_id is required to prepare a run"
                 )
             return _WorkerAssignmentArtifacts(worker_manifests=[])
-        worker_root_plans, _ = self.assignment_planner.assign(
+        worker_registrable_domain_plans, _ = self.assignment_planner.assign(
             planning_inputs=planning_inputs,
             worker_ids=worker_ids,
         )
@@ -172,7 +172,7 @@ class PreparedRunWriter:
                     public_suffix_snapshot=prepared_inputs.public_suffix_snapshot,
                     runtime=prepared_inputs.config["worker_runtime"],
                     worker_ids=worker_ids,
-                    worker_root_plans=worker_root_plans,
+                    worker_registrable_domain_plans=worker_registrable_domain_plans,
                 )
             ),
         )

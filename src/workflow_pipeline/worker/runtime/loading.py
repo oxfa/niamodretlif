@@ -1,4 +1,4 @@
-"""Load source-blind root and input-domain assignments for worker runtime."""
+"""Load source-blind registrable-domain and input-domain assignments for worker runtime."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from workflow_pipeline.worker.runtime.contracts import (
     AssignedDomain,
-    DelegationRootWorkItem,
+    RegistrableDomainWorkItem,
     ParsedInputDomain,
     RuntimeItemPosition,
     RuntimeManualRouting,
@@ -52,13 +52,15 @@ class RuntimeItemLoader:
             _freeze_profile_settings(profile.model_dump(mode="json"))
             for profile in profiles.ip_location
         ]
-        roots = prepared_metadata.delegation_roots
-        total_domains = sum(len(root.input_domains) for root in roots.values())
+        registrable_domains = prepared_metadata.registrable_domains
+        total_domains = sum(
+            len(domain_work.input_domains) for domain_work in registrable_domains.values()
+        )
         sequence = 0
-        self._work_items: list[DelegationRootWorkItem] = []
-        for registrable_domain, root in sorted(roots.items()):
+        self._work_items: list[RegistrableDomainWorkItem] = []
+        for registrable_domain, domain_work in sorted(registrable_domains.items()):
             items: list[ParsedInputDomain] = []
-            for input_domain, domain in sorted(root.input_domains.items()):
+            for input_domain, domain in sorted(domain_work.input_domains.items()):
                 manual_routing = domain.manual_routing
                 items.append(
                     ParsedInputDomain(
@@ -85,15 +87,15 @@ class RuntimeItemLoader:
                 sequence += 1
 
             self._work_items.append(
-                DelegationRootWorkItem(
+                RegistrableDomainWorkItem(
                     registrable_domain=registrable_domain,
-                    delegation_profile=delegation_profiles[root.delegation_profile_id],
+                    delegation_profile=delegation_profiles[domain_work.delegation_profile_id],
                     items=tuple(items),
                 )
             )
 
-    def delegation_work_items(self) -> list[DelegationRootWorkItem]:
-        """Return one work item for every assigned root and its input domains."""
+    def delegation_work_items(self) -> list[RegistrableDomainWorkItem]:
+        """Return one work item for every assigned registrable domain and its input domains."""
         return list(self._work_items)
 
     def all_input_domains(self) -> list[ParsedInputDomain]:

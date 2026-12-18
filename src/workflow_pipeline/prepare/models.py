@@ -24,7 +24,7 @@ class PreparedInputDomainPlan:
 
 
 @dataclasses.dataclass(frozen=True)
-class PreparedRootPlan:
+class PreparedRegistrableDomainPlan:
     """Source-blind worker work beneath one registrable domain."""
 
     registrable_domain: str
@@ -36,7 +36,7 @@ class PreparedRootPlan:
 
     @property
     def entry_count(self) -> int:
-        """Return the unique input-domain count assigned beneath this root."""
+        """Return the unique input-domain count assigned to this registrable domain."""
         return len(self.input_domains)
 
 
@@ -69,12 +69,12 @@ class PreparedManualInputs:
 
 @dataclasses.dataclass
 class PreparedInputSet:
-    """Prepared entries, root plans, and preparation-owned terminal rows."""
+    """Prepared entries, registrable-domain plans, and Prepare terminal rows."""
 
     config: dict[str, Any]
     sources: PreparedSources
     manual_routing_by_host: dict[str, PreparedManualRouting]
-    root_plans: dict[str, PreparedRootPlan]
+    registrable_domain_plans: dict[str, PreparedRegistrableDomainPlan]
     preparation_terminal_rows: list[dict[str, Any]]
     public_suffix_snapshot: PublicSuffixSnapshot
     manual_inputs: PreparedManualInputs = dataclasses.field(default_factory=PreparedManualInputs)

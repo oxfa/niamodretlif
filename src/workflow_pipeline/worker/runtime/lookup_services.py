@@ -110,7 +110,7 @@ class RuntimeDNSCacheLookupService:
         self.host_resolution_executor = host_resolution_executor
         self.busy_state = busy_state
 
-    async def lookup_delegation_root_once(
+    async def lookup_delegation_once(
         self,
         *,
         checker: DelegationChecker,
@@ -118,7 +118,7 @@ class RuntimeDNSCacheLookupService:
         resolver_key: str,
         cache_ttl_days: Mapping[str, int],
     ) -> DelegationResult:
-        """Run or cache-read one root-level delegation lookup."""
+        """Look up delegation for a registrable domain, using the cache when available."""
         now = utc_now()
         async with self.busy_state.track(BusyReason.CACHE_READ):
             cached = await self.cache_resources.reader.get_fresh_delegation(

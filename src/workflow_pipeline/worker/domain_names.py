@@ -49,7 +49,7 @@ class DomainSyntax:
         return bool(normalized) and self.is_valid_syntax(normalized)
 
     def matches_identity(self, host: str, registrable_domain: str | None) -> bool:
-        """Require a canonical host with the supplied strict-PSL registrable root."""
+        """Require a canonical host with the supplied registrable domain under strict PSL rules."""
         if host != self.normalize(host.strip()) or not self.is_valid_syntax(host):
             return False
         parts = public_suffix_parts(host, snapshot=self.public_suffix_snapshot)
@@ -63,7 +63,7 @@ def public_suffix_parts(
     index = (snapshot or current_public_suffix_snapshot()).index()
     try:
         public_suffix = index.get_tld(normalized, strict=True)
-        root = index.get_sld(normalized, strict=True)
+        sld = index.get_sld(normalized, strict=True)
     except (ValueError, TypeError) as exc:
         log.debug("Skipped (publicsuffix2 error for %r): %s", normalized, exc)
         return None
@@ -72,5 +72,5 @@ def public_suffix_parts(
         log.debug("Skipped (no strict public suffix match): %s", normalized)
         return None
     suffix = str(public_suffix)
-    registrable_domain = None if normalized == suffix else root
+    registrable_domain = None if normalized == suffix else sld
     return suffix, None if registrable_domain is None else str(registrable_domain)

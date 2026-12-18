@@ -14,7 +14,7 @@ from workflow_pipeline.worker.runtime.constants import (
 from workflow_pipeline.worker.runtime.contracts import (
     CompletedInputDomainResult,
     RegistrableDomainResult,
-    DelegationRootWorkItem,
+    RegistrableDomainWorkItem,
     IpLocationWorkItem,
     HostResolutionWorkItem,
 )
@@ -22,9 +22,9 @@ from workflow_pipeline.worker.runtime.contracts import (
 
 @dataclass
 class RuntimeQueueSet:
-    """Own root-level delegation and host-level downstream runtime queues."""
+    """Own delegation queues for registrable domains and downstream queues for input domains."""
 
-    delegation_input: asyncio.Queue[DelegationRootWorkItem | None]
+    delegation_input: asyncio.Queue[RegistrableDomainWorkItem | None]
     delegation_to_host_resolution: asyncio.Queue[HostResolutionWorkItem | None]
     host_resolution_to_ip_location: asyncio.Queue[IpLocationWorkItem | None]
     result_queue: asyncio.Queue[

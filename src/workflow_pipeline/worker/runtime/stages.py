@@ -1,4 +1,4 @@
-"""Worker runtime stage owners for root and input-domain decisions."""
+"""Worker runtime stages for registrable-domain and input-domain decisions."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from workflow_pipeline.worker.routing import (
 from workflow_pipeline.worker.runtime.busy_state import BusyReason
 from workflow_pipeline.worker.runtime.contracts import (
     CompletedResultEvidence,
-    DelegationRootWorkItem,
+    RegistrableDomainWorkItem,
     HostResolutionWorkItem,
     IpLocationWorkItem,
     ParsedInputDomain,
@@ -40,13 +40,13 @@ def _completed_request(
 
 
 class DelegationStage:
-    """Own one root lookup, result emission, and source-blind domain fanout."""
+    """Check delegation, record the result, and route the assigned input domains."""
 
     def __init__(self, runtime: Any) -> None:
         self.runtime = runtime
 
     async def consume(self, queue_bundle: RuntimeQueueSet) -> None:
-        """Consume root work, emit one root result, then route every input domain."""
+        """Process each registrable domain and then route its input domains."""
         while True:
             async with self.runtime.busy_state.track(BusyReason.QUEUE_WAIT):
                 work_item = await queue_bundle.delegation_input.get()
@@ -54,7 +54,7 @@ class DelegationStage:
                 if work_item is None:
                     return
                 async with self.runtime.busy_state.track(BusyReason.ITEM_PROCESSING):
-                    delegation_result = await self.runtime.lookup_delegation_root(
+                    delegation_result = await self.runtime.lookup_delegation(
                         work_item.delegation_profile,
                         work_item.registrable_domain,
                     )
@@ -70,7 +70,7 @@ class DelegationStage:
                     )
                     if disposition == "filtered":
                         raise ValueError("delegation cannot terminate with a filtered route")
-                    await self.runtime.put_root_result(
+                    await self.runtime.put_registrable_domain_result(
                         queue_bundle,
                         RegistrableDomainResult(
                             registrable_domain=work_item.registrable_domain,
@@ -78,7 +78,7 @@ class DelegationStage:
                             delegation_result=delegation_result,
                         ),
                     )
-                    await self.route_root(
+                    await self.route_input_domains(
                         queue_bundle,
                         work_item,
                         delegation_result,
@@ -87,14 +87,14 @@ class DelegationStage:
             finally:
                 queue_bundle.delegation_input.task_done()
 
-    async def route_root(
+    async def route_input_domains(
         self,
         queue_bundle: RuntimeQueueSet,
-        work_item: DelegationRootWorkItem,
+        work_item: RegistrableDomainWorkItem,
         delegation_result: DelegationResult,
         delegation_transition: Any,
     ) -> None:
-        """Fan one root outcome out to every assigned input domain."""
+        """Apply one delegation outcome to every assigned input domain."""
         self.runtime.log_delegation_fanout(
             work_item.registrable_domain, len(work_item.items)
         )
@@ -113,7 +113,7 @@ class DelegationStage:
         delegation_result: DelegationResult,
         delegation_transition: Any | None = None,
     ) -> None:
-        """Apply root outcome first, then manual or per-domain stage routing."""
+        """Apply the delegation outcome before manual or per-input routing."""
         transition = delegation_transition or DelegationRoutingPolicy().for_result(
             delegation_result
         )

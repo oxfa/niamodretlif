@@ -49,8 +49,8 @@ class PrepareWorkerModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class WorkerRuntimeRootDNSQueryProfile(PrepareWorkerModel):
-    """Effective shared DNS settings used by one root delegation profile."""
+class WorkerRuntimeDelegationQueryProfile(PrepareWorkerModel):
+    """Shared DNS settings for delegation profiles."""
 
     default_resolvers: list[DNSResolverConfig]
     timeout: float
@@ -59,7 +59,7 @@ class WorkerRuntimeRootDNSQueryProfile(PrepareWorkerModel):
 
 
 class WorkerRuntimeDelegationDNSProfile(PrepareWorkerModel):
-    """Effective delegation-stage overrides for one root profile."""
+    """Delegation-stage overrides for a registrable domain."""
 
     resolvers: list[DNSResolverConfig] | None
     timeout: float | None
@@ -69,9 +69,9 @@ class WorkerRuntimeDelegationDNSProfile(PrepareWorkerModel):
 
 
 class PreparedDelegationProfile(PrepareWorkerModel):
-    """Source-blind effective DNS settings for one registrable-root query."""
+    """Source-blind effective DNS settings for checking delegation."""
 
-    dns_query: WorkerRuntimeRootDNSQueryProfile
+    dns_query: WorkerRuntimeDelegationQueryProfile
     delegation: WorkerRuntimeDelegationDNSProfile
 
 
@@ -183,26 +183,26 @@ class PreparedInputDomainWork(PrepareWorkerModel):
         return self
 
 
-class PreparedDelegationRootWork(PrepareWorkerModel):
-    """One atomic root assignment with its unique input-domain work."""
+class PreparedRegistrableDomainWork(PrepareWorkerModel):
+    """One registrable domain and its unique assigned input domains."""
 
     delegation_profile_id: ProfileId
     input_domains: dict[str, PreparedInputDomainWork]
 
     @model_validator(mode="after")
-    def _validate_input_domains(self) -> "PreparedDelegationRootWork":
+    def _validate_input_domains(self) -> "PreparedRegistrableDomainWork":
         if not self.input_domains:
-            raise ValueError("delegation root must assign at least one input domain")
+            raise ValueError("registrable domain must have at least one assigned input domain")
         return self
 
 
 class PreparedRuntimeMetadata(PrepareWorkerModel):
-    """Canonical source-blind root-to-input-domain worker work manifest."""
+    """Source-blind worker assignments by registrable domain."""
 
     profiles: PreparedRuntimeProfiles
-    delegation_roots: dict[str, PreparedDelegationRootWork]
-    _validated_domains_by_root: dict[str, frozenset[str]] | None = PrivateAttr(
-        default=None
+    registrable_domains: dict[str, PreparedRegistrableDomainWork]
+    _validated_input_domains: dict[str, frozenset[str]] | None = PrivateAttr(
+        default=None,
     )
 
     @model_validator(mode="after")
@@ -222,17 +222,20 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
                 )
             used[stage].add(index)
 
-        for root_key, root_work in self.delegation_roots.items():
-            if not syntax.matches_identity(root_key, root_key):
+        for registrable_domain, domain_work in self.registrable_domains.items():
+            if not syntax.matches_identity(registrable_domain, registrable_domain):
                 raise ValueError(
-                    f"delegation_roots key is not a registrable domain: {root_key!r}"
+                    "registrable_domains key is not a registrable domain: "
+                    f"{registrable_domain!r}"
                 )
-            record_profile("delegation", root_work.delegation_profile_id, root_key)
-            for input_domain, work in root_work.input_domains.items():
-                if not syntax.matches_identity(input_domain, root_key):
+            record_profile(
+                "delegation", domain_work.delegation_profile_id, registrable_domain
+            )
+            for input_domain, work in domain_work.input_domains.items():
+                if not syntax.matches_identity(input_domain, registrable_domain):
                     raise ValueError(
-                        "input domain does not match its registrable root: "
-                        f"{input_domain!r} under {root_key!r}"
+                        "input domain does not match its registrable domain: "
+                        f"{input_domain!r} under {registrable_domain!r}"
                     )
                 if work.host_resolution_profile_id is not None:
                     record_profile(
@@ -249,21 +252,21 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
                 unused = sorted(set(range(len(table))) - used[stage])
                 raise ValueError(f"unused profile IDs in {stage} table: {unused}")
         self._validate_host_cache_ttls()
-        self._validated_domains_by_root = self._input_domains_by_root()
+        self._validated_input_domains = self._input_domains_by_registrable_domain()
         return self
 
-    def validated_input_domains_by_root(self) -> dict[str, frozenset[str]]:
-        """Return the root and host keys checked by Prepare assignment validation."""
-        if self._validated_domains_by_root is not None:
-            domains_by_root = self._input_domains_by_root()
-            if domains_by_root == self._validated_domains_by_root:
-                return domains_by_root
+    def validated_input_domains_by_registrable_domain(self) -> dict[str, frozenset[str]]:
+        """Return the validated registrable domains and their input domains."""
+        if self._validated_input_domains is not None:
+            input_domains = self._input_domains_by_registrable_domain()
+            if input_domains == self._validated_input_domains:
+                return input_domains
         raise TypeError("coverage requires a validated Prepare assignment")
 
-    def _input_domains_by_root(self) -> dict[str, frozenset[str]]:
+    def _input_domains_by_registrable_domain(self) -> dict[str, frozenset[str]]:
         return {
-            root: frozenset(work.input_domains)
-            for root, work in self.delegation_roots.items()
+            registrable_domain: frozenset(work.input_domains)
+            for registrable_domain, work in self.registrable_domains.items()
         }
 
     def _validate_host_cache_ttls(self) -> None:
@@ -271,9 +274,9 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
         profiles = [
             profile.model_dump(mode="json") for profile in self.profiles.host_resolution
         ]
-        for root, work in self.delegation_roots.items():
+        for registrable_domain, work in self.registrable_domains.items():
             validate_host_resolution_cache_ttls(
-                root,
+                registrable_domain,
                 {
                     host: profiles[domain.host_resolution_profile_id]
                     for host, domain in work.input_domains.items()
@@ -284,8 +287,8 @@ class PreparedRuntimeMetadata(PrepareWorkerModel):
     def to_manifest_payload(self) -> dict[str, Any]:
         """Serialize the assignment, omitting only disabled stage references."""
         payload = self.model_dump(mode="json")
-        for root in payload["delegation_roots"].values():
-            for domain in root["input_domains"].values():
+        for domain_work in payload["registrable_domains"].values():
+            for domain in domain_work["input_domains"].values():
                 if domain["host_resolution_profile_id"] is None:
                     domain.pop("host_resolution_profile_id")
                 if domain["ip_location_profile_id"] is None:

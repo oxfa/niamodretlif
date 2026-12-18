@@ -5,12 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, TypeGuard
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -28,7 +27,10 @@ from tests.support.runtime_stage_support import (
     runtime_stage_settings,
     validated_worker_assignment,
 )
-from tests.support.worker_result_support import actionable_root_row, filtered_input_row
+from tests.support.worker_result_support import (
+    actionable_registrable_domain_row,
+    filtered_input_row,
+)
 from workflow_pipeline.pipeline_run.commands import main
 from workflow_pipeline.worker.assignment_manifest import (
     PreparedRuntimeMetadata,
@@ -166,7 +168,7 @@ def _profiled_worker_metadata() -> dict[str, Any]:
                 }
             ],
         },
-        "delegation_roots": {
+        "registrable_domains": {
             "example.net": {
                 "delegation_profile_id": 0,
                 "input_domains": {"manual.example.net": _manual_routing(added=True)},
@@ -225,7 +227,7 @@ def _full_host_queue_assignment(extra_inputs: int) -> PreparedRuntimeMetadata:
             ],
             "ip_location": [],
         },
-        "delegation_roots": {"example.com": {
+        "registrable_domains": {"example.com": {
             "delegation_profile_id": 0,
             "input_domains": {
                 f"host-{slot:04}.example.com": {
@@ -301,35 +303,35 @@ def test_worker_drains_full_static_host_queue(
     else:
         result = asyncio.run(run_worker())
         assert {row.input_domain for row in result.input_domain_results} == (
-            assignment.validated_input_domains_by_root()["example.com"]
+            assignment.validated_input_domains_by_registrable_domain()["example.com"]
         )
 
 
 def _envelope(input_domain: str = "example.com") -> dict[str, list[dict[str, object]]]:
     return {
-        "registrable_domain_results": [actionable_root_row()],
+        "registrable_domain_results": [actionable_registrable_domain_row()],
         "input_domain_results": [filtered_input_row(input_domain)],
     }
 
 
 @pytest.mark.parametrize(
-    ("root_resolver", "www_resolver", "ecs_subnet"),
+    ("delegation_resolver", "www_resolver", "ecs_subnet"),
     [("8.8.8.8", "8.8.8.8", ""), ("1.1.1.1", "9.9.9.9", "192.0.2.0/24")],
     ids=["same-resolver", "same-ecs-fallback"],
 )
 def test_worker_manifest_rejects_conflicting_ttls_for_shared_www_lookup(
-    tmp_path: Path, root_resolver: str, www_resolver: str, ecs_subnet: str,
+    tmp_path: Path, delegation_resolver: str, www_resolver: str, ecs_subnet: str,
 ) -> None:
     """Reject conflicting profiles before Worker execution reads the cache."""
     metadata = _profiled_worker_metadata()
     profiles = metadata["profiles"]["host_resolution"]
-    profiles[0] = _host_resolution_profile(resolver=root_resolver, resolve_www=True)
+    profiles[0] = _host_resolution_profile(resolver=delegation_resolver, resolve_www=True)
     profiles.append(
         _host_resolution_profile(resolver=www_resolver, resolve_www=False, cache_ttl_days=2)
     )
     for profile in (profiles[0], profiles[2]):
         profile["ecs"] = DNSECSConfig(enabled=bool(ecs_subnet), subnet=ecs_subnet).model_dump()
-    inputs = metadata["delegation_roots"]["example.com"]["input_domains"]
+    inputs = metadata["registrable_domains"]["example.com"]["input_domains"]
     inputs["www.example.com"] = {**_manual_routing(), "host_resolution_profile_id": 2}
     _write_worker_handoff(tmp_path, metadata)
     path = prepare_worker_handoff_path(
@@ -404,59 +406,11 @@ def _assert_shared_profile_items(
     _assert_profile_write_rejected(delegation_profile, "dns_query", {})
 
 
-class _SupportsIndexedAssignment(ABC):
-    """Recognize the class-level hook used by indexed assignment."""
-
-    @staticmethod
-    def supports(container: object) -> TypeGuard[_SupportsIndexedAssignment]:
-        """Look up the current assignment hook on the container's class."""
-        return any("__setitem__" in base.__dict__ for base in type(container).__mro__)
-
-    @abstractmethod
-    def __setitem__(self, key: str | int, value: object, /) -> None:
-        raise NotImplementedError
-
-
-def _assert_profile_write_rejected(container: object, key: str | int, value: object) -> None:
-    if not _SupportsIndexedAssignment.supports(container):
-        return
-    read_item: object = getattr(container, "__getitem__", None)
-    previous = read_item(key) if callable(read_item) else None
+def _assert_profile_write_rejected(container: Any, key: str | int, value: object) -> None:
+    previous = container[key]
     with pytest.raises(TypeError):
         container[key] = value
-    if callable(read_item):
-        assert read_item(key) == previous
-
-
-@pytest.mark.parametrize(
-    "check_before_installing", [False, True], ids=["ready", "previously-read-only"],
-)
-def test_profile_write_check_probes_containers_without_indexed_reads(
-    monkeypatch: pytest.MonkeyPatch, check_before_installing: bool,
-) -> None:
-    """Catch a successful indexed write even if the container only supports iteration."""
-    class WritableIterable:
-        """An iterable profile value that supports replacing its items."""
-
-        def __init__(self) -> None:
-            self.items = ["original"]
-
-        def __iter__(self):
-            return iter(self.items)
-
-        def replace_item(self, key: int, value: str) -> None:
-            """Replace an item when installed as the indexed assignment hook."""
-            self.items[key] = value
-
-    profile = WritableIterable()
-    if check_before_installing:
-        _assert_profile_write_rejected(profile, 0, "initial attempt")
-    monkeypatch.setattr(
-        WritableIterable, "__setitem__", WritableIterable.replace_item, raising=False,
-    )
-    with pytest.raises(pytest.fail.Exception, match="DID NOT RAISE"):
-        _assert_profile_write_rejected(profile, 0, "replacement")
-    assert list(profile) == ["replacement"]
+    assert container[key] == previous
 
 
 @pytest.mark.parametrize(
@@ -675,7 +629,7 @@ def test_run_worker_writes_empty_assignment_results(tmp_path: Path) -> None:
         tmp_path,
         {
             "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
-            "delegation_roots": {},
+            "registrable_domains": {},
         },
     )
 
@@ -692,8 +646,8 @@ def test_run_worker_writes_empty_assignment_results(tmp_path: Path) -> None:
 
 def test_worker_updates_restored_cache_and_hands_off_both_rows(tmp_path, monkeypatch):
     """Verify worker updates restored cache and hands off both rows."""
-    roots = {"example.com": {"example.com"}, "example.net": {"example.net"}}
-    metadata = validated_worker_assignment(roots).to_manifest_payload()
+    registrable_domains = {"example.com": {"example.com"}, "example.net": {"example.net"}}
+    metadata = validated_worker_assignment(registrable_domains).to_manifest_payload()
     metadata["profiles"]["delegation"] = [_delegation_profile()]
     result = _write_worker_handoff(tmp_path, metadata)
     assignment = prepare_worker_handoff_path(state_root=tmp_path, worker_id=WORKER_ID)
@@ -774,13 +728,13 @@ def test_result_coverage_rejects_unvalidated_assignments(kind: str) -> None:
     else:
         assigned_host = "ads.example.com" if kind == "mutated-model" else result_host
         assignment = validated_worker_assignment({"example.com": {assigned_host}})
-        roots = assignment.delegation_roots
+        registrable_domains = assignment.registrable_domains
         if kind == "unvalidated-model":
             assignment = PreparedRuntimeMetadata.model_construct(
-                profiles=assignment.profiles, delegation_roots=roots
+                profiles=assignment.profiles, registrable_domains=registrable_domains
             )
         else:
-            domains = roots["example.com"].input_domains
+            domains = registrable_domains["example.com"].input_domains
             domains[result_host] = domains.pop(assigned_host)
 
     with pytest.raises(TypeError, match="validated Prepare assignment"):
@@ -790,7 +744,7 @@ def test_result_coverage_rejects_unvalidated_assignments(kind: str) -> None:
 def test_result_envelope_rejects_public_suffix_validation_route() -> None:
     """Result envelope rejects public suffix validation route."""
     payload = {
-        "registrable_domain_results": [actionable_root_row()],
+        "registrable_domain_results": [actionable_registrable_domain_row()],
         "input_domain_results": [
             {
                 **filtered_input_row(),

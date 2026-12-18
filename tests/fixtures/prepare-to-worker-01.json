@@ -1,0 +1,127 @@
+{
+  "worker_id": "worker-01",
+  "config_name": "fixture",
+  "public_suffix_snapshot": {
+    "text": "// ===BEGIN ICANN DOMAINS===\ncom\nnet\n// ===END ICANN DOMAINS===\n// ===BEGIN PRIVATE DOMAINS===\nblogspot.com\n// ===END PRIVATE DOMAINS===\n",
+    "sha256": "f2798176ba99664e52a29fcc371af16af9646c2150a80112ed7dfa227447018b"
+  },
+  "runtime_spec": {
+    "runtime": {
+      "stage_concurrency": {
+        "minimums": {"delegation": 20, "host_resolution": 20, "ip_location": 8},
+        "adaptive": {
+          "enabled": true,
+          "delegation_enabled": true,
+          "host_resolution_enabled": true,
+          "supervisor_interval_seconds": 1.0,
+          "busy_scale_up_after_seconds": 5.0,
+          "idle_scale_down_after_seconds": 5.0,
+          "pressure_window_seconds": 5.0,
+          "queue_pressure_ratio": 0.8,
+          "max_concurrency_multiplier": 4,
+          "scale_up_step": 1,
+          "scale_down_step": 1
+        }
+      }
+    }
+  },
+  "prepared_metadata": {
+    "profiles": {
+      "delegation": [
+        {
+          "dns_query": {
+            "default_resolvers": [{"resolver": "system_resolver", "weight": null}],
+            "timeout": 5.0,
+            "retry_backoff_base_seconds": 1.0,
+            "query_rate_limit": {
+              "enabled": true,
+              "providers": {
+                "system_resolver": {"qps_per_worker": 60.0, "burst": 10, "max_pending": 32},
+                "google_public_dns": {"qps_per_worker": 30.0, "burst": 5, "max_pending": 16},
+                "quad9_ecs_public_dns": {"qps_per_worker": 30.0, "burst": 5, "max_pending": 16},
+                "cloudflare_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+                "opendns_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+                "controld_unfiltered_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+                "dns_sb_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+                "unrecognized_resolver": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8}
+              }
+            }
+          },
+          "delegation": {
+            "resolvers": null,
+            "timeout": null,
+            "query_rate_limit": null,
+            "retry_attempts": 3,
+            "cache_ttl_days": {"actionable": 7, "unactionable": 1}
+          }
+        }
+      ],
+      "host_resolution": [
+        {
+          "resolvers": [{"resolver": "system_resolver", "weight": null}],
+          "timeout": 5.0,
+          "retry_backoff_base_seconds": 1.0,
+          "query_rate_limit": {
+            "enabled": true,
+            "providers": {
+              "system_resolver": {"qps_per_worker": 60.0, "burst": 10, "max_pending": 32},
+              "google_public_dns": {"qps_per_worker": 30.0, "burst": 5, "max_pending": 16},
+              "quad9_ecs_public_dns": {"qps_per_worker": 30.0, "burst": 5, "max_pending": 16},
+              "cloudflare_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+              "opendns_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+              "controld_unfiltered_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+              "dns_sb_public_dns": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8},
+              "unrecognized_resolver": {"qps_per_worker": 12.0, "burst": 2, "max_pending": 8}
+            }
+          },
+          "retry_attempts": 3,
+          "ecs": {"enabled": false, "subnet": "", "scope_prefix_length": 0},
+          "resolve_www_for_registrable_domain": true,
+          "cache_ttl_days": {"resolved": 7, "nodata": 1, "nxdomain": 1}
+        }
+      ],
+      "ip_location": [
+        {
+          "timeout": 5.0,
+          "cache_ttl_days": 7,
+          "policy": {
+            "enabled": true,
+            "match_scope": "any_ip",
+            "include": {"countries": ["CN"], "regions": []},
+            "exclude": {"countries": [], "regions": []}
+          },
+          "requires_region_lookup": false,
+          "effective_provider": "ipinfo_lite"
+        }
+      ]
+    },
+    "registrable_domains": {
+      "example.com": {
+        "delegation_profile_id": 0,
+        "input_domains": {
+          "ads.example.com": {
+            "manual_routing": {"manually_selected_for_filtered": false, "manually_added": false},
+            "host_resolution_profile_id": 0,
+            "ip_location_profile_id": 0
+          },
+          "cdn.example.com": {
+            "manual_routing": {"manually_selected_for_filtered": false, "manually_added": false}
+          },
+          "example.com": {
+            "manual_routing": {"manually_selected_for_filtered": false, "manually_added": false},
+            "host_resolution_profile_id": 0,
+            "ip_location_profile_id": 0
+          }
+        }
+      },
+      "example.net": {
+        "delegation_profile_id": 0,
+        "input_domains": {
+          "manual.example.net": {
+            "manual_routing": {"manually_selected_for_filtered": false, "manually_added": true}
+          }
+        }
+      }
+    }
+  }
+}

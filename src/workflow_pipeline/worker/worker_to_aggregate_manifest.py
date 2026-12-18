@@ -93,7 +93,7 @@ class DelegationResultRow(WorkerAggregateModel):
 
 
 class RegistrableDomainResultRow(WorkerAggregateModel):
-    """One root-level delegation disposition and its typed evidence."""
+    """Delegation disposition and typed evidence for one registrable domain."""
 
     registrable_domain: StrictStr
     disposition: Literal["actionable", "review", "unactionable"]
@@ -102,7 +102,7 @@ class RegistrableDomainResultRow(WorkerAggregateModel):
     @model_validator(mode="after")
     def _validate_disposition(self) -> "RegistrableDomainResultRow":
         if self.delegation_result.domain != self.registrable_domain:
-            raise ValueError("delegation result domain must equal its registrable root")
+            raise ValueError("delegation result domain must equal its registrable domain")
         transition = DelegationRoutingPolicy().for_result(
             self.delegation_result.to_evidence()
         )
@@ -112,7 +112,7 @@ class RegistrableDomainResultRow(WorkerAggregateModel):
             else transition.route
         )
         if self.disposition != expected:
-            raise ValueError("root disposition does not match delegation evidence")
+            raise ValueError("registrable-domain disposition does not match delegation evidence")
         return self
 
 
@@ -249,9 +249,9 @@ class WorkerAggregateManifest(WorkerAggregateModel):
 
 def worker_review_facts(manifest: WorkerAggregateManifest) -> list[dict[str, Any]]:
     """Derive review facts from a Worker's typed outcomes."""
-    delegation_by_root = {
-        root.registrable_domain: root.delegation_result.to_evidence()
-        for root in manifest.registrable_domain_results
+    delegation_by_registrable_domain = {
+        row.registrable_domain: row.delegation_result.to_evidence()
+        for row in manifest.registrable_domain_results
     }
     projected: list[dict[str, Any]] = []
     for result in manifest.input_domain_results:
@@ -260,7 +260,7 @@ def worker_review_facts(manifest: WorkerAggregateManifest) -> list[dict[str, Any
         host_results = [row.to_evidence() for row in result.host_resolution_results]
         ip_policy = result.ip_location_policy
         evidence = CompletedResultEvidence(
-            delegation_result=delegation_by_root[result.registrable_domain],
+            delegation_result=delegation_by_registrable_domain[result.registrable_domain],
             host_resolution_results=host_results,
             host_resolution_result=(
                 combine_host_resolution_results(result.input_domain, host_results)
@@ -294,17 +294,17 @@ def validate_worker_result_bundle(
     registrable_domain_results: Sequence[RegistrableDomainResultRow],
     input_domain_results: Sequence[InputDomainResultRow],
 ) -> None:
-    """Check unique rows, root-to-input links, and terminal delegation routing."""
+    """Validate unique results, domain associations, and terminal delegation routing."""
     policy = DelegationRoutingPolicy()
     transitions = {
-        root.registrable_domain: policy.for_result(root.delegation_result.to_evidence())
-        for root in registrable_domain_results
+        row.registrable_domain: policy.for_result(row.delegation_result.to_evidence())
+        for row in registrable_domain_results
     }
     if len(transitions) != len(registrable_domain_results):
         raise ValueError("worker registrable-domain results contain duplicates")
 
     seen_inputs: set[str] = set()
-    seen_roots: set[str] = set()
+    seen_registrable_domains: set[str] = set()
     for result in input_domain_results:
         if result.input_domain in seen_inputs:
             raise ValueError("worker input-domain results contain duplicates")
@@ -315,7 +315,7 @@ def validate_worker_result_bundle(
                 f"worker input domain {result.input_domain!r} has no delegation result "
                 f"in its worker bundle for {result.registrable_domain!r}"
             )
-        seen_roots.add(result.registrable_domain)
+        seen_registrable_domains.add(result.registrable_domain)
         if not isinstance(transition, TerminalRouteTransition):
             continue
         if (result.route, result.route_code, result.route_reason) != (
@@ -324,7 +324,7 @@ def validate_worker_result_bundle(
             transition.route_reason,
         ):
             raise ValueError(
-                "worker input-domain route does not follow its terminal root outcome: "
+                "worker input-domain route does not follow its terminal delegation outcome: "
                 f"{result.input_domain!r} expected {transition.route_code!r}"
             )
         if (
@@ -337,7 +337,7 @@ def validate_worker_result_bundle(
                 "after terminal delegation"
             )
 
-    missing_inputs = sorted(transitions.keys() - seen_roots)
+    missing_inputs = sorted(transitions.keys() - seen_registrable_domains)
     if missing_inputs:
         raise ValueError(
             "worker delegation result has no input-domain results in its worker bundle: "

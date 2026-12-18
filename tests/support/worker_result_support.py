@@ -1,7 +1,7 @@
 """Canonical worker result payloads shared by handoff tests."""
 
 
-def actionable_root_row(registrable_domain: str = "example.com") -> dict[str, object]:
+def actionable_registrable_domain_row(registrable_domain: str = "example.com") -> dict[str, object]:
     """Build a closed result row for an assignment fixture."""
     return {
         "registrable_domain": registrable_domain,

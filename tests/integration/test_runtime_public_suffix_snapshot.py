@@ -104,10 +104,11 @@ def test_prepare_distributes_one_snapshot_for_offline_validation_and_replay(
 def _assert_snapshot_survives_handoff_io(
     tmp_path: Path, handoffs: list[Path], completion: Path, expected: dict[str, str],
 ) -> None:
-    worker_roots = set()
+    assigned_registrable_domains = set()
     for path in handoffs:
-        worker_roots.update(load_prepare_worker_assignment(path).prepared_metadata.delegation_roots)
-    assert worker_roots == {"tenant.apps.example.net"}
+        metadata = load_prepare_worker_assignment(path).prepared_metadata
+        assigned_registrable_domains.update(metadata.registrable_domains)
+    assert assigned_registrable_domains == {"tenant.apps.example.net"}
     replay = load_prepare_aggregate_manifest(completion).replay_sources()
     assert replay.item_records[0]["target_associations"][0]["registrable_domain"] == (
         "tenant.apps.example.net"

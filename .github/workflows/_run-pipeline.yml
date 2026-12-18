@@ -558,8 +558,8 @@ jobs:
         id: process
         run: |
           set -eo pipefail
-          # The prepare step emits root-atomic worker manifests. Matrix
-          # max-parallel caps concurrent GitHub Worker jobs. Runtime
+          # Prepare keeps each registrable domain and its inputs on one worker.
+          # Matrix max-parallel caps concurrent GitHub Worker jobs. Runtime
           # stage_concurrency controls worker-local async consumers. Delegation
           # and enabled host-resolution can adapt independently; disabled
           # host-resolution starts no host-resolution consumers. Delegation

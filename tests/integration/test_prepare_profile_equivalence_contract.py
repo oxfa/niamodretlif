@@ -64,7 +64,7 @@ def test_repeated_input_conflicts_on_ip_enablement_when_host_resolution_is_enabl
         )
 
 
-def test_same_delegation_root_rejects_conflicting_cache_ttls(tmp_path: Path) -> None:
+def test_same_registrable_domain_rejects_conflicting_delegation_cache_ttls(tmp_path: Path) -> None:
     """One delegation lookup must have one TTL even for different input hosts."""
     with pytest.raises(ValueError, match="different delegation cache TTLs"):
         _prepare(
@@ -117,7 +117,7 @@ def test_host_resolution_ttl_agreement_uses_exact_hostname_and_resolver(
     ]
     if separate_resolver:
         prepared = _prepare(tmp_path, sources)
-        assert len(prepared.root_plans["example.com"].input_domains) == 2
+        assert len(prepared.registrable_domain_plans["example.com"].input_domains) == 2
     else:
         with pytest.raises(ValueError, match="different host-resolution cache TTLs"):
             _prepare(tmp_path, sources)
@@ -175,17 +175,17 @@ def test_disabled_ip_location_ignores_unused_profile_differences(
         ],
     )
 
-    input_domain = prepared.root_plans["example.com"].input_domains[
+    input_domain = prepared.registrable_domain_plans["example.com"].input_domains[
         "ads.example.com"
     ]
     assert input_domain.host_resolution_profile is not None
     assert input_domain.ip_location_profile is None
 
 
-def test_distinct_inputs_under_one_root_may_use_different_host_and_ip_profiles(
+def test_inputs_with_shared_registrable_domain_may_use_different_host_and_ip_profiles(
     tmp_path: Path,
 ) -> None:
-    """Profile agreement is scoped to an input domain, not the shared root."""
+    """Profile agreement is scoped to each input domain."""
     prepared = _prepare(
         tmp_path,
         [
@@ -194,9 +194,9 @@ def test_distinct_inputs_under_one_root_may_use_different_host_and_ip_profiles(
         ],
     )
 
-    root_plan = prepared.root_plans["example.com"]
-    ads = root_plan.input_domains["ads.example.com"]
-    mail = root_plan.input_domains["mail.example.com"]
+    registrable_domain_plan = prepared.registrable_domain_plans["example.com"]
+    ads = registrable_domain_plan.input_domains["ads.example.com"]
+    mail = registrable_domain_plan.input_domains["mail.example.com"]
 
     assert ads.host_resolution_profile["timeout"] == 2.0
     assert mail.host_resolution_profile["timeout"] == 4.0
@@ -204,10 +204,10 @@ def test_distinct_inputs_under_one_root_may_use_different_host_and_ip_profiles(
     assert mail.ip_location_profile["timeout"] == 4.0
 
 
-def test_repeated_subdomain_ignores_registrable_root_www_selector_difference(
+def test_repeated_subdomain_ignores_registrable_domain_www_selector_difference(
     tmp_path: Path,
 ) -> None:
-    """The www selector affects queries only for the registrable root itself."""
+    """The www selector affects queries only for the registrable domain itself."""
     prepared = _prepare(
         tmp_path,
         [
@@ -238,16 +238,16 @@ def test_repeated_subdomain_ignores_registrable_root_www_selector_difference(
         ],
     )
 
-    input_domain = prepared.root_plans["example.com"].input_domains[
+    input_domain = prepared.registrable_domain_plans["example.com"].input_domains[
         "ads.example.com"
     ]
     assert input_domain.host_resolution_profile is not None
 
 
-def test_repeated_registrable_root_conflicts_on_www_selector_difference(
+def test_repeated_registrable_domain_conflicts_on_www_selector_difference(
     tmp_path: Path,
 ) -> None:
-    """The www selector is part of an input root's effective query profile."""
+    """The www selector is part of the effective query profile of a registrable-domain input."""
     with pytest.raises(ValueError, match="different effective host-resolution profile"):
         _prepare(
             tmp_path,

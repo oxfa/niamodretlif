@@ -94,7 +94,7 @@ def test_executor_reads_validated_runtime_sections_once(
     payload["cache"] = {"cache_file": str(tmp_path / "cache.sqlite")}
     metadata = PreparedRuntimeMetadata.model_validate({
         "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
-        "delegation_roots": {},
+        "registrable_domains": {},
     })
     executor = PipelineExecutor(payload, prepared_metadata=metadata)
     try:

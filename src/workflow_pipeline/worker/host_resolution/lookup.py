@@ -410,7 +410,7 @@ class HostResolutionChecker(DNSQueryService):
 
     @staticmethod
     def _normal_name(name: str) -> str:
-        """Return a case-insensitive DNS name key without the presentation root."""
+        """Return a case-insensitive DNS name key without the presentation registrable_domain."""
         return name.rstrip(".").lower()
 
     @staticmethod
@@ -596,7 +596,7 @@ def selected_host_resolution_names(
 
 
 def validate_host_resolution_cache_ttls(
-    root: str, profiles_by_host: Mapping[str, Mapping[str, Any]]
+    registrable_domain: str, profiles_by_host: Mapping[str, Mapping[str, Any]]
 ) -> None:
     """Require one TTL policy per queried hostname and resolver cache key."""
     ttls_by_lookup: dict[tuple[str, str], tuple[str, dict[str, int]]] = {}
@@ -607,7 +607,7 @@ def validate_host_resolution_cache_ttls(
         ttl = profile["cache_ttl_days"]
         for queried_host in selected_host_resolution_names(
             input_domain=host,
-            registrable_domain=root,
+            registrable_domain=registrable_domain,
             resolve_www_for_registrable_domain=profile["resolve_www_for_registrable_domain"],
         ):
             other_host, other_ttl = ttls_by_lookup.setdefault(

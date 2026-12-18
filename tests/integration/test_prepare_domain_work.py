@@ -139,7 +139,8 @@ def test_valid_public_suffix_input_has_no_prepare_review_or_worker_route(
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
 
-    assert isinstance(prepared.root_plans, dict) and not prepared.root_plans
+    assert isinstance(prepared.registrable_domain_plans, dict)
+    assert not prepared.registrable_domain_plans
     assert isinstance(prepared.sources.entries_by_source, dict)
     assert not prepared.sources.entries_by_source
     assert isinstance(prepared.preparation_terminal_rows, list)
@@ -162,7 +163,7 @@ def test_unconfigured_manual_input_is_ignored_even_if_the_conventional_file_exis
 def test_unmatched_public_suffix_manual_addition_stays_in_aggregate_inputs(
     tmp_path: Path,
 ) -> None:
-    """An unmatched no-root manual addition remains a separate aggregate record."""
+    """Keep an unmatched manual addition as a separate aggregate record."""
     config = _config(
         tmp_path,
         [{"id": "block", "content": "! comment\n"}],
@@ -248,9 +249,9 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
         prepared_inputs=inputs, worker_ids=["worker-1"]
     )
     prepared_metadata = prepared_run.worker_manifests[0].manifest.prepared_metadata
-    root = prepared_metadata.delegation_roots["example.com"]
-    assert list(root.input_domains) == [host]
-    assert root.input_domains[host].manual_routing.manually_added is True
+    domain_work = prepared_metadata.registrable_domains["example.com"]
+    assert list(domain_work.input_domains) == [host]
+    assert domain_work.input_domains[host].manual_routing.manually_added is True
     assert isinstance(prepared_run.prepare_aggregate_manifest.manually_added_domains, list)
     assert not prepared_run.prepare_aggregate_manifest.manually_added_domains
 
@@ -273,7 +274,7 @@ def test_matched_manual_addition_keeps_the_source_conversion(tmp_path: Path) -> 
 def test_delegation_profile_conflict_is_checked_before_host_dedup(
     tmp_path: Path,
 ) -> None:
-    """Every non-excluded source association contributes to root profile checks."""
+    """Every non-excluded source association contributes to delegation profile checks."""
     config = _config(
         tmp_path,
         [
@@ -329,7 +330,7 @@ def test_manual_route_ignores_host_and_ip_profile_differences(tmp_path: Path) ->
 
     prepared = PreparationPlanner(source_root=tmp_path).prepare_config(config)
 
-    ads_plan = prepared.root_plans["example.com"].input_domains["ads.example.com"]
+    ads_plan = prepared.registrable_domain_plans["example.com"].input_domains["ads.example.com"]
     assert ads_plan.host_resolution_profile is None
     assert ads_plan.ip_location_profile is None
 
@@ -369,7 +370,7 @@ def test_prepare_run_gate_uses_retained_records(
         tmp_path, [{"id": "block", "format": "adblock", "content": content}]
     )
     inputs = PreparationPlanner(source_root=tmp_path).prepare_config(config)
-    assert isinstance(inputs.root_plans, dict) and not inputs.root_plans
+    assert isinstance(inputs.registrable_domain_plans, dict) and not inputs.registrable_domain_plans
     writer = PreparedRunWriter()
     if not retained_count:
         with pytest.raises(ValueError, match="no input lines"):

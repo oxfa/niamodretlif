@@ -28,7 +28,7 @@ def delegation_behavior_payload(source_config: dict[str, Any]) -> dict[str, Any]
 
 
 def delegation_behavior_fingerprint(source_config: dict[str, Any]) -> str:
-    """Return a deterministic behavior key for delegation root grouping."""
+    """Return a deterministic key for delegation settings."""
     return json.dumps(
         delegation_behavior_payload(source_config),
         sort_keys=True,
@@ -37,7 +37,7 @@ def delegation_behavior_fingerprint(source_config: dict[str, Any]) -> str:
 
 
 def effective_delegation_profile(source_config: dict[str, Any]) -> dict[str, Any]:
-    """Return source-blind, fully resolved DNS settings for one root query."""
+    """Return source-blind, fully resolved DNS settings for a registrable domain."""
     behavior = delegation_behavior_payload(source_config)
     resolver_entries = _resolver_entries(
         behavior["resolvers"], behavior["resolver_weights"]

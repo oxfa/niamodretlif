@@ -172,10 +172,10 @@ class AggregateOutputMerger:
         }
         expected: dict[str, set[str]] = {}
         for host, references in domain_index.items():
-            root = association_lookup[references[0]["association_id"]][
+            registrable_domain = association_lookup[references[0]["association_id"]][
                 "registrable_domain"
             ]
-            expected.setdefault(root, set()).add(host)
+            expected.setdefault(registrable_domain, set()).add(host)
 
         for item in manually_added_domains:
             if item.registrable_domain is not None:
@@ -188,29 +188,30 @@ class AggregateOutputMerger:
         manually_added_domains: Iterable[ManuallyAddedDomain],
         worker_manifests: Sequence[WorkerAggregateManifest],
     ) -> dict[str, str]:
-        """Require exact global root and input-domain result coverage."""
-        expected_by_root = self.expected_input_domains(
+        """Require exact global coverage for registrable-domain and input-domain results."""
+        expected_by_registrable_domain = self.expected_input_domains(
             source_items, manually_added_domains
         )
         expected_inputs = {
             (registrable_domain, input_domain)
-            for registrable_domain, input_domains in expected_by_root.items()
+            for registrable_domain, input_domains in expected_by_registrable_domain.items()
             for input_domain in input_domains
         }
-        root_results: set[str] = set()
+        seen_registrable_domains: set[str] = set()
         input_routes: dict[tuple[str, str], str] = {}
         for manifest in worker_manifests:
             for row in manifest.registrable_domain_results:
-                root = row.registrable_domain
-                if root not in expected_by_root:
+                registrable_domain = row.registrable_domain
+                if registrable_domain not in expected_by_registrable_domain:
                     raise ValueError(
-                        f"worker returned an unexpected registrable-domain result: {root}"
+                        "worker returned an unexpected registrable-domain result: "
+                        f"{registrable_domain}"
                     )
-                if root in root_results:
+                if registrable_domain in seen_registrable_domains:
                     raise ValueError(
-                        f"duplicate registrable-domain result across workers: {root}"
+                        f"duplicate registrable-domain result across workers: {registrable_domain}"
                     )
-                root_results.add(root)
+                seen_registrable_domains.add(registrable_domain)
             for row in manifest.input_domain_results:
                 key = (row.registrable_domain, row.input_domain)
                 if key not in expected_inputs:
@@ -223,10 +224,13 @@ class AggregateOutputMerger:
                     )
                 input_routes[key] = row.route
 
-        missing_roots = sorted(expected_by_root.keys() - root_results)
-        if missing_roots:
+        missing_registrable_domains = sorted(
+            expected_by_registrable_domain.keys() - seen_registrable_domains
+        )
+        if missing_registrable_domains:
             raise ValueError(
-                f"worker results are missing registrable-domain outcomes: {missing_roots}"
+                "worker results are missing registrable-domain outcomes: "
+                f"{missing_registrable_domains}"
             )
         missing_inputs = sorted(expected_inputs - input_routes.keys())
         if missing_inputs:

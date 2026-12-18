@@ -1,4 +1,4 @@
-"""Shared messages for delegation-root planning conflicts."""
+"""Shared messages for conflicting delegation settings."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ def conflicting_delegation_behavior_message(
     registrable_domain: str,
     source_id_values: Iterable[str],
 ) -> str:
-    """Return the validation message for conflicting root delegation behavior."""
+    """Describe conflicting delegation settings for a registrable domain."""
     conflicting_sources = ", ".join(sorted(source_id_values))
     return (
         f"registrable domain {registrable_domain!r} appears in sources with "

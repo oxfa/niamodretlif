@@ -128,7 +128,8 @@ def write_prepared_run(
     source_entries = list(parser.entries_from_parsed_source_file(parsed_source_file))
     source_jobs_by_id = {source.source_id: source}
     entries_by_host = {entry.host: entry for entry in source_entries}
-    root_plans = PreparationPlanner(source_root=PROJECT_ROOT).plan_roots(
+    planner = PreparationPlanner(source_root=PROJECT_ROOT)
+    registrable_domain_plans = planner.plan_registrable_domains(
         entries_by_host=entries_by_host,
         source_ids_by_host={
             entry.host: {source.source_id} for entry in source_entries
@@ -146,7 +147,7 @@ def write_prepared_run(
             parsed_files={source.source_id: parsed_source_file},
         ),
         manual_routing_by_host={},
-        root_plans=root_plans,
+        registrable_domain_plans=registrable_domain_plans,
         preparation_terminal_rows=[],
     )
     writer = PreparedRunWriter()
@@ -220,7 +221,7 @@ def write_prepare_worker_fixture(
         )},
         "prepared_metadata": {
             "profiles": {"delegation": [], "host_resolution": [], "ip_location": []},
-            "delegation_roots": {},
+            "registrable_domains": {},
         },
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -239,7 +240,7 @@ def prepared_source_fixture(
         config=config,
         sources=sources,
         manual_routing_by_host={},
-        root_plans={},
+        registrable_domain_plans={},
         preparation_terminal_rows=[],
         manual_inputs=PreparedManualInputs(excluded_hosts=excluded_hosts or set()),
     )

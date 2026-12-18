@@ -43,7 +43,7 @@ def test_prepare_worker_downloads_populated_and_empty_assignments(
         Path(f"prepare-to-{worker_id}.json") for worker_id in assignments
     }
     assert set(produced) == assignment_names | {Path("prepare-to-aggregate.json")}
-    for worker_id, roots in assignments.items():
+    for worker_id, registrable_domain_inputs in assignments.items():
         upload = prepare_worker_handoff_path(
             state_root=prepare_root, worker_id=worker_id,
         )
@@ -55,7 +55,7 @@ def test_prepare_worker_downloads_populated_and_empty_assignments(
         manifest = load_prepare_worker_assignment(target)
         assert manifest.worker_id == worker_id
         assert manifest == manifests[worker_id]
-        _assert_worker_assignment(manifest.prepared_metadata, roots)
+        _assert_worker_assignment(manifest.prepared_metadata, registrable_domain_inputs)
 
 
 def _handoff_files(root: Path) -> dict[Path, bytes]:
@@ -67,17 +67,17 @@ def _handoff_files(root: Path) -> dict[Path, bytes]:
 
 
 def _assert_worker_assignment(
-    metadata: PreparedRuntimeMetadata, roots: dict[str, str],
+    metadata: PreparedRuntimeMetadata, registrable_domain_inputs: dict[str, str],
 ) -> None:
-    assert set(metadata.delegation_roots) == set(roots)
-    assert len(metadata.profiles.delegation) == len(roots)
-    assert len(metadata.profiles.host_resolution) == len(roots)
-    assert len(metadata.profiles.ip_location) == len(roots)
-    for root, input_domain in roots.items():
-        root_work = metadata.delegation_roots[root]
-        assert root_work.delegation_profile_id == 0
-        assert set(root_work.input_domains) == {input_domain}
-        input_work = root_work.input_domains[input_domain]
+    assert set(metadata.registrable_domains) == set(registrable_domain_inputs)
+    assert len(metadata.profiles.delegation) == len(registrable_domain_inputs)
+    assert len(metadata.profiles.host_resolution) == len(registrable_domain_inputs)
+    assert len(metadata.profiles.ip_location) == len(registrable_domain_inputs)
+    for registrable_domain, input_domain in registrable_domain_inputs.items():
+        domain_work = metadata.registrable_domains[registrable_domain]
+        assert domain_work.delegation_profile_id == 0
+        assert set(domain_work.input_domains) == {input_domain}
+        input_work = domain_work.input_domains[input_domain]
         assert input_work.host_resolution_profile_id == 0
         assert input_work.ip_location_profile_id == 0
 
@@ -85,7 +85,7 @@ def _assert_worker_assignment(
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
-        ({"run_id": "999"}, "invalid prepare worker configuration"),
+        ({"unexpected": "field"}, "invalid prepare worker configuration"),
         ({"worker_id": "unknown"}, "invalid worker ID"),
         ({"worker_id": 1}, "worker_id must be a string"),
     ],
@@ -108,7 +108,7 @@ def test_prepare_worker_loader_rejects_invalid_manifest(
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("source_item_index", {}, "source_item_index"),
+        ("unexpected", {}, "unexpected"),
         ("preparation_terminal_rows", {}, "preparation_terminal_rows"),
         ("preparation_terminal_rows", [{"host": "example.org"}], "preparation_terminal_rows"),
     ],

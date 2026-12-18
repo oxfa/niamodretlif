@@ -49,7 +49,7 @@ class RuntimeDNSCheckerFactory:
     def build_delegation(
         self, profile: Mapping[str, Any]
     ) -> DelegationChecker:
-        """Build a delegation checker from an effective root profile."""
+        """Build a delegation checker from an effective delegation profile."""
         config = self.config_for_delegation_profile(profile)
         delegation = config["delegation"]
         return DelegationChecker(

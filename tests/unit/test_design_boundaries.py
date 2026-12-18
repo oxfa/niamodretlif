@@ -99,7 +99,7 @@ def test_lookup_registers_only_its_own_dns_stage(
                 lookup_services, "lookup_delegation_async",
                 AsyncMock(return_value=actionable_delegation()),
             )
-            asyncio.run(runtime.lookup_delegation_root(
+            asyncio.run(runtime.lookup_delegation(
                 effective_delegation_profile(settings), "example.com"
             ))
         else:
@@ -132,14 +132,16 @@ def test_worker_handoff_projects_only_declared_evidence_fields() -> None:
     collector = WorkerResultCollector(
         assignment=validated_worker_assignment({"example.com": {"example.com"}})
     )
-    collector.add_root_result(RegistrableDomainResult("example.com", "actionable", evidence))
+    collector.add_registrable_domain_result(
+        RegistrableDomainResult("example.com", "actionable", evidence)
+    )
     collector.add(build_completed_result(CompletedResultRequest(
         entry=AssignedDomain("example.com", "example.com"),
         route_transition=routing.HostResolutionRoutingPolicy().skipped(),
     )))
-    root = collector.finish().registrable_domain_results[0]
-    assert root.delegation_result.to_evidence() == observed
-    assert "diagnostic" not in root.delegation_result.model_dump()
+    domain_result = collector.finish().registrable_domain_results[0]
+    assert domain_result.delegation_result.to_evidence() == observed
+    assert "diagnostic" not in domain_result.delegation_result.model_dump()
 
 
 def test_delegation_actionability_tracks_the_routing_decision(
@@ -189,7 +191,7 @@ def test_delegation_cache_write_uses_the_named_writer(
         host_resolution_executor=None,
         busy_state=lookup_services.BusyStateRecorder(),
     )
-    asyncio.run(service.lookup_delegation_root_once(
+    asyncio.run(service.lookup_delegation_once(
         checker=checker,
         registrable_domain="example.com",
         resolver_key="system",

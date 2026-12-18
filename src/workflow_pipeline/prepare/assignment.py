@@ -7,13 +7,14 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Generic, TypeVar
 
+from workflow_pipeline.prepare.assignment_balance import balance_registrable_domains
 from workflow_pipeline.prepare.models import (
     PreparedInputSet,
-    PreparedRootPlan,
+    PreparedRegistrableDomainPlan,
 )
 from workflow_pipeline.worker.assignment_manifest import (
     PreparedDelegationProfile,
-    PreparedDelegationRootWork,
+    PreparedRegistrableDomainWork,
     PreparedInputDomainWork,
     PreparedManualRoutingProfile,
     PreparedRuntimeMetadata,
@@ -43,9 +44,9 @@ class PreparedWorkerManifest:
 
 @dataclass(frozen=True)
 class WorkerPlanningInputs:
-    """Source-blind root work collected before worker assignment starts."""
+    """Source-blind registrable-domain plans for worker assignment."""
 
-    root_plans: dict[str, PreparedRootPlan]
+    registrable_domain_plans: dict[str, PreparedRegistrableDomainPlan]
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,7 @@ class WorkerManifestBuildRequest:
     public_suffix_snapshot: PublicSuffixSnapshot
     runtime: dict[str, Any]
     worker_ids: list[str]
-    worker_root_plans: dict[str, dict[str, PreparedRootPlan]]
+    worker_registrable_domain_plans: dict[str, dict[str, PreparedRegistrableDomainPlan]]
 
 
 _ProfileT = TypeVar("_ProfileT", bound=PrepareWorkerModel)
@@ -88,14 +89,14 @@ class _ProfileTable(Generic[_ProfileT]):
 
 
 class WorkerAssignmentPlanner:
-    """Assign prepared roots to worker-owned runtime bundles."""
+    """Assign each registrable domain and its input domains to one worker."""
 
     def planning_inputs_from_prepared(
         self, prepared_inputs: PreparedInputSet
     ) -> WorkerPlanningInputs:
         """Project prepared inputs into worker-planning inputs."""
         return WorkerPlanningInputs(
-            root_plans=prepared_inputs.root_plans,
+            registrable_domain_plans=prepared_inputs.registrable_domain_plans,
         )
 
     def assign(
@@ -103,42 +104,37 @@ class WorkerAssignmentPlanner:
         *,
         planning_inputs: WorkerPlanningInputs,
         worker_ids: list[str],
-    ) -> tuple[dict[str, dict[str, PreparedRootPlan]], Counter]:
-        """Assign roots atomically by descending unique input-domain work count."""
-        worker_root_plans: dict[str, dict[str, PreparedRootPlan]] = {
+    ) -> tuple[dict[str, dict[str, PreparedRegistrableDomainPlan]], Counter[str]]:
+        """Balance input and registrable-domain counts with proportional TLD shares."""
+        workers: dict[str, dict[str, PreparedRegistrableDomainPlan]] = {
             worker_id: {} for worker_id in worker_ids
         }
-        worker_domain_counts: Counter = Counter()
-        if planning_inputs.root_plans and not worker_ids:
-            raise ValueError("at least one worker_id is required to assign roots")
+        worker_domain_counts: Counter[str] = Counter()
+        plans = planning_inputs.registrable_domain_plans
+        if not plans:
+            return workers, worker_domain_counts
+        if not workers:
+            raise ValueError("at least one worker_id is required to assign registrable domains")
 
-        ordered_roots = sorted(
-            planning_inputs.root_plans.items(),
-            key=lambda item: (-item[1].entry_count, item[0]),
-        )
-        for registrable_domain, plan in ordered_roots:
-            worker_id = min(
-                worker_ids,
-                key=lambda current_worker_id: (
-                    worker_domain_counts[current_worker_id],
-                    current_worker_id,
-                ),
-            )
-            worker_root_plans[worker_id][registrable_domain] = plan
-            worker_domain_counts[worker_id] += plan.entry_count
-            logger.debug(
-                "Run preparation assigned root=%s input_domains=%d worker=%s",
-                registrable_domain,
-                plan.entry_count,
-                worker_id,
-            )
+        input_counts = {domain: plan.entry_count for domain, plan in plans.items()}
+        assignments = balance_registrable_domains(input_counts, len(workers))
+        for worker_id, domains in zip(sorted(workers), assignments, strict=True):
+            if not domains:
+                continue
+            workers[worker_id] = {domain: plans[domain] for domain in domains}
+            worker_domain_counts[worker_id] = sum(input_counts[domain] for domain in domains)
+            for domain in domains:
+                logger.debug(
+                    "Run preparation assigned registrable_domain=%s input_domains=%d worker=%s",
+                    domain, input_counts[domain], worker_id,
+                )
 
         self._log_summary(
-            worker_ids=worker_ids,
-            worker_root_plans=worker_root_plans,
+            worker_registrable_domain_plans=workers,
             worker_domain_counts=worker_domain_counts,
+            input_counts=input_counts,
         )
-        return worker_root_plans, worker_domain_counts
+        return workers, worker_domain_counts
 
     def build_worker_manifests(
         self, request: WorkerManifestBuildRequest
@@ -148,7 +144,7 @@ class WorkerAssignmentPlanner:
         for worker_id in request.worker_ids:
             with use_public_suffix_snapshot(request.public_suffix_snapshot):
                 metadata = self._prepared_runtime_metadata_from_assignment(
-                    root_plans=request.worker_root_plans[worker_id],
+                    registrable_domain_plans=request.worker_registrable_domain_plans[worker_id],
                 )
             manifests.append(
                 PreparedWorkerManifest(
@@ -171,13 +167,13 @@ class WorkerAssignmentPlanner:
     def _prepared_runtime_metadata_from_assignment(
         self,
         *,
-        root_plans: dict[str, PreparedRootPlan],
+        registrable_domain_plans: dict[str, PreparedRegistrableDomainPlan],
     ) -> PreparedRuntimeMetadata:
         delegation = _ProfileTable(PreparedDelegationProfile)
         host_resolution = _ProfileTable(WorkerRuntimeHostResolutionProfile)
         ip_location = _ProfileTable(WorkerRuntimeIpLocationProfile)
-        roots: dict[str, PreparedDelegationRootWork] = {}
-        for registrable_domain, plan in sorted(root_plans.items()):
+        registrable_domains: dict[str, PreparedRegistrableDomainWork] = {}
+        for registrable_domain, plan in sorted(registrable_domain_plans.items()):
             delegation_id = delegation.index_for(plan.delegation_profile)
             inputs: dict[str, PreparedInputDomainWork] = {}
             for input_domain, work in sorted(plan.input_domains.items()):
@@ -198,7 +194,7 @@ class WorkerAssignmentPlanner:
                         work.ip_location_profile
                     )
                 inputs[input_domain] = PreparedInputDomainWork.model_validate(payload)
-            roots[registrable_domain] = PreparedDelegationRootWork(
+            registrable_domains[registrable_domain] = PreparedRegistrableDomainWork(
                 delegation_profile_id=delegation_id,
                 input_domains=inputs,
             )
@@ -208,20 +204,40 @@ class WorkerAssignmentPlanner:
                 host_resolution=host_resolution.entries,
                 ip_location=ip_location.entries,
             ),
-            delegation_roots=roots,
+            registrable_domains=registrable_domains,
         )
 
     def _log_summary(
         self,
         *,
-        worker_ids: list[str],
-        worker_root_plans: dict[str, dict[str, PreparedRootPlan]],
-        worker_domain_counts: Counter,
+        worker_registrable_domain_plans: dict[str, dict[str, PreparedRegistrableDomainPlan]],
+        worker_domain_counts: Counter[str],
+        input_counts: dict[str, int],
     ) -> None:
+        worker_ids = sorted(worker_registrable_domain_plans)
+        registrable_totals = [len(worker_registrable_domain_plans[w]) for w in worker_ids]
+        input_totals = [worker_domain_counts[w] for w in worker_ids]
+        largest = min(input_counts, key=lambda domain: (-input_counts[domain], domain))
+        mean_registrable = len(input_counts) / len(worker_ids)
+        mean_input = sum(input_totals) / len(worker_ids)
+        worst_deviation = max(
+            abs(value - mean) / mean
+            for values, mean in ((registrable_totals, mean_registrable), (input_totals, mean_input))
+            for value in values
+        )
+        logger.info(
+            "Run preparation balance registrable_domains_per_worker=%d..%d "
+            "input_domains_per_worker=%d..%d worst_relative_deviation_pct=%.2f "
+            "largest_registrable_domain=%s largest_group_input_domains=%d "
+            "min_input_domains_at_even_registrable_count=%d",
+            min(registrable_totals), max(registrable_totals), min(input_totals), max(input_totals),
+            worst_deviation * 100, largest, input_counts[largest],
+            input_counts[largest] + max(1, len(input_counts) // len(worker_ids)) - 1,
+        )
         worker_summaries = [
             {
                 "worker_id": worker_id,
-                "delegation_root_count": len(worker_root_plans[worker_id]),
+                "registrable_domain_count": len(worker_registrable_domain_plans[worker_id]),
                 "input_domain_count": worker_domain_counts[worker_id],
             }
             for worker_id in worker_ids

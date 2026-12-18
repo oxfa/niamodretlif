@@ -60,7 +60,7 @@ def _parsed_input_domain(*, ip_location_enabled: bool) -> ParsedInputDomain:
         ("ads.example.com", True, ["ads.example.com"]),
     ],
 )
-def test_selected_names_add_www_only_for_the_root_input(
+def test_selected_names_add_www_only_for_a_registrable_domain_input(
     host: str, resolve_www: bool, expected: list[str]
 ) -> None:
     """Apply the www lookup option only to the registrable domain itself."""
@@ -73,7 +73,7 @@ def test_selected_names_add_www_only_for_the_root_input(
 
 def test_combined_addresses_are_unioned_and_deduplicated() -> None:
     """Combined addresses are unioned and deduplicated."""
-    root_result = HostResolutionResult(
+    registrable_domain_result = HostResolutionResult(
         host="example.com",
         dns=HostResolutionDnsEvidence(a_exists=True),
         addresses=HostResolutionAddressEvidence(
@@ -91,7 +91,7 @@ def test_combined_addresses_are_unioned_and_deduplicated() -> None:
     )
 
     combined = combine_host_resolution_results(
-        "example.com", [root_result, www_result]
+        "example.com", [registrable_domain_result, www_result]
     )
 
     assert combined.host == "example.com"

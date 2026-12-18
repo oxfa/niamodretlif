@@ -27,7 +27,10 @@ from tests.support.handoff_test_support import (
     worker_cache_path,
     write_prepare_aggregate_fixture,
 )
-from tests.support.worker_result_support import actionable_root_row, filtered_input_row
+from tests.support.worker_result_support import (
+    actionable_registrable_domain_row,
+    filtered_input_row,
+)
 from workflow_pipeline.aggregate.review import REVIEW_OUTPUT_COLUMNS
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
 from workflow_pipeline.aggregate.runner import AggregateRunner, AggregateRunnerServices
@@ -50,7 +53,7 @@ def _domain_results_fixture() -> dict[str, list[dict]]:
     """Return closed worker result rows for the prepared input-domain set."""
     return {
         "registrable_domain_results": [
-            actionable_root_row(),
+            actionable_registrable_domain_row(),
             {
                 "registrable_domain": "example.net",
                 "disposition": "unactionable",
@@ -131,7 +134,7 @@ def _finish_worker(
     assignment = prepare_worker_handoff_path(worker_id=WORKER, state_root=worker_root)
     manifest = load_prepare_worker_assignment(assignment)
     digest = json.loads(assignment.read_bytes())["public_suffix_snapshot"]["sha256"]
-    assert set(manifest.prepared_metadata.delegation_roots) == {"example.com", "example.net"}
+    assert set(manifest.prepared_metadata.registrable_domains) == {"example.com", "example.net"}
     cache_path = worker_cache_path(worker_root, worker_id=WORKER)
     cache = CacheRepository.load(cache_path)
     cache.close()

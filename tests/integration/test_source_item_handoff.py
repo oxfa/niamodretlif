@@ -192,7 +192,7 @@ def test_semantic_load_retains_each_reparsed_item_for_conversion(
     ("changed_fact", "diagnostic"),
     [
         ("order", "target associations do not match"),
-        ("root", "target associations do not match"),
+        ("registrable_domain", "target associations do not match"),
         ("stale-exclusion", "exclusion decision does not match"),
         ("reintroduced-target", "exclusion decision does not match"),
         ("target-diagnostic", "target errors do not match target diagnostics"),
@@ -218,7 +218,7 @@ def test_semantic_load_rejects_inconsistent_carried_facts(
     excluded = {"blocked.example.com"}
     if changed_fact == "order":
         associations.reverse()
-    elif changed_fact == "root":
+    elif changed_fact == "registrable_domain":
         associations[0]["registrable_domain"] = "different.example.net"
     elif changed_fact == "stale-exclusion":
         excluded = set()

@@ -1,4 +1,4 @@
-"""Contract coverage for root-level delegation lookup and input-domain fanout."""
+"""Contract coverage for delegation and routing associated input domains."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from workflow_pipeline.worker.routing import DelegationRoutingPolicy, TerminalRo
 from workflow_pipeline.worker.runtime.busy_state import BusyStateRecorder
 from workflow_pipeline.worker.runtime.contracts import (
     AssignedDomain,
-    DelegationRootWorkItem,
+    RegistrableDomainWorkItem,
     ParsedInputDomain,
     RegistrableDomainResult,
     RuntimeItemPosition,
@@ -22,28 +22,28 @@ from workflow_pipeline.worker.runtime.stages import DelegationStage
 
 
 class _DummyRuntime:
-    """Capture root lookups and result emissions from the delegation stage."""
+    """Capture delegation lookups and result emissions from the delegation stage."""
 
     def __init__(self, delegation_result: DelegationResult) -> None:
         self.delegation_result = delegation_result
         self.busy_state = BusyStateRecorder()
         self.lookup_calls: list[tuple[dict[str, object], str]] = []
-        self.root_results: list[RegistrableDomainResult] = []
+        self.registrable_domain_results: list[RegistrableDomainResult] = []
         self.completed_requests: list[CompletedResultRequest] = []
 
-    async def lookup_delegation_root(
+    async def lookup_delegation(
         self, delegation_profile: dict[str, object], registrable_domain: str
     ) -> DelegationResult:
-        """Record the root lookup and return the configured result."""
+        """Record the delegation lookup and return the configured result."""
         self.lookup_calls.append((delegation_profile, registrable_domain))
         return self.delegation_result
 
-    async def put_root_result(
+    async def put_registrable_domain_result(
         self, queue_bundle: RuntimeQueueSet, result: RegistrableDomainResult
     ) -> None:
-        """Record the completed root result for later assertions."""
+        """Record the completed registrable-domain result for later assertions."""
         _ = queue_bundle
-        self.root_results.append(result)
+        self.registrable_domain_results.append(result)
 
     async def put_completed(
         self, queue_bundle: RuntimeQueueSet, request: CompletedResultRequest
@@ -85,7 +85,7 @@ def _consume(
         runtime = _DummyRuntime(delegation_result)
         queue_bundle = RuntimeQueueSet.create()
         await queue_bundle.delegation_input.put(
-            DelegationRootWorkItem(
+            RegistrableDomainWorkItem(
                 registrable_domain="example.com",
                 delegation_profile={"profile": "test"},
                 items=items,
@@ -98,8 +98,8 @@ def _consume(
     return asyncio.run(run())
 
 
-def test_consume_looks_up_one_root_and_fans_out_to_each_input_domain() -> None:
-    """Consume looks up one root and fans out to each input domain."""
+def test_consume_checks_delegation_once_and_routes_each_input_domain() -> None:
+    """Check delegation once and route each input domain."""
     result = actionable_delegation()
     items = (
         _parsed(
@@ -114,11 +114,11 @@ def test_consume_looks_up_one_root_and_fans_out_to_each_input_domain() -> None:
     runtime = _consume(result, items)
 
     assert runtime.lookup_calls == [({"profile": "test"}, "example.com")]
-    assert len(runtime.root_results) == 1
-    root_result = runtime.root_results[0]
-    assert root_result.registrable_domain == "example.com"
-    assert root_result.disposition == "actionable"
-    assert root_result.delegation_result is result
+    assert len(runtime.registrable_domain_results) == 1
+    registrable_domain_result = runtime.registrable_domain_results[0]
+    assert registrable_domain_result.registrable_domain == "example.com"
+    assert registrable_domain_result.disposition == "actionable"
+    assert registrable_domain_result.delegation_result is result
 
     assert {request.entry.host for request in runtime.completed_requests} == {
         "www.example.com",
@@ -143,8 +143,8 @@ def test_consume_looks_up_one_root_and_fans_out_to_each_input_domain() -> None:
     ).route_transition.route_code == "host_resolution_to_filtered_skipped"
 
 
-def test_terminal_root_outcome_takes_precedence_over_manual_routing() -> None:
-    """Terminal root outcome takes precedence over manual routing."""
+def test_terminal_delegation_outcome_takes_precedence_over_manual_routing() -> None:
+    """Terminal delegation outcome takes precedence over manual routing."""
     result = review_delegation()
     items = (
         _parsed(
@@ -166,9 +166,9 @@ def test_terminal_root_outcome_takes_precedence_over_manual_routing() -> None:
     assert isinstance(terminal_transition, TerminalRouteTransition)
 
     assert len(runtime.lookup_calls) == 1
-    assert len(runtime.root_results) == 1
-    assert runtime.root_results[0].delegation_result is result
-    assert runtime.root_results[0].disposition == terminal_transition.route
+    assert len(runtime.registrable_domain_results) == 1
+    assert runtime.registrable_domain_results[0].delegation_result is result
+    assert runtime.registrable_domain_results[0].disposition == terminal_transition.route
     assert len(runtime.completed_requests) == len(items)
     assert all(
         request.route_transition == terminal_transition

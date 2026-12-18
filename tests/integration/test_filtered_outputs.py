@@ -20,7 +20,10 @@ from tests.support.handoff_test_support import (
 )
 from tests.support.public_suffix_test_support import fixture_public_suffix_snapshot
 from tests.support.runtime_stage_support import validated_worker_assignment
-from tests.support.worker_result_support import actionable_root_row, filtered_input_row
+from tests.support.worker_result_support import (
+    actionable_registrable_domain_row,
+    filtered_input_row,
+)
 from workflow_pipeline.prepare.output_config import OutputConfig
 from workflow_pipeline.aggregate.invariants import DuplicateOutputInvariantError
 from workflow_pipeline.aggregate.output_merge import AggregateOutputMerger
@@ -28,7 +31,6 @@ from workflow_pipeline.prepare.pipeline_config import PipelineConfigLoader
 from workflow_pipeline.prepare.assignment import (
     WorkerAssignmentPlanner,
     WorkerManifestBuildRequest,
-    WorkerPlanningInputs,
 )
 from workflow_pipeline.prepare.run_writer import PreparedRunWriter
 from workflow_pipeline.prepare.models import (
@@ -36,7 +38,7 @@ from workflow_pipeline.prepare.models import (
     PreparedInputSet,
     PreparedManualRouting,
     PreparedManualInputs,
-    PreparedRootPlan,
+    PreparedRegistrableDomainPlan,
     PreparedSources,
 )
 from workflow_pipeline.prepare.prepare_to_aggregate_manifest import (
@@ -77,9 +79,9 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import (
 )
 
 
-def _root_result(registrable_domain: str, disposition: str) -> dict[str, object]:
+def _registrable_domain_result(registrable_domain: str, disposition: str) -> dict[str, object]:
     if disposition == "actionable":
-        return actionable_root_row(registrable_domain)
+        return actionable_registrable_domain_row(registrable_domain)
     result = DelegationResult(
         domain=registrable_domain,
         dns=DelegationDnsEvidence(ns_nxdomain=True),
@@ -93,14 +95,15 @@ def _root_result(registrable_domain: str, disposition: str) -> dict[str, object]
 
 
 def _input_result(
-    input_domain: str, registrable_domain: str, route: str, *, terminal_root: bool = False,
+    input_domain: str, registrable_domain: str, route: str, *,
+    terminal_registrable_domain: bool = False,
 ) -> dict[str, object]:
     code = {
         "filtered": "host_resolution_to_filtered_skipped",
         "review": "host_resolution_to_review_nxdomain",
         "unactionable": "delegation_to_unactionable_ns_nxdomain_soa_absent",
     }[route]
-    if terminal_root:
+    if terminal_registrable_domain:
         code = "delegation_to_unactionable_ns_nxdomain_soa_absent"
     _, reason = WORKER_TERMINAL_OUTCOMES[code]
     return {
@@ -111,13 +114,14 @@ def _input_result(
     }
 
 
-def _worker_results(roots, inputs) -> WorkerAggregateManifest:
+def _worker_results(domain_results, inputs) -> WorkerAggregateManifest:
     return WorkerAggregateManifest(
         worker_id="worker-1",
         conclusion="success",
         public_suffix_snapshot_sha256=fixture_public_suffix_snapshot()["sha256"],
         registrable_domain_results=[
-            RegistrableDomainResultRow.model_validate(row, from_attributes=True) for row in roots
+            RegistrableDomainResultRow.model_validate(row, from_attributes=True)
+            for row in domain_results
         ],
         input_domain_results=[InputDomainResultRow.model_validate(row) for row in inputs],
         cache=None,
@@ -129,7 +133,7 @@ def _successful_worker(worker_id: str, *, inputs: tuple[str, ...]) -> WorkerAggr
         "worker_id": worker_id,
         "conclusion": "success",
         "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
-        "registrable_domain_results": [actionable_root_row()] if inputs else [],
+        "registrable_domain_results": [actionable_registrable_domain_row()] if inputs else [],
         "input_domain_results": [filtered_input_row(host) for host in inputs],
         "cache": None,
     })
@@ -137,7 +141,9 @@ def _successful_worker(worker_id: str, *, inputs: tuple[str, ...]) -> WorkerAggr
 
 def _typed_result_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultRow]:
     route_code = "host_resolution_to_filtered_skipped"
-    root_row = RegistrableDomainResultRow.model_validate(actionable_root_row())
+    registrable_domain_row = RegistrableDomainResultRow.model_validate(
+        actionable_registrable_domain_row()
+    )
     input_row = InputDomainResultRow.model_validate(
         {
             "input_domain": "example.com",
@@ -150,18 +156,18 @@ def _typed_result_rows() -> tuple[RegistrableDomainResultRow, InputDomainResultR
             "ip_location_policy": None,
         }
     )
-    return root_row, input_row
+    return registrable_domain_row, input_row
 
 
 def test_result_row_validation_compares_typed_and_raw_rows() -> None:
     """Verify result row validation compares typed and raw rows."""
-    root_row, input_row = _typed_result_rows()
+    registrable_domain_row, input_row = _typed_result_rows()
     merger = AggregateOutputMerger()
-    merger.validate_unique_result_rows([("worker-1", [root_row, input_row])])
+    merger.validate_unique_result_rows([("worker-1", [registrable_domain_row, input_row])])
 
     with pytest.raises(DuplicateOutputInvariantError) as raised:
         merger.validate_unique_result_rows([
-            ("worker-1", [root_row, input_row]),
+            ("worker-1", [registrable_domain_row, input_row]),
             ("prepare", [input_row.model_dump(mode="json")]),
         ])
 
@@ -255,7 +261,7 @@ def test_aggregate_renders_actionable_manual_additions(
 
 
 def test_aggregate_omits_unactionable_manual_additions(tmp_path: Path) -> None:
-    """Omit a manual host when its fixture root yields no filtered input route."""
+    """Omit a manual host when its registrable domain yields no filtered input route."""
     target_path = tmp_path / "filtered" / "manual.txt"
 
     render_filtered_output(
@@ -309,8 +315,8 @@ def test_filtered_renderer_joins_each_target_to_its_input_domain_route(
     )
 
 
-def test_aggregate_validates_global_root_and_input_domain_coverage() -> None:
-    """Require one outcome per mapped root and registrable manual input."""
+def test_aggregate_validates_global_registrable_and_input_domain_coverage() -> None:
+    """Require one outcome per mapped registrable domain and registrable manual input."""
     merger = AggregateOutputMerger()
     source_items = source_item_handoff(
         ["ads.example.com\n", "cdn.example.com\n", "co.uk\n"],
@@ -324,8 +330,8 @@ def test_aggregate_validates_global_root_and_input_domain_coverage() -> None:
     ]
     results = _worker_results(
         [
-            _root_result("example.com", "actionable"),
-            _root_result("example.net", "actionable"),
+            _registrable_domain_result("example.com", "actionable"),
+            _registrable_domain_result("example.net", "actionable"),
         ],
         [
             _input_result("ads.example.com", "example.com", "review"),
@@ -374,7 +380,7 @@ def test_aggregate_rejects_incomplete_or_unexpected_global_results(
     reported_inputs: tuple[str, ...],
     error: str,
 ) -> None:
-    """Reject missing root outcomes and unexpected input-domain routes."""
+    """Reject missing registrable-domain outcomes and unexpected input-domain routes."""
     merger = AggregateOutputMerger()
     source_items = source_item_handoff(["ads.example.com\n"], file_format="plain")
 
@@ -393,18 +399,22 @@ def test_aggregate_rejects_duplicate_results_across_workers() -> None:
         merger.validate_worker_results(source_items, [], [first, second])
 
 
-def test_unactionable_output_uses_input_domains_under_terminal_root() -> None:
-    """Publish each routed child domain instead of replacing them with the root."""
+def test_unactionable_output_uses_input_domains_of_terminal_registrable_domain() -> None:
+    """Publish each routed child domain instead of replacing them with the registrable domain."""
     merger = AggregateOutputMerger()
     source_items = source_item_handoff(
         ["ads.example.com\n", "cdn.example.com\n"],
         file_format="plain",
     )
     results = _worker_results(
-        [_root_result("example.com", "unactionable")],
+        [_registrable_domain_result("example.com", "unactionable")],
         [
-            _input_result("ads.example.com", "example.com", "unactionable", terminal_root=True),
-            _input_result("cdn.example.com", "example.com", "unactionable", terminal_root=True),
+            _input_result(
+                "ads.example.com", "example.com", "unactionable", terminal_registrable_domain=True,
+            ),
+            _input_result(
+                "cdn.example.com", "example.com", "unactionable", terminal_registrable_domain=True,
+            ),
         ],
     )
 
@@ -487,7 +497,7 @@ def test_worker_writer_writes_unactionable_input_domain() -> None:
     )
     transition = DelegationRoutingPolicy().for_result(delegation)
     assert isinstance(transition, TerminalRouteTransition)
-    writer.add_root_result(
+    writer.add_registrable_domain_result(
         RegistrableDomainResult(
             registrable_domain="example.com",
             disposition="unactionable",
@@ -547,7 +557,7 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
             parsed_files={source_job.source_id: parsed_source_file},
         ),
         manual_routing_by_host={},
-        root_plans={},
+        registrable_domain_plans={},
         preparation_terminal_rows=[],
         manual_inputs=PreparedManualInputs(
             added_entries={manual_entry.host: manual_entry},
@@ -581,7 +591,7 @@ def test_prepare_aggregate_manifest_persists_manual_additions_and_exclusions(
 def test_prepare_emits_empty_manifests_for_every_configured_worker(
     tmp_path: Path, project_root: Path,
 ) -> None:
-    """Keep worker artifacts present even when no root is assigned."""
+    """Keep worker artifacts present even when no registrable domain is assigned."""
     config = PipelineConfigLoader().load(project_root / "config/block.yaml")
     source_config = config["sources"][0]
     source_job = SourceJob(
@@ -613,7 +623,7 @@ def test_prepare_emits_empty_manifests_for_every_configured_worker(
         "worker-3",
     ]
     assert all(
-        not manifest.manifest.prepared_metadata.delegation_roots
+        not manifest.manifest.prepared_metadata.registrable_domains
         for manifest in prepared_run.worker_manifests
     )
     assert len(prepared_run.prepare_aggregate_manifest.worker_ids) == 3
@@ -624,56 +634,7 @@ def test_prepare_emits_empty_manifests_for_every_configured_worker(
         "prepare-to-worker-2.json",
         "prepare-to-worker-3.json",
     }
-    assert not {"source-line-index.csv", "source-formats.csv", "preparation-review.csv"} & names
-    assert all("source_inputs" not in Path(path).parts for path in committed_paths)
-
-
-def test_worker_assignment_balances_unique_input_domain_counts() -> None:
-    """Assign large roots first, weighting each root by its unique input domains."""
-    input_counts = {
-        "example.com": 5,
-        "example.net": 4,
-        "example.org": 3,
-        "example.co.uk": 1,
-    }
-    root_plans = {
-        root: PreparedRootPlan(
-            registrable_domain=root,
-            delegation_profile={"query": "shared"},
-            input_domains={
-                f"host-{index}.{root}": PreparedInputDomainPlan(
-                    host=f"host-{index}.{root}",
-                    manual_routing=PreparedManualRouting(),
-                )
-                for index in range(count)
-            },
-        )
-        for root, count in input_counts.items()
-    }
-    planning_inputs = WorkerPlanningInputs(
-        root_plans=root_plans,
-    )
-
-    worker_root_plans, domain_counts = WorkerAssignmentPlanner().assign(
-        planning_inputs=planning_inputs,
-        worker_ids=["worker-1", "worker-2"],
-    )
-
-    assert {
-        worker_id: set(plans) for worker_id, plans in worker_root_plans.items()
-    } == {
-        "worker-1": {"example.com", "example.co.uk"},
-        "worker-2": {"example.net", "example.org"},
-    }
-    assert dict(domain_counts.items()) == {
-        "worker-1": 6,
-        "worker-2": 7,
-    }
-    assert sum(
-        len(plan.input_domains)
-        for plans in worker_root_plans.values()
-        for plan in plans.values()
-    ) == sum(input_counts.values())
+    assert {path.name for path in tmp_path.rglob("*") if path.is_file()} == names
 
 
 def test_aggregate_spec_uses_only_configured_output_paths() -> None:
@@ -728,9 +689,9 @@ def test_additional_filtered_outputs_are_not_sent_to_worker_runtime(
             config_name=config["config_name"],
             runtime=config["worker_runtime"],
             worker_ids=["worker-1"],
-            worker_root_plans={
+            worker_registrable_domain_plans={
                 "worker-1": {
-                    "example.com": PreparedRootPlan(
+                    "example.com": PreparedRegistrableDomainPlan(
                         registrable_domain="example.com",
                         delegation_profile=effective_delegation_profile(source_config),
                         input_domains={

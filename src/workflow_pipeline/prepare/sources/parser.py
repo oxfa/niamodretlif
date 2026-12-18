@@ -845,7 +845,7 @@ class DomainListParser:
                 )
 
     def matches_plain_target(self, host: str, registrable_domain: str | None) -> bool:
-        """Check that a plain source item reproduces the supplied host and root."""
+        """Check that a plain source item reproduces the supplied host and registrable domain."""
         item = self.parse_source_item(host, file_format=InputFileFormat.PLAIN)
         if item is None or item.error_reason is not None or len(item.targets) != 1:
             return False

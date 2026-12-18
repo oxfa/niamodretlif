@@ -44,8 +44,8 @@ def _parsed(
     )
 
 
-def test_manual_selection_does_not_override_root_review_outcome() -> None:
-    """Manual selection does not override root review outcome."""
+def test_manual_selection_does_not_override_delegation_review_outcome() -> None:
+    """Manual selection does not override delegation review outcome."""
     runtime = capture_completed_runtime()
     stage = DelegationStage(runtime)
     result = review_delegation()
@@ -68,8 +68,8 @@ def test_manual_selection_does_not_override_root_review_outcome() -> None:
     )
 
 
-def test_manual_addition_does_not_override_root_review_outcome() -> None:
-    """Manual addition does not override root review outcome."""
+def test_manual_addition_does_not_override_delegation_review_outcome() -> None:
+    """Manual addition does not override delegation review outcome."""
     runtime = capture_completed_runtime()
     stage = DelegationStage(runtime)
     result = review_delegation()
@@ -86,8 +86,8 @@ def test_manual_addition_does_not_override_root_review_outcome() -> None:
     )
 
 
-def test_manual_routes_apply_after_actionable_root_outcome() -> None:
-    """Manual routes apply after actionable root outcome."""
+def test_manual_routes_apply_after_actionable_delegation_outcome() -> None:
+    """Manual routes apply after actionable delegation outcome."""
     runtime = capture_completed_runtime()
     stage = DelegationStage(runtime)
     queue_bundle = RuntimeQueueSet.create()

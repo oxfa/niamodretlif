@@ -24,7 +24,7 @@ from workflow_pipeline.prepare.models import (
     PreparedInputSet,
     PreparedManualInputs,
     PreparedManualRouting,
-    PreparedRootPlan,
+    PreparedRegistrableDomainPlan,
     PreparedSources,
 )
 from workflow_pipeline.prepare.outcomes import PREPARE_ROUTE_REASONS
@@ -165,7 +165,7 @@ class PreparationPlanner:
 
         self._append_missing_manually_selected_rows(state)
 
-        root_plans = self.plan_roots(
+        registrable_domain_plans = self.plan_registrable_domains(
             source_jobs_by_id=state.source_jobs_by_id,
             entries_by_host=state.collections.entries_by_host,
             source_ids_by_host=state.collections.source_ids_by_host,
@@ -184,7 +184,7 @@ class PreparationPlanner:
                 parsed_files=dict(state.collections.parse_progress.files),
             ),
             manual_routing_by_host=dict(state.collections.manual_routing_by_host),
-            root_plans=root_plans,
+            registrable_domain_plans=registrable_domain_plans,
             preparation_terminal_rows=state.collections.terminal_rows,
             manual_inputs=PreparedManualInputs(
                 added_entries=dict(state.manual_inputs.manually_added_entries),
@@ -309,22 +309,22 @@ class PreparationPlanner:
                 )
             )
 
-    def plan_roots(
+    def plan_registrable_domains(
         self,
         *,
         source_jobs_by_id: dict[str, SourceJob],
         entries_by_host: dict[str, DomainEntry],
         source_ids_by_host: Mapping[str, Collection[str]],
         manual_routing_by_host: dict[str, PreparedManualRouting],
-    ) -> dict[str, PreparedRootPlan]:
-        """Group prepared entries by root and resolve their effective profiles."""
-        root_entries: dict[str, dict[str, DomainEntry]] = defaultdict(dict)
+    ) -> dict[str, PreparedRegistrableDomainPlan]:
+        """Group prepared entries by registrable domain and resolve their effective profiles."""
+        entries_by_registrable_domain: dict[str, dict[str, DomainEntry]] = defaultdict(dict)
         for host, entry in entries_by_host.items():
             if entry.registrable_domain:
-                root_entries[entry.registrable_domain][host] = entry
+                entries_by_registrable_domain[entry.registrable_domain][host] = entry
 
-        root_plans: dict[str, PreparedRootPlan] = {}
-        for root, entries in sorted(root_entries.items()):
+        registrable_domain_plans: dict[str, PreparedRegistrableDomainPlan] = {}
+        for registrable_domain, entries in sorted(entries_by_registrable_domain.items()):
             delegation_sources = {
                 source_id
                 for host in entries
@@ -339,25 +339,25 @@ class PreparationPlanner:
                     )
                 )
             }
-            delegation = _root_delegation_profile(
-                root, delegation_sources, source_jobs_by_id
+            delegation = _registrable_domain_delegation_profile(
+                registrable_domain, delegation_sources, source_jobs_by_id
             )
-            root_plans[root] = PreparedRootPlan(
-                registrable_domain=root,
+            registrable_domain_plans[registrable_domain] = PreparedRegistrableDomainPlan(
+                registrable_domain=registrable_domain,
                 delegation_profile=delegation,
                 input_domains=_plan_input_domains(
-                    root,
+                    registrable_domain,
                     entries,
                     source_jobs_by_id,
                     source_ids_by_host,
                     manual_routing_by_host,
                 ),
             )
-        return root_plans
+        return registrable_domain_plans
 
 
 def _plan_input_domains(
-    root: str,
+    registrable_domain: str,
     entries: Mapping[str, DomainEntry],
     source_jobs_by_id: Mapping[str, SourceJob],
     source_ids_by_host: Mapping[str, Collection[str]],
@@ -373,7 +373,7 @@ def _plan_input_domains(
                 for source_id in sorted(source_ids_by_host.get(host, ()))
             }
             host_profile, ip_profile = _effective_domain_profiles(
-                root, host, source_configs
+                registrable_domain, host, source_configs
             )
         input_domains[host] = PreparedInputDomainPlan(
             host=entry.host,
@@ -382,7 +382,7 @@ def _plan_input_domains(
             ip_location_profile=ip_profile,
         )
     validate_host_resolution_cache_ttls(
-        root,
+        registrable_domain,
         {
             host: work.host_resolution_profile
             for host, work in input_domains.items()
@@ -392,8 +392,8 @@ def _plan_input_domains(
     return input_domains
 
 
-def _root_delegation_profile(
-    root: str, source_ids: set[str], source_jobs: Mapping[str, SourceJob]
+def _registrable_domain_delegation_profile(
+    registrable_domain: str, source_ids: set[str], source_jobs: Mapping[str, SourceJob]
 ) -> dict[str, Any]:
     profiles = {
         source_id: effective_delegation_profile(source_jobs[source_id].config)
@@ -401,7 +401,7 @@ def _root_delegation_profile(
     }
     if not profiles:
         raise ValueError(
-            f"registrable domain {root!r} has no effective delegation profile"
+            f"registrable domain {registrable_domain!r} has no effective delegation profile"
         )
     if (
         len(
@@ -410,16 +410,18 @@ def _root_delegation_profile(
         > 1
     ):
         raise ValueError(
-            f"registrable domain {root!r} appears in sources with different "
+            f"registrable domain {registrable_domain!r} appears in sources with different "
             f"delegation cache TTLs: {', '.join(profiles)}"
         )
     if len({_profile_key(profile) for profile in profiles.values()}) > 1:
-        raise ValueError(conflicting_delegation_behavior_message(root, profiles))
+        raise ValueError(
+            conflicting_delegation_behavior_message(registrable_domain, profiles)
+        )
     return next(iter(profiles.values()))
 
 
 def _effective_domain_profiles(
-    root: str, host: str, source_configs: dict[str, dict[str, Any]]
+    registrable_domain: str, host: str, source_configs: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     if not source_configs:
         raise ValueError(f"ordinary input domain {host!r} has no source profile")
@@ -430,7 +432,7 @@ def _effective_domain_profiles(
     }
     if len(host_enabled) > 1:
         raise _domain_profile_conflict(
-            root, host, source_ids, "different host-resolution enablement"
+            registrable_domain, host, source_ids, "different host-resolution enablement"
         )
     if True not in host_enabled:
         return None, None
@@ -439,11 +441,11 @@ def _effective_domain_profiles(
     ]
     if len({_profile_key(p["cache_ttl_days"]) for p in host_profiles}) > 1:
         raise _domain_profile_conflict(
-            root, host, source_ids, "different host-resolution cache TTLs"
+            registrable_domain, host, source_ids, "different host-resolution cache TTLs"
         )
     comparable = (
         host_profiles
-        if host == root
+        if host == registrable_domain
         else [
             {
                 key: value
@@ -455,13 +457,13 @@ def _effective_domain_profiles(
     )
     if len({_profile_key(profile) for profile in comparable}) > 1:
         raise _domain_profile_conflict(
-            root, host, source_ids, "different effective host-resolution profile"
+            registrable_domain, host, source_ids, "different effective host-resolution profile"
         )
-    return host_profiles[0], _effective_ip_profile(root, host, source_configs)
+    return host_profiles[0], _effective_ip_profile(registrable_domain, host, source_configs)
 
 
 def _effective_ip_profile(
-    root: str, host: str, source_configs: dict[str, dict[str, Any]]
+    registrable_domain: str, host: str, source_configs: dict[str, dict[str, Any]]
 ) -> dict[str, Any] | None:
     ip_enabled = {
         bool(source["ip_location"].get("enabled", False))
@@ -469,7 +471,7 @@ def _effective_ip_profile(
     }
     if len(ip_enabled) > 1:
         raise _domain_profile_conflict(
-            root, host, tuple(source_configs), "different IP-location enablement"
+            registrable_domain, host, tuple(source_configs), "different IP-location enablement"
         )
     if True not in ip_enabled:
         return None
@@ -478,7 +480,10 @@ def _effective_ip_profile(
     ]
     if len({_profile_key(profile) for profile in profiles}) > 1:
         raise _domain_profile_conflict(
-            root, host, tuple(source_configs), "different effective IP-location profile"
+            registrable_domain,
+            host,
+            tuple(source_configs),
+            "different effective IP-location profile",
         )
     return profiles[0]
 

@@ -533,11 +533,11 @@ def _validate_target_association(association: Any, item_id: str) -> int:
         or not isinstance(association["excluded_from_sources"], bool)
     ):
         raise ValueError("source-item target association has invalid values")
-    root = association["registrable_domain"]
+    registrable_domain = association["registrable_domain"]
     error = association["error_reason"]
-    if root is not None and not _is_nonempty_string(root):
+    if registrable_domain is not None and not _is_nonempty_string(registrable_domain):
         raise ValueError("source-item target association has invalid values")
-    if error is not None and (not _is_nonempty_string(error) or root is not None):
+    if error is not None and (not _is_nonempty_string(error) or registrable_domain is not None):
         raise ValueError("source-item target association has invalid values")
     return ordinal
 

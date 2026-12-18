@@ -27,13 +27,13 @@ prepare:
   manual_inputs:
     # Paths are relative to the working directory. Omit unused categories.
     # Registrable manually_selected_for_filtered and manually_added entries use the
-    # shared registrable-domain DNS result. A root review or unactionable outcome
-    # takes precedence; an actionable root lets these manual routes bypass host
-    # resolution and IP location. An unmatched selected entry remains a
+    # shared registrable-domain delegation result. Review and unactionable
+    # outcomes take precedence. An actionable result lets these manual routes
+    # bypass host resolution and IP location. An unmatched selected entry remains a
     # prepare-owned review row. A PSL-valid source target or manual addition with no
     # registrable domain has no worker route and remains eligible for
     # format-specific filtered output. An unmatched manually_added registrable
-    # domain requires all enabled sources to share its root DNS behavior.
+    # domain requires all enabled sources to share its delegation settings.
     # manually_excluded_from_sources is target-based source subtraction: source
     # entries whose parsed normalized target matches an operator entry are removed
     # before worker assignments and valid source-item mappings; non-matches are
@@ -47,12 +47,12 @@ prepare:
       request_timeout: 30.0
 
 # Worker results contain one registrable-domain DNS outcome and one final route
-# per input domain. Root review or unactionable outcomes fan out to the root's
-# input domains. For an actionable root, ordinary domains use their effective
+# per input domain. Review and unactionable delegation outcomes apply to all
+# associated input domains. With an actionable result, ordinary inputs use their effective
 # host-resolution and IP-location settings; disabled host resolution routes to
 # filtered, while manual additions/selections bypass both stages. Duplicate
 # input domains are assigned once after route-relevant profiles are checked:
-# root DNS settings must agree under a root, while host/IP settings need agree
+# delegation settings must agree for a shared registrable domain. Host/IP settings need to agree
 # only for repeated ordinary domains that reach those stages. Source identity
 # and source membership stay in aggregate source-item mappings and are not sent
 # to workers or published in the merged review output.
@@ -161,9 +161,8 @@ worker:
       # runtime defaults it to true when ip_location.enabled=true and false otherwise.
       # Timeout/SERVFAIL use this stage-specific retry budget and are not cached
       # after retry exhaustion. Resolve the input domain itself. When it equals
-      # its registrable root, also resolve www.<root> if
-      # resolve_www_for_registrable_domain is true; a specific subdomain input
-      # resolves only itself.
+      # its registrable domain, also resolve the www subdomain if
+      # resolve_www_for_registrable_domain is true.
     host_resolution:
       # Cache retention, in days, for stable exact-host host_resolution results.
       # CNAME aliases are followed before the final outcome is chosen. Transient
@@ -222,9 +221,9 @@ worker:
 
   runtime:
     # stage_concurrency controls async consumer counts per processing stage in
-    # each worker job. Delegation consumes registrable-domain root work and fans
-    # results out to input-domain rows; host_resolution and IP-location operate
-    # on each original input domain.
+    # each worker job. Delegation checks each registrable domain and shares the
+    # result across its input domains. Host resolution and IP location operate
+    # on individual input domains.
     # Delegation and enabled host_resolution stages can adapt between minimums
     # and caps. Scale-up requires backlog, sustained DNS/in-flight work, and
     # usable provider capacity; one pressured provider does not by itself block

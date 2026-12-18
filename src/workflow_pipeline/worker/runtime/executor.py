@@ -424,17 +424,17 @@ class PipelineExecutor:
         )
         self._dns_executors.close()
 
-    async def lookup_delegation_root(
+    async def lookup_delegation(
         self, delegation_profile: Mapping[str, Any], registrable_domain: str
     ) -> DelegationResult:
-        """Run or join one root-level delegation lookup."""
+        """Run or join a delegation lookup for a registrable domain."""
         checker = self._resources.dns_factory.build_delegation(delegation_profile)
         resolver_key = checker.delegation_resolver_key()
         task_key = (registrable_domain, resolver_key)
         task = self._delegation_tasks.get(task_key)
         if task is None:
             task = asyncio.create_task(
-                self._lookup_delegation_root_once(
+                self._lookup_delegation_once(
                     checker=checker,
                     registrable_domain=registrable_domain,
                     resolver_key=resolver_key,
@@ -450,7 +450,7 @@ class PipelineExecutor:
             if task.done() and self._delegation_tasks.get(task_key) is task:
                 self._delegation_tasks.pop(task_key, None)
 
-    async def _lookup_delegation_root_once(
+    async def _lookup_delegation_once(
         self,
         *,
         checker: DelegationChecker,
@@ -458,8 +458,8 @@ class PipelineExecutor:
         resolver_key: str,
         cache_ttl_days: Mapping[str, int],
     ) -> DelegationResult:
-        """Run or cache-read one root-level delegation lookup."""
-        return await self._lookup_services.dns_cache.lookup_delegation_root_once(
+        """Look up delegation for a registrable domain, using the cache when available."""
+        return await self._lookup_services.dns_cache.lookup_delegation_once(
             checker=checker,
             registrable_domain=registrable_domain,
             resolver_key=resolver_key,
@@ -469,14 +469,14 @@ class PipelineExecutor:
     async def lookup_host_resolution(
         self, parsed: ParsedInputDomain
     ) -> tuple[HostResolutionResult, list[HostResolutionResult]]:
-        """Resolve the input itself and, for a root input, its selected www name."""
+        """Resolve the input domain and its www name when configured."""
         host_profile = parsed.host_resolution_profile
         if host_profile is None:
             raise ValueError(f"host resolution is disabled for {parsed.entry.host!r}")
         checker = self._resources.dns_factory.build_host_resolution(host_profile)
         if parsed.entry.registrable_domain is None:
             raise ValueError(
-                f"host resolution requires a registrable root: {parsed.entry.host!r}"
+                f"host resolution requires a registrable domain: {parsed.entry.host!r}"
             )
         hosts = selected_host_resolution_names(
             input_domain=parsed.entry.host,
@@ -516,7 +516,7 @@ class PipelineExecutor:
             host_resolution_result=host_resolution_result,
         )
 
-    async def put_root_result(
+    async def put_registrable_domain_result(
         self,
         queue_bundle: RuntimeQueueSet,
         result: RegistrableDomainResult,
@@ -549,9 +549,9 @@ class PipelineExecutor:
         await IpLocationStage(self).consume(queue_bundle)
 
     def log_delegation_fanout(self, registrable_domain: str, item_count: int) -> None:
-        """Log the host fanout size for one root-owned delegation result."""
+        """Log how many input domains share a delegation result."""
         logger.debug(
-            "Async pipeline delegation root fanout root=%s host_items=%d",
+            "Async pipeline delegation fanout registrable_domain=%s host_items=%d",
             registrable_domain,
             item_count,
         )
@@ -564,7 +564,7 @@ class PipelineExecutor:
                 if result is None:
                     return
                 if isinstance(result, RegistrableDomainResult):
-                    self._resources.writer.add_root_result(result)
+                    self._resources.writer.add_registrable_domain_result(result)
                 else:
                     self._resources.writer.add(result)
             finally:
@@ -573,15 +573,16 @@ class PipelineExecutor:
     async def _load_delegation_input(
         self, queue_bundle: RuntimeQueueSet, *, send_sentinels: bool = True
     ) -> None:
-        """Seed root-level delegation input from the canonical worker manifest."""
-        root_work_items = self._loader.delegation_work_items()
-        host_item_count = sum(len(work_item.items) for work_item in root_work_items)
+        """Enqueue assigned registrable domains for delegation."""
+        work_items = self._loader.delegation_work_items()
+        host_item_count = sum(len(work_item.items) for work_item in work_items)
         logger.debug(
-            "Async pipeline loader enqueueing delegation roots=%d input_domains=%d",
-            len(root_work_items),
+            "Async pipeline loader enqueueing registrable_domains=%d "
+            "input_domains=%d for delegation",
+            len(work_items),
             host_item_count,
         )
-        for work_item in root_work_items:
+        for work_item in work_items:
             await queue_bundle.delegation_input.put(work_item)
         if send_sentinels:
             for _ in range(self.stage_concurrency.delegation):

@@ -29,21 +29,21 @@ from workflow_pipeline.worker.runtime.results import (
 
 
 def validated_worker_assignment(
-    domains_by_root: dict[str, set[str]],
+    domains_by_registrable_domain: dict[str, set[str]],
 ) -> PreparedRuntimeMetadata:
-    """Build a root-only fixture through Prepare's assignment validation."""
+    """Build a registrable-domain assignment fixture through Prepare's assignment validation."""
     settings = WorkerSourceSettings().effective_payload(source_id="fixture")
     return PreparedRuntimeMetadata.model_validate(
         {
             "profiles": {
                 "delegation": [effective_delegation_profile(settings)]
-                if domains_by_root
+                if domains_by_registrable_domain
                 else [],
                 "host_resolution": [],
                 "ip_location": [],
             },
-            "delegation_roots": {
-                root: {
+            "registrable_domains": {
+                registrable_domain: {
                     "delegation_profile_id": 0,
                     "input_domains": {
                         host: {
@@ -55,7 +55,7 @@ def validated_worker_assignment(
                         for host in sorted(hosts)
                     },
                 }
-                for root, hosts in domains_by_root.items()
+                for registrable_domain, hosts in domains_by_registrable_domain.items()
             },
         }
     )
@@ -105,9 +105,9 @@ def review_delegation() -> DelegationResult:
 
 
 def collect_filtered_worker_result(writer: WorkerResultCollector, host: str) -> None:
-    """Record an actionable root, its filtered input result, in the collector."""
+    """Record an actionable registrable domain and its filtered input result."""
     delegation = actionable_delegation()
-    writer.add_root_result(
+    writer.add_registrable_domain_result(
         RegistrableDomainResult(
             registrable_domain=delegation.domain,
             disposition="actionable",

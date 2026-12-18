@@ -78,14 +78,14 @@ def discover_dns_capacity_groups(
     """Discover adaptive DNS capacity groups from assigned effective profiles."""
     delegation_groups: set[DNSStageCapacityGroup] = set()
     host_resolution_groups: set[DNSStageCapacityGroup] = set()
-    for root_work in loader.delegation_work_items():
+    for domain_work in loader.delegation_work_items():
         dns_config = RuntimeDNSCheckerFactory.config_for_delegation_profile(
-            root_work.delegation_profile
+            domain_work.delegation_profile
         )
         delegation_groups.update(
             _stage_capacity_groups(delegation_stage_dns_profile(dns_config))
         )
-        for input_domain in root_work.items:
+        for input_domain in domain_work.items:
             host_profile = input_domain.host_resolution_profile
             if host_profile is None:
                 continue
