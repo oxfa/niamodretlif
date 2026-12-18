@@ -227,7 +227,7 @@ def test_prepare_diagnostics_have_their_own_best_effort_upload(project_root):
 
 
 @pytest.mark.parametrize("invalid_payload", [
-    {"run_id": "another-run"},
+    {"unexpected": "field"},
     {"config_name": "../block"},
     {"config_name": None},
     {"output": {}},

@@ -37,13 +37,18 @@ def test_terminal_failure_requires_the_public_suffix_digest(tmp_path):
         load_worker_aggregate_manifest(handoff, worker_id="worker-1")
 
 
-@pytest.mark.parametrize("changes", [
-    {"worker_id": "worker-2"}, {"run_id": "other"}, {"extra": "field"},
-    {"failure_reason": " "}, {"cache": None},
-])
-def test_terminal_failure_rejects_invalid_documents(tmp_path, changes):
+@pytest.mark.parametrize(
+    ("changes", "diagnostic"),
+    [
+        ({"worker_id": "worker-2"}, "worker result identity mismatch"),
+        ({"unexpected": "field"}, "Extra inputs are not permitted"),
+        ({"failure_reason": " "}, "requires only its identity, PSL digest and failure reason"),
+        ({"cache": None}, "requires only its identity, PSL digest and failure reason"),
+    ],
+)
+def test_terminal_failure_rejects_invalid_documents(tmp_path, changes, diagnostic):
     """Verify terminal failure rejects invalid documents."""
     handoff = tmp_path / "result.json"
     handoff.write_text(_failure(**changes), encoding="utf-8")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=diagnostic):
         load_worker_aggregate_manifest(handoff, worker_id="worker-1")

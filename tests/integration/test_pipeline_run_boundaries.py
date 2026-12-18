@@ -23,7 +23,7 @@ from workflow_pipeline.worker.worker_to_aggregate_manifest import InputDomainRes
 
 
 def test_stage_cli_exposes_stage_commands(capsys: pytest.CaptureFixture[str]) -> None:
-    """Check the advertised stage commands and their long options."""
+    """Check the available stage commands and their options."""
     parser = build_parser()
     help_text = parser.format_help()
     metavar = re.search(r"\{([^}]+)\}", help_text)
@@ -51,50 +51,6 @@ def test_stage_cli_exposes_stage_commands(capsys: pytest.CaptureFixture[str]) ->
         assert set(re.findall(r"--[\w-]+", usage)) == options, command
 
 
-@pytest.mark.parametrize(("command", "retired"), [
-    ("prepare", ("--run-id", "1")),
-    ("prepare", ("--run-attempt", "1")),
-    ("prepare", ("--assignments-dir", "assignments")),
-    ("prepare", ("--worker-ids-json", '["worker-01"]')),
-    ("worker", ("--assignment", "assigned.json")),
-    ("worker", ("--work-dir", "scratch")),
-    ("worker", ("--baseline-cache", "baseline.sqlite3")),
-    ("aggregate", ("--worker-results-dir", "results")),
-    ("aggregate", ("--worker-ids-json", '["worker-01"]')),
-    ("prepare", ("--handoff-output", "prepared.json")),
-    ("worker", ("--result-output", "result.json")),
-    ("worker", ("--worker-id", "worker-01")),
-    ("worker", ("--config-name", "direct")),
-    ("aggregate", ("--prepare-handoff", "prepared.json")),
-    ("aggregate", ("--config-name", "direct")),
-    ("aggregate", ("--output-root", "output")),
-    ("aggregate", ("--cache-output", "cache.sqlite3")),
-    ("aggregate", ("--merged-worker-cache", "cache.sqlite3")),
-    ("aggregate", ("--audit-output", "audit.jsonl")),
-    ("aggregate", ("--failure-marker", "failure.json")),
-])
-def test_stage_cli_rejects_retired_arguments(command, retired, capsys) -> None:
-    """Verify stage CLI rejects retired arguments."""
-    args = {
-        "prepare": [
-            "--config", "direct.yaml", "--prepare-to-aggregate-handoff", "prepared.json",
-            "--prepare-to-worker-handoffs-dir", "assignments", "--worker-count", "1",
-        ],
-        "worker": [
-            "--prepare-to-worker-handoff", "assignment.json",
-            "--worker-to-aggregate-handoff", "terminal.json", "--worker-cache", "worker.sqlite3",
-        ],
-        "aggregate": [
-            "--prepare-to-aggregate-handoff", "prepared.json", "--worker-handoffs-dir", "results",
-            "--publish-output-dir", "output", "--merged-worker-cache-path", "cache.sqlite3",
-        ],
-    }
-    with pytest.raises(SystemExit) as error:
-        build_parser().parse_args([command, *args[command], *retired])
-    assert error.value.code == 2
-    assert f"unrecognized arguments: {retired[0]}" in capsys.readouterr().err
-
-
 def test_workflow_keeps_stage_commands_at_their_entry_point(project_root: Path) -> None:
     """Verify workflow keeps stage commands at their entry point."""
     workflow = project_root / ".github/workflows/_run-pipeline.yml"
@@ -107,7 +63,7 @@ def test_workflow_keeps_stage_commands_at_their_entry_point(project_root: Path) 
     assert jobs.keys() == commands.keys()
     for job, details in jobs.items():
         scripts = "\n".join(step.get("run", "") for step in details.get("steps", []))
-        assert re.findall(r"\./src/pipeline_run\.py (\S+)", scripts) == [commands[job]]
+        assert re.findall(r"(?<![\w.-])pipeline_run\.py[ \t]+(\S+)", scripts) == [commands[job]]
 
 
 def test_source_identity_rules_live_with_prepare() -> None:
@@ -347,8 +303,8 @@ def test_inline_settings_validation(
     prepare = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["prepare_run"]
     step = next(step for step in prepare["steps"] if step.get("id") == "validate")
     assert step["shell"] == "bash"
+    assert step["env"].keys() == {"WORKER_COUNT", "LAST_WORKER_SLOT"}
     assert step["env"]["WORKER_COUNT"] == "${{ inputs.worker_count }}"
-    assert "MAX_PARALLEL_WORKERS_DEFAULT" not in step["env"]
     output = tmp_path / "workflow-output"
     result = subprocess.run(
         ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],

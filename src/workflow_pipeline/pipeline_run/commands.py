@@ -21,6 +21,7 @@ from workflow_pipeline.worker.runtime.runner import WorkerRunRequest, run_worker
 
 
 def _handle_prepare(args: argparse.Namespace) -> int:
+    configure_process_logging("info")
     worker_ids = default_worker_ids(args.worker_count)
     assignment_paths, aggregate_handoff_path = PreparedRunWriter().prepare_run(
         config_path=args.config,

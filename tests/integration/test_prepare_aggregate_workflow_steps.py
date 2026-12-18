@@ -215,7 +215,6 @@ def test_prepare_takes_the_count_and_supplies_the_matrix_roster(jobs: dict[str, 
     )
     script = steps["prepare_handoffs"]["run"]
     assert '--worker-count "$WORKER_COUNT"' in script
-    assert "--run-id" not in script and "--worker-ids-json" not in script
 
 
 @pytest.mark.parametrize(
@@ -232,8 +231,8 @@ def test_aggregate_runs_one_barrier_and_exports_result_before_exit(
     stub.parent.mkdir()
     stub.write_text(
         "#!/bin/bash\n"
+        'printf "%s\\n" "$1" >> aggregate-invocations\n'
         'test "$1" = aggregate || exit 64\n'
-        '[[ " $* " != *" --worker-ids-json "* && " $* " != *" --worker-count "* ]] || exit 64\n'
         '[[ " $* " == *" --prepare-to-aggregate-handoff $HANDOFFS_DIR/prepare-to-aggregate.json "*'
         ' ]] || exit 64\n'
         '[[ " $* " == *" --worker-handoffs-dir $HANDOFFS_DIR "* ]] || exit 64\n'
@@ -262,6 +261,7 @@ def test_aggregate_runs_one_barrier_and_exports_result_before_exit(
     }
     result = run_bash_step(script, flags=("--noprofile", "--norc"), cwd=tmp_path, env=env)
     assert result.returncode == status, result.stderr
+    assert (tmp_path / "aggregate-invocations").read_text().splitlines() == ["aggregate"]
     assert (tmp_path / handoffs_directory).is_dir() == (state != "aggregated")
     assert output_path.read_text().splitlines() == ([f"state={state}"] if state else [])
     report = (tmp_path / "aggregate.json").read_text()
@@ -274,7 +274,6 @@ def test_aggregate_runs_one_barrier_and_exports_result_before_exit(
     else:
         assert report == ""
     assert aggregate["id"] == "aggregate_state"
-    assert all("pipeline_run.py validate-aggregate" not in step.get("run", "") for step in steps)
 
 
 def test_aggregate_saves_single_merged_database_to_the_worker_restore_path(
@@ -710,7 +709,6 @@ def test_worker_failure_uses_native_step_status_and_reports_reason(
 ) -> None:
     """Verify worker failure uses native step status and reports reason."""
     steps = {step.get("id"): step for step in jobs["run_workers"]["steps"]}
-    assert {"init", "finalize_handoff", "finalize_success", "finalize_failure"}.isdisjoint(steps)
     assert not steps["process"].get("continue-on-error")
     assert not steps["upload_worker_result"].get("continue-on-error")
     report = steps["report_worker_failure"]

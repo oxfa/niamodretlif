@@ -62,6 +62,11 @@ def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_roo
         check=False,
     )
     assert result.returncode == 0, result.stderr
+    assert (
+        "Run preparation balance registrable_domains_per_worker=0..1 "
+        "input_domains_per_worker=0..1"
+    ) in result.stderr
+    assert "largest_registrable_domain=example.com" in result.stderr
     payload = json.loads(result.stdout)
     workers = ["worker-01", "worker-02"]
     worker_paths = {
@@ -89,7 +94,6 @@ def test_prepare_cli_uses_explicit_input_and_outputs(tmp_path: Path, project_roo
             "worker_id", "config_name", "public_suffix_snapshot",
             "runtime_spec", "prepared_metadata",
         }
-    assert not (tmp_path / ".workflow_state").exists()
 
 
 PREPARE_UPLOAD_WORKER = "worker-01"
@@ -372,7 +376,9 @@ def test_aggregate_cli_uses_explicit_handoff_and_publish_paths(
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["state"] == "aggregated"
-    assert "final_debug_paths" not in payload
+    assert payload.keys() == {
+        "state", "cache_merge_summary", "final_output_paths", "final_state_paths",
+    }
     assert payload["final_state_paths"] == {"cache": str(cache)}
     assert (output_root / "output/filtered/block.txt").is_file()
     assert sorted(path.name for path in tmp_path.iterdir()) == [
@@ -449,12 +455,14 @@ def test_worker_cli_validates_downloaded_assignment(
         expected = {
             "missing": "prepare worker configuration is missing",
             "identity": "invalid worker ID",
-            "extra": "unexpected",
+            "extra": "unexpected Worker input files:",
             "symlink": "symlink",
         }
         assert result.returncode == 1
         assert payload["overall_conclusion"] == "failure"
         assert expected[case] in payload["error_reason"]
+        if case == "extra":
+            assert "unexpected.json" in payload["error_reason"]
         assert payload["handoff_path"] is None
         assert payload["handoff_recording_error"] is None
         assert not result_path.exists()

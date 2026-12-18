@@ -205,29 +205,22 @@ def test_sources_inherit_stage_cache_ttls_independently(
 
 
 @pytest.mark.parametrize(
-    ("obsolete_fields", "error_location"),
+    ("invalid_fields", "error_location"),
     [
-        ({"cache": {}}, "cache"),
-        ({"worker_runtime": {}}, "worker_runtime"),
-        ({"worker": {"runtime": {"cache": {}}}}, r"worker\.runtime\.cache"),
-        ({"domain_processing": {"sources": []}}, "domain_processing"),
-        ({"output": {}}, "output"),
-        ({"manual_inputs": {}}, "manual_inputs"),
-        ({"runtime": {"stage_concurrency": {}}}, "runtime"),
-        ({"defaults": {}}, "defaults"),
+        ({"unexpected": {}}, "unexpected"),
+        ({"worker": {"runtime": {"unexpected": {}}}}, r"worker\.runtime\.unexpected"),
         ({"sources": []}, "sources"),
-        ({"sources": {"defaults": {}, "entries": []}}, "sources"),
-        ({"version": 2}, "version"),
+        ({"sources": "source.txt"}, "sources"),
     ],
 )
-def test_config_rejects_obsolete_top_level_fields(
+def test_config_rejects_unknown_fields_and_invalid_sources(
     source_config_payload: dict[str, Any],
     tmp_path: Path,
-    obsolete_fields: dict[str, Any],
+    invalid_fields: dict[str, Any],
     error_location: str,
 ) -> None:
-    """Reject obsolete version, source, runtime, and cache settings."""
-    source_config_payload.update(obsolete_fields)
+    """Reject fields outside the schema and invalid values for required sources."""
+    source_config_payload.update(invalid_fields)
     with pytest.raises(ValueError, match=rf"^{error_location}:"):
         PipelineConfigLoader().load_payload(
             source_config_payload,
@@ -310,18 +303,14 @@ def test_source_overrides_reject_explicit_null_mapping_sections(
         )
 
 
-@pytest.mark.parametrize(
-    "field_name",
-    ["fetch", "dns_query", "delegation", "host_resolution", "ip_location"],
-)
-def test_source_rejects_flat_processing_settings(field_name: str) -> None:
-    """Source processing settings must appear inside the settings mapping."""
+def test_source_rejects_unknown_fields() -> None:
+    """Require source field names from the current schema."""
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         SourceOverrideConfig.model_validate(
             {
                 "id": "source",
                 "input": {"type": "file", "location": "source.txt"},
-                field_name: {},
+                "unexpected": {},
             }
         )
 

@@ -1,6 +1,7 @@
 """Contract tests for canonical downloaded handoff paths."""
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +13,6 @@ from tests.support.handoff_test_support import (
     check_fixture_handoffs,
     prepare_aggregate_handoff_path,
     prepare_worker_handoff_path,
-    run_fixture_worker,
     worker_aggregate_handoff_path,
     simulate_handoff_download,
     write_prepare_aggregate_fixture,
@@ -74,15 +74,17 @@ def test_worker_roster_requires_a_positive_count() -> None:
             default_worker_ids(value)
 
 
-@pytest.mark.parametrize("with_json", [False, True], ids=["only-yaml", "extra-yaml"])
-def test_aggregate_rejects_retired_prepare_yaml(tmp_path: Path, with_json: bool) -> None:
-    """Verify aggregate rejects retired prepare YAML."""
+@pytest.mark.parametrize("with_manifest", [False, True], ids=["missing", "extra-file"])
+def test_aggregate_requires_only_the_expected_prepare_and_worker_files(
+    tmp_path: Path, with_manifest: bool,
+) -> None:
+    """Check the required Prepare download and the exact handoff file set."""
     manifest = _prepare_file(tmp_path)
-    for filename in ("output-config.yaml", "preparation-terminal.yaml"):
-        manifest.with_name(filename).write_text("{}")
-    if not with_json:
+    if with_manifest:
+        manifest.with_name("unexpected.txt").write_text("unexpected")
+    else:
         manifest.unlink()
-    error = "unexpected=.*output-config.yaml" if with_json else "unable to read JSON handoff"
+    error = "unexpected=.*unexpected.txt" if with_manifest else "unable to read JSON handoff"
     with pytest.raises(ValueError, match=error):
         check_fixture_handoffs(
             tmp_path,
@@ -171,38 +173,54 @@ def test_worker_reader_rejects_invalid_runtime_identity(
 
 
 @pytest.mark.parametrize(
-    "runtime_config",
+    ("corruption", "diagnostic"),
     [
+        pytest.param("yaml", "Expecting value", id="yaml"),
         pytest.param(
-            "worker_id: worker-01\nconfig_name: block\n",
-            id="yaml",
-        ),
-        pytest.param(
-            '{"worker_id":"worker-02","worker_id":"worker-01","config_name":"block"}',
+            "duplicate-identity-key", "duplicate JSON object key 'worker_id'",
             id="duplicate-identity-key",
         ),
         pytest.param(
-            '{"worker_id":"worker-01","config_name":"block",'
-            '"runtime_spec":{"cache":{"ttl":1,"ttl":2}}}',
+            "nested-duplicate-key", "duplicate JSON object key 'delegation'",
             id="nested-duplicate-key",
         ),
         *[
-            pytest.param(
-                '{"worker_id":"worker-01","config_name":"block",'
-                f'"runtime_spec":{{"cache":{{"ttl":{value}}}}}}}',
-                id=value,
-            )
-            for value in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999")
+            pytest.param(value, f"invalid JSON constant {value}", id=value)
+            for value in ("NaN", "Infinity", "-Infinity")
+        ],
+        *[
+            pytest.param(value, f"nonfinite JSON number {value}", id=value)
+            for value in ("1e999", "-1e999")
         ],
     ],
 )
 def test_worker_reader_rejects_invalid_runtime_json(
-    tmp_path: Path, runtime_config: str
+    tmp_path: Path, corruption: str, diagnostic: str
 ) -> None:
-    """Verify worker reader rejects invalid runtime JSON."""
+    """Reject malformed JSON at the decoder when reading a Worker assignment."""
     runtime_path = _worker_file(tmp_path, "worker-01")
-    runtime_path.write_text(runtime_config, encoding="utf-8")
-    with pytest.raises(ValueError, match="unable to read JSON handoff"):
+    valid = runtime_path.read_text(encoding="utf-8")
+    payload = json.loads(valid)
+    if corruption == "yaml":
+        invalid = yaml.safe_dump(payload)
+    elif corruption == "duplicate-identity-key":
+        identity = f'"worker_id": {json.dumps(payload["worker_id"])}'
+        assert valid.count(identity) == 1
+        invalid = valid.replace(identity, f"{identity}, {identity}")
+    else:
+        minimums = payload["runtime_spec"]["runtime"]["stage_concurrency"]["minimums"]
+        delegation = f'"delegation": {minimums["delegation"]}'
+        assert valid.count(delegation) == 1
+        replacement = (
+            f"{delegation}, {delegation}"
+            if corruption == "nested-duplicate-key"
+            else f'"delegation": {corruption}'
+        )
+        invalid = valid.replace(delegation, replacement)
+    runtime_path.write_text(invalid, encoding="utf-8")
+    with pytest.raises(
+        ValueError, match=rf"unable to read JSON handoff .*: {re.escape(diagnostic)}"
+    ):
         load_prepare_worker_assignment(runtime_path)
 
 
@@ -249,16 +267,3 @@ def test_worker_cli_reports_invalid_minimum_for_an_identified_worker(
         )
         assert terminal["failure_reason"] == report["error_reason"]
         assert "minimums.delegation" in terminal["failure_reason"]
-
-
-@pytest.mark.parametrize("filename", ["worker-identity.json", "unexpected.txt"])
-def test_worker_rejects_extra_downloaded_files(tmp_path: Path, filename: str) -> None:
-    """Verify worker rejects extra downloaded files."""
-    assignment = _worker_file(tmp_path, "worker-01")
-    assignment.with_name(filename).write_text("{}")
-    result = run_fixture_worker(
-        worker_id="worker-01", state_root=tmp_path,
-    )
-    assert result["overall_conclusion"] == "failure"
-    assert filename in result["error_reason"]
-    assert result["handoff_path"] is None

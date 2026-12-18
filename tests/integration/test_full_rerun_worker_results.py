@@ -66,7 +66,7 @@ class _WorkerHandoffDocument(TypedDict, total=False):
     input_domain_results: list[dict[str, object]]
     cache: dict[str, str] | None
     failure_reason: str
-    run_id: str
+    unexpected: str
 
 
 def _worker_download(
@@ -87,8 +87,8 @@ def _worker_download(
             "public_suffix_snapshot_sha256": fixture_public_suffix_snapshot()["sha256"],
             "conclusion": "failure", "failure_reason": "fixture failure",
         }
-    if problem == "unexpected-run-id":
-        document["run_id"] = "123"
+    if problem == "unexpected-field":
+        document["unexpected"] = "field"
     if problem == "invalid-cache":
         document["cache"] = {"sqlite_base64": "invalid!", "sha256": "0" * 64}
     if problem == "schema":
@@ -136,7 +136,7 @@ def test_aggregate_reads_complete_run_from_download_directory(tmp_path, count):
     ("problem", "error"),
     [
         ("missing", "missing"), ("name", "unexpected"),
-        ("identity", "mismatch"), ("unexpected-run-id", "Extra inputs"), ("json", "JSON"),
+        ("identity", "mismatch"), ("unexpected-field", "Extra inputs"), ("json", "JSON"),
         ("zip", "unexpected"), ("directory", "not a regular file"),
         ("extra", "unexpected"), ("symlink", "symlink"),
         ("schema", "requires typed outcomes"), ("unlisted-worker", "unexpected"),
