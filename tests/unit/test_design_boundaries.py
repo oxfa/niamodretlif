@@ -22,10 +22,8 @@ from workflow_pipeline.worker.cache.service import WorkerCacheBundle
 from workflow_pipeline.worker.config import WorkerRuntimeConfig, WorkerSourceSettings
 from workflow_pipeline.worker.delegation.lookup import DelegationResult
 from workflow_pipeline.worker.dns_query import lookup as dns_lookup
-from workflow_pipeline.worker.dns_query.query_coordinator import (
-    DNSEndpoint,
-    DNSQueryCoordinatorState,
-)
+from workflow_pipeline.worker.dns_query.endpoints import DNSEndpoint
+from workflow_pipeline.worker.dns_query.query_coordinator import DNSQueryCoordinatorState
 from workflow_pipeline.worker.host_resolution.lookup import HostResolutionResult
 from workflow_pipeline.worker.outcomes import DELEGATION_TO_HOST_RESOLUTION_NS_NODATA
 from workflow_pipeline.worker.profiles import (

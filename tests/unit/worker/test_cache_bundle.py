@@ -30,7 +30,7 @@ from workflow_pipeline.worker.cache.requests import (
 from workflow_pipeline.worker.cache.service import CacheWriteDispatcher, WorkerCacheBundle
 from workflow_pipeline.worker.config import WorkerRuntimeConfig
 from workflow_pipeline.worker.dns_query import lookup as dns_lookup
-from workflow_pipeline.worker.dns_query.query_coordinator import DNSEndpoint
+from workflow_pipeline.worker.dns_query.endpoints import DNSEndpoint
 from workflow_pipeline.worker.runtime import lookup_services
 from workflow_pipeline.worker.runtime.executor import PipelineExecutor
 

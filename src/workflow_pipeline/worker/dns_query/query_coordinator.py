@@ -7,32 +7,24 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any
 
-import dns.edns
 import dns.exception
+import dns.rcode
 import dns.resolver
+
+from workflow_pipeline.worker.dns_query.endpoints import (
+    DNSEndpoint,
+    PROVIDER_SYSTEM_RESOLVER,
+    SYSTEM_NAMESERVER,
+)
 
 logger = logging.getLogger(__name__)
 
-PROVIDER_SYSTEM_RESOLVER = "system_resolver"
-PROVIDER_GOOGLE_PUBLIC_DNS = "google_public_dns"
-PROVIDER_QUAD9_ECS_PUBLIC_DNS = "quad9_ecs_public_dns"
-PROVIDER_CLOUDFLARE_PUBLIC_DNS = "cloudflare_public_dns"
-PROVIDER_OPENDNS_PUBLIC_DNS = "opendns_public_dns"
-PROVIDER_CONTROLD_UNFILTERED_PUBLIC_DNS = "controld_unfiltered_public_dns"
-PROVIDER_DNS_SB_PUBLIC_DNS = "dns_sb_public_dns"
-PROVIDER_UNRECOGNIZED_RESOLVER = "unrecognized_resolver"
-SYSTEM_NAMESERVER = "system_resolver"
-
-GOOGLE_PUBLIC_DNS_NAMESERVERS = frozenset({"8.8.8.8", "8.8.4.4"})
-QUAD9_ECS_PUBLIC_DNS_NAMESERVERS = frozenset({"9.9.9.11", "149.112.112.11"})
-CLOUDFLARE_PUBLIC_DNS_NAMESERVERS = frozenset({"1.1.1.1", "1.0.0.1"})
-OPENDNS_NAMESERVERS = frozenset({"208.67.222.222", "208.67.220.220"})
-CONTROLD_UNFILTERED_PUBLIC_DNS_NAMESERVERS = frozenset({"76.76.2.0", "76.76.10.0"})
-DNS_SB_PUBLIC_NAMESERVERS = frozenset({"185.222.222.222", "45.11.45.11"})
+_CIRCUIT_FAILURE_THRESHOLD = 3
+_CIRCUIT_FAILURE_WINDOW_SECONDS = 60.0
+_CIRCUIT_INITIAL_COOLDOWN_SECONDS = 30.0
+_CIRCUIT_MAX_COOLDOWN_SECONDS = 120.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,16 +115,6 @@ class DNSQueryCoordinatorConfig:
 
 
 @dataclasses.dataclass(frozen=True)
-class DNSEndpoint:
-    """One concrete resolver endpoint in a DNS resolver pool."""
-
-    provider: str
-    address: str | None
-    resolver: Any
-    weight: int = 1
-
-
-@dataclasses.dataclass(frozen=True)
 class DNSQueryAttemptFailure:
     """One retryable failure observed while resolving a single DNS query."""
 
@@ -213,18 +195,16 @@ class DNSCoordinatorRegistryRequest:
     endpoints: list[DNSEndpoint]
     resolver_key: str
     config: DNSQueryCoordinatorConfig
+    admission_timeout_seconds: float
     retry_backoff_base_seconds: float = 1.0
 
 
 @dataclasses.dataclass(frozen=True)
-class DNSEndpointSelectionRequest:
-    """Inputs for selecting an endpoint for one DNS query attempt."""
+class _EndpointReservation:
+    """An admitted endpoint and the circuit generation that admitted it."""
 
-    attempt_index: int
-    previous_index: int
-    failed_providers: set[str]
-    record_type: str
-    name: str
+    index: int
+    generation: int
 
 
 DNSProviderPolicyKey = tuple[str, float, int, int]
@@ -242,6 +222,79 @@ class DNSQueryExhaustedError(Exception):
         self.failures = list(request.failures)
 
 
+class _DNSAdmissionError(Exception):
+    """The lookup could not reserve an endpoint before its admission limit."""
+
+
+@dataclasses.dataclass
+class _EndpointCircuit:
+    """Health for one resolver endpoint, guarded by the Worker admission condition."""
+
+    failures: dict[str, float] = dataclasses.field(default_factory=dict)
+    retry_at: float | None = None
+    probe_in_flight: bool = False
+    generation: int = 0
+    cooldown_seconds: float = _CIRCUIT_INITIAL_COOLDOWN_SECONDS
+
+    def delay(self, now: float) -> float | None:
+        """Return time until admissible, or wait for the active probe to finish."""
+        if self.probe_in_flight:
+            return None
+        return 0.0 if self.retry_at is None else max(0.0, self.retry_at - now)
+
+    def admit(self) -> int:
+        """Claim the single recovery probe when the circuit was open."""
+        self.probe_in_flight = self.retry_at is not None
+        return self.generation
+
+    def complete(
+        self, *, endpoint: DNSEndpoint, generation: int, name: str,
+        responsive: bool | None,
+    ) -> None:
+        """Apply a response, endpoint failure, or inconclusive completion."""
+        if generation != self.generation:
+            return
+        was_probe = self.probe_in_flight
+        self.probe_in_flight = False
+        address = endpoint.address or SYSTEM_NAMESERVER
+        if responsive is True:
+            self.failures.clear()
+            self.retry_at = None
+            self.cooldown_seconds = _CIRCUIT_INITIAL_COOLDOWN_SECONDS
+            if was_probe:
+                logger.info(
+                    "DNS endpoint circuit closed provider=%s nameserver=%s",
+                    endpoint.provider, address,
+                )
+            return
+
+        now = time.monotonic()
+        if not was_probe:
+            if responsive is None:
+                return
+            self.failures = {
+                owner: when for owner, when in self.failures.items()
+                if now - when <= _CIRCUIT_FAILURE_WINDOW_SECONDS
+            }
+            self.failures[name.rstrip(".").lower()] = now
+            if len(self.failures) < _CIRCUIT_FAILURE_THRESHOLD:
+                return
+        elif responsive is False:
+            self.cooldown_seconds = min(
+                self.cooldown_seconds * 2.0, _CIRCUIT_MAX_COOLDOWN_SECONDS
+            )
+
+        # Older in-flight attempts must not change the state of a newer probe.
+        self.generation += 1
+        self.retry_at = now + self.cooldown_seconds
+        self.failures.clear()
+        logger.info(
+            "DNS endpoint circuit opened provider=%s nameserver=%s cooldown_seconds=%.1f "
+            "recovery_probe=%s",
+            endpoint.provider, address, self.cooldown_seconds, was_probe,
+        )
+
+
 @dataclasses.dataclass
 class DNSQuerySelectionState:
     """Mutable selection state shared across queries in one coordinator."""
@@ -252,7 +305,6 @@ class DNSQuerySelectionState:
     position_lock: threading.Lock
     query_counter: int
     query_counter_lock: threading.Lock
-    provider_count: int
 
 
 class TokenBucketRateLimiter:
@@ -290,16 +342,6 @@ class TokenBucketRateLimiter:
                 return 0.0
             return (1.0 - self._tokens) / self.qps
 
-    def acquire(self) -> float:
-        """Block until one query token is available and return wait seconds."""
-        total_wait_seconds = 0.0
-        while True:
-            if self.try_acquire():
-                return total_wait_seconds
-            wait_seconds = self.seconds_until_available()
-            total_wait_seconds += wait_seconds
-            time.sleep(wait_seconds)
-
     def snapshot(self) -> DNSTokenBucketSnapshot:
         """Return current token capacity without consuming a token."""
         with self._lock:
@@ -336,27 +378,23 @@ class PendingQueryLimiter:
 
     def __init__(self, max_pending: int) -> None:
         self._max_pending = max(1, int(max_pending))
-        self._semaphore = threading.BoundedSemaphore(self._max_pending)
         self._lock = threading.Lock()
         self._in_use = 0
-        self._pressure_events: list[float] = []
+        self._last_pressure_at: float | None = None
 
-    @contextmanager
-    def slot(self) -> Iterator[float]:
-        """Hold one pending-query slot and yield wait seconds."""
-        started_at = time.monotonic()
-        self._semaphore.acquire()
-        wait_seconds = max(time.monotonic() - started_at, 0.0)
+    def try_acquire(self) -> bool:
+        """Reserve a pending slot without waiting on this provider."""
         with self._lock:
+            if self._in_use >= self._max_pending:
+                self._last_pressure_at = time.monotonic()
+                return False
             self._in_use += 1
-            if wait_seconds > 0.001:
-                self._pressure_events.append(time.monotonic())
-        try:
-            yield wait_seconds
-        finally:
-            with self._lock:
-                self._in_use -= 1
-            self._semaphore.release()
+            return True
+
+    def release(self) -> None:
+        """Release an admitted pending slot."""
+        with self._lock:
+            self._in_use -= 1
 
     def snapshot(self) -> DNSPendingQuerySnapshot:
         """Return current pending slot usage."""
@@ -372,10 +410,17 @@ class PendingQueryLimiter:
         """Return whether pending-slot pressure was observed within the window."""
         with self._lock:
             cutoff = time.monotonic() - max(float(window_seconds), 0.0)
-            self._pressure_events = [
-                event_at for event_at in self._pressure_events if event_at >= cutoff
-            ]
-            return bool(self._pressure_events)
+            return self._last_pressure_at is not None and self._last_pressure_at >= cutoff
+
+
+@dataclasses.dataclass(frozen=True)
+class _EndpointAdmission:
+    """Worker-owned admission resources used by one resolver pool."""
+
+    condition: threading.Condition
+    circuits: list[_EndpointCircuit]
+    tokens: dict[str, TokenBucketRateLimiter]
+    pending: dict[str, PendingQueryLimiter]
 
 
 @dataclasses.dataclass
@@ -393,6 +438,22 @@ class DNSQueryCoordinatorState:
     pending_limiters: dict[DNSProviderPolicyKey, PendingQueryLimiter] = (
         dataclasses.field(default_factory=dict)
     )
+    admission_condition: threading.Condition = dataclasses.field(
+        default_factory=threading.Condition
+    )
+    circuits: dict[tuple[str, str | None], _EndpointCircuit] = dataclasses.field(
+        default_factory=dict
+    )
+
+    def endpoint_circuits(self, endpoints: list[DNSEndpoint]) -> list[_EndpointCircuit]:
+        """Share health across a Worker's profiles for identifiable endpoints."""
+        with self.admission_condition:
+            return [
+                self.circuits.setdefault((endpoint.provider, endpoint.address), _EndpointCircuit())
+                if endpoint.address is not None or endpoint.provider == PROVIDER_SYSTEM_RESOLVER
+                else _EndpointCircuit()
+                for endpoint in endpoints
+            ]
 
     def build_limiters(
         self,
@@ -494,6 +555,7 @@ class DNSQueryCoordinatorState:
                     resolver_key=request.resolver_key,
                     config=request.config,
                     options=DNSQueryCoordinatorOptions(
+                        admission_timeout_seconds=request.admission_timeout_seconds,
                         retry_backoff_base_seconds=request.retry_backoff_base_seconds,
                         coordinator_state=self,
                     ),
@@ -507,6 +569,7 @@ class DNSQueryCoordinatorOptions:
     """Optional coordinator construction controls."""
 
     retry_backoff_base_seconds: float = 1.0
+    admission_timeout_seconds: float = 5.0
     coordinator_state: DNSQueryCoordinatorState | None = None
 
 
@@ -554,10 +617,11 @@ class DNSQueryCoordinatorBase:
             raise ValueError("DNS query coordinator subclass must define a stage")
         self.endpoints = list(endpoints)
         self._resolver_key = resolver_key
-        self._config = config
         coordinator_state = (
             options.coordinator_state or default_dns_query_coordinator_state()
         )
+        circuits = coordinator_state.endpoint_circuits(self.endpoints)
+        self._admission_timeout_seconds = options.admission_timeout_seconds
         self._retry_backoff_base_seconds = max(
             float(options.retry_backoff_base_seconds), 0.001
         )
@@ -569,13 +633,13 @@ class DNSQueryCoordinatorBase:
             position_lock=threading.Lock(),
             query_counter=0,
             query_counter_lock=threading.Lock(),
-            provider_count=len({endpoint.provider for endpoint in self.endpoints}),
         )
-        self._rate_limiters, self._provider_pending_limiters = (
-            coordinator_state.build_limiters(
-                config=config,
-                endpoints=self.endpoints,
-            )
+        tokens, pending = coordinator_state.build_limiters(
+            config=config,
+            endpoints=self.endpoints,
+        )
+        self._admission = _EndpointAdmission(
+            coordinator_state.admission_condition, circuits, tokens, pending,
         )
 
     def resolver_key(self) -> str:
@@ -614,92 +678,73 @@ class DNSQueryCoordinatorBase:
             current_weights[endpoint_index] -= self._selection.total_weight
             return endpoint_index
 
-    def _endpoint_indices_after(
-        self, previous_index: int, *, include_previous: bool = False
-    ) -> Iterator[int]:
-        """Yield endpoint indexes after a previous endpoint, wrapping once."""
-        endpoint_count = len(self.endpoints)
-        offsets = (
-            range(0, endpoint_count)
-            if include_previous
-            else range(1, endpoint_count + 1)
-        )
-        for offset in offsets:
-            yield (previous_index + offset) % endpoint_count
-
-    def _candidate_indices(
-        self, *, preferred_index: int, failed_providers: set[str]
-    ) -> list[int]:
-        """Return rate-limit candidates in preferred-then-wraparound order."""
-        candidate_indices = list(
-            self._endpoint_indices_after(preferred_index, include_previous=True)
-        )
-        if self._selection.provider_count > len(failed_providers):
-            filtered_indices = [
-                endpoint_index
-                for endpoint_index in candidate_indices
-                if self.endpoints[endpoint_index].provider not in failed_providers
-            ]
-            if filtered_indices:
-                return filtered_indices
-        return candidate_indices
-
-    def _select_retry_preferred_index(
-        self, *, previous_index: int, failed_providers: set[str]
-    ) -> int:
-        """Return a retry preference, avoiding failed providers when possible."""
-        if self._selection.provider_count > len(failed_providers):
-            for endpoint_index in self._endpoint_indices_after(previous_index):
-                if self.endpoints[endpoint_index].provider not in failed_providers:
-                    return endpoint_index
-        return next(self._endpoint_indices_after(previous_index))
-
-    def _select_rate_available_endpoint_index(
+    def _reserve_endpoint(
         self,
         *,
         preferred_index: int,
         failed_providers: set[str],
         record_type: str,
         name: str,
-    ) -> int:
-        """Return an endpoint whose provider has an available query token."""
-        while True:
-            candidate_indices = self._candidate_indices(
-                preferred_index=preferred_index,
-                failed_providers=failed_providers,
-            )
-            wait_candidates: list[tuple[float, int, TokenBucketRateLimiter]] = []
-            for endpoint_index in candidate_indices:
-                endpoint = self.endpoints[endpoint_index]
-                rate_limiter = self._rate_limiters.get(endpoint.provider)
-                if rate_limiter is None or rate_limiter.try_acquire():
-                    return endpoint_index
-                wait_candidates.append(
-                    (
-                        rate_limiter.seconds_until_available(),
-                        endpoint_index,
-                        rate_limiter,
-                    )
-                )
-            if not wait_candidates:
-                return candidate_indices[0]
-            wait_seconds, waited_index, rate_limiter = min(
-                wait_candidates, key=lambda item: item[0]
-            )
-            waited_endpoint = self.endpoints[waited_index]
-            time.sleep(wait_seconds)
+    ) -> _EndpointReservation:
+        """Reserve a healthy endpoint's token and pending slot together."""
+        count = len(self.endpoints)
+        indices = sorted(
+            ((preferred_index + offset) % count for offset in range(count)),
+            key=lambda index: self.endpoints[index].provider in failed_providers,
+        )
+        started_at = time.monotonic()
+        deadline = started_at + self._admission_timeout_seconds
+        with self._admission.condition:
+            while (now := time.monotonic()) < deadline:
+                wake_at: float | None = None
+                for index in indices:
+                    delay = self._admission_delay(index, now)
+                    if delay == 0.0:
+                        self._log_admission_wait(index, now - started_at, record_type, name)
+                        return _EndpointReservation(index, self._admission.circuits[index].admit())
+                    # Releases notify the condition. A token refill or the
+                    # end of a cooldown also gives us a timed wakeup.
+                    next_attempt = deadline if delay is None else now + delay
+                    if next_attempt <= deadline:
+                        wake_at = next_attempt if wake_at is None else min(wake_at, next_attempt)
+                if wake_at is None:
+                    break
+                self._admission.condition.wait(timeout=max(0.0, wake_at - time.monotonic()))
+        raise _DNSAdmissionError(f"no available DNS endpoint for {record_type} {name}")
+
+    def _admission_delay(self, index: int, now: float) -> float | None:
+        """Reserve provider capacity if the endpoint circuit permits admission."""
+        delay = self._admission.circuits[index].delay(now)
+        if delay == 0.0:
+            return self._reserve_provider_capacity(self.endpoints[index].provider)
+        return delay
+
+    def _log_admission_wait(
+        self, index: int, waited: float, record_type: str, name: str,
+    ) -> None:
+        """Log admission waits longer than one millisecond."""
+        if waited > 0.001:
+            endpoint = self.endpoints[index]
             logger.debug(
-                "DNS rate limiter waited provider=%s wait_seconds=%.6f "
-                "qps=%.3f burst=%d stage=%s record_type=%s name=%s nameserver=%s",
-                waited_endpoint.provider,
-                wait_seconds,
-                rate_limiter.qps,
-                rate_limiter.capacity,
-                self.stage,
-                record_type,
-                name,
-                waited_endpoint.address or SYSTEM_NAMESERVER,
+                "DNS admission waited provider=%s wait_seconds=%.6f "
+                "stage=%s record_type=%s name=%s nameserver=%s",
+                endpoint.provider, waited, self.stage, record_type, name,
+                endpoint.address or SYSTEM_NAMESERVER,
             )
+
+    def _reserve_provider_capacity(self, provider: str) -> float | None:
+        """Reserve capacity under the admission lock, or indicate when to retry."""
+        pending = self._admission.pending.get(provider)
+        if pending is not None and not pending.try_acquire():
+            return None
+        tokens = self._admission.tokens.get(provider)
+        if tokens is None or tokens.try_acquire():
+            return 0.0
+        if pending is not None:
+            pending.release()
+        # A token may refill between the two limiter calls. Retry admission
+        # rather than reporting success without a reservation.
+        return max(tokens.seconds_until_available(), 0.000001)
 
     def _sleep_before_retry(self, attempt_index: int) -> None:
         """Apply bounded retry backoff after the first failed attempt."""
@@ -718,40 +763,34 @@ class DNSQueryCoordinatorBase:
         endpoint_index = self._select_first_endpoint_index()
         for attempt_index in range(attempt_budget):
             self._sleep_before_retry(attempt_index)
-            endpoint_index = self._endpoint_index_for_attempt(
-                DNSEndpointSelectionRequest(
-                    attempt_index=attempt_index,
-                    previous_index=endpoint_index,
+            if attempt_index:
+                endpoint_index = (endpoint_index + 1) % len(self.endpoints)
+            try:
+                reservation = self._reserve_endpoint(
+                    preferred_index=endpoint_index,
                     failed_providers=failed_providers,
                     record_type=record_type,
                     name=name,
                 )
-            )
-            endpoint = self.endpoints[endpoint_index]
-            logger.debug(
-                "DNS query selected endpoint query_id=%s stage=%s record_type=%s "
-                "name=%s attempt=%d attempts=%d provider=%s nameserver=%s "
-                "resolver_key=%s",
-                query_id,
-                self.stage,
-                record_type,
-                name,
-                attempt_index + 1,
-                attempt_budget,
-                endpoint.provider,
-                endpoint.address or SYSTEM_NAMESERVER,
-                self._resolver_key,
-            )
+            except _DNSAdmissionError as exc:
+                last_error = last_error or exc
+                logger.debug(
+                    "DNS admission unavailable query_id=%s stage=%s record_type=%s name=%s",
+                    query_id, self.stage, record_type, name,
+                )
+                break
+            endpoint_index = reservation.index
             log_context = DNSQueryLogContext(
-                endpoint=endpoint,
+                endpoint=self.endpoints[endpoint_index],
                 name=name,
                 record_type=record_type,
                 stage=self.stage,
                 attempt_index=attempt_index,
                 query_id=query_id,
             )
+            self._log_selected_endpoint(log_context, attempt_budget)
             try:
-                answer = self._resolve_once(endpoint, name, record_type)
+                answer = self._resolve_admitted(reservation, name, record_type)
                 self._log_success(
                     DNSQueryLogEvent(
                         context=log_context,
@@ -760,7 +799,6 @@ class DNSQueryCoordinatorBase:
                 )
                 return answer
             except (
-                dns.resolver.LifetimeTimeout,
                 dns.resolver.NoNameservers,
                 dns.exception.Timeout,
             ) as exc:
@@ -780,7 +818,7 @@ class DNSQueryCoordinatorBase:
                 self.stage,
                 record_type,
                 name,
-                attempt_budget,
+                len(failures),
                 self._resolver_key,
                 type(last_error).__name__,
             )
@@ -788,26 +826,28 @@ class DNSQueryCoordinatorBase:
                 DNSQueryExhaustedRequest(
                     name=name,
                     record_type=record_type,
-                    attempts=attempt_budget,
+                    attempts=len(failures),
                     last_error=last_error,
                     failures=failures,
                 )
             ) from last_error
         raise dns.exception.Timeout(f"{record_type} lookup for {name} failed")
 
-    def _endpoint_index_for_attempt(self, request: DNSEndpointSelectionRequest) -> int:
-        """Return the selected endpoint index for one DNS query attempt."""
-        preferred_index = request.previous_index
-        if request.attempt_index > 0:
-            preferred_index = self._select_retry_preferred_index(
-                previous_index=request.previous_index,
-                failed_providers=request.failed_providers,
-            )
-        return self._select_rate_available_endpoint_index(
-            preferred_index=preferred_index,
-            failed_providers=request.failed_providers,
-            record_type=request.record_type,
-            name=request.name,
+    def _log_selected_endpoint(self, context: DNSQueryLogContext, attempt_budget: int) -> None:
+        """Log the selected endpoint before attempting the admitted query."""
+        logger.debug(
+            "DNS query selected endpoint query_id=%s stage=%s record_type=%s "
+            "name=%s attempt=%d attempts=%d provider=%s nameserver=%s "
+            "resolver_key=%s",
+            context.query_id,
+            context.stage,
+            context.record_type,
+            context.name,
+            context.attempt_index + 1,
+            attempt_budget,
+            context.endpoint.provider,
+            context.endpoint.address or SYSTEM_NAMESERVER,
+            self._resolver_key,
         )
 
     def _record_retry_failure(
@@ -870,24 +910,39 @@ class DNSQueryCoordinatorBase:
             type(event.error).__name__ if event.error is not None else "",
         )
 
-    def _resolve_once(self, endpoint: DNSEndpoint, name: str, record_type: str) -> Any:
-        provider = endpoint.provider
-        if self._config.rate_limit_enabled:
-            pending_limiter = self._provider_pending_limiters.get(provider)
-            if pending_limiter is not None:
-                with pending_limiter.slot() as wait_seconds:
-                    if wait_seconds > 0.001:
-                        logger.debug(
-                            "DNS pending limiter waited provider=%s wait_seconds=%.6f "
-                            "record_type=%s name=%s nameserver=%s",
-                            provider,
-                            wait_seconds,
-                            record_type,
-                            name,
-                            endpoint.address or SYSTEM_NAMESERVER,
-                        )
-                    return endpoint.resolver.resolve(name, record_type)
-        return endpoint.resolver.resolve(name, record_type)
+    def _resolve_admitted(
+        self, reservation: _EndpointReservation, name: str, record_type: str,
+    ) -> Any:
+        endpoint = self.endpoints[reservation.index]
+        responsive: bool | None = None
+        try:
+            answer = endpoint.resolver.resolve(name, record_type)
+            responsive = True
+            return answer
+        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+            responsive = True
+            raise
+        except dns.exception.Timeout:
+            responsive = False
+            raise
+        except dns.resolver.NoNameservers as exc:
+            errors = exc.kwargs.get("errors", ())
+            if errors and all(
+                response is not None and response.rcode() == dns.rcode.REFUSED
+                for *_, response in errors
+            ):
+                responsive = False
+            raise
+        finally:
+            with self._admission.condition:
+                pending = self._admission.pending.get(endpoint.provider)
+                if pending is not None:
+                    pending.release()
+                self._admission.circuits[reservation.index].complete(
+                    endpoint=endpoint, generation=reservation.generation,
+                    name=name, responsive=responsive,
+                )
+                self._admission.condition.notify_all()
 
 
 def _answer_values(answer: Any) -> list[str]:
@@ -929,72 +984,3 @@ class DNSQueryCoordinatorRegistry:
             rate_limit_enabled=rate_limit_enabled,
             pressure_window_seconds=pressure_window_seconds,
         )
-
-
-def provider_for_nameserver(nameserver: str | None) -> str:
-    """Return the normalized provider id for one resolver address."""
-    if nameserver is None or nameserver == SYSTEM_NAMESERVER:
-        return PROVIDER_SYSTEM_RESOLVER
-    for provider, provider_nameservers in _PUBLIC_DNS_PROVIDER_NAMESERVERS:
-        if nameserver in provider_nameservers:
-            return provider
-    return PROVIDER_UNRECOGNIZED_RESOLVER
-
-
-_PUBLIC_DNS_PROVIDER_NAMESERVERS = (
-    (PROVIDER_GOOGLE_PUBLIC_DNS, GOOGLE_PUBLIC_DNS_NAMESERVERS),
-    (PROVIDER_QUAD9_ECS_PUBLIC_DNS, QUAD9_ECS_PUBLIC_DNS_NAMESERVERS),
-    (PROVIDER_CLOUDFLARE_PUBLIC_DNS, CLOUDFLARE_PUBLIC_DNS_NAMESERVERS),
-    (PROVIDER_OPENDNS_PUBLIC_DNS, OPENDNS_NAMESERVERS),
-    (
-        PROVIDER_CONTROLD_UNFILTERED_PUBLIC_DNS,
-        CONTROLD_UNFILTERED_PUBLIC_DNS_NAMESERVERS,
-    ),
-    (PROVIDER_DNS_SB_PUBLIC_DNS, DNS_SB_PUBLIC_NAMESERVERS),
-)
-
-
-def build_dns_resolver(
-    *,
-    nameserver: str | None,
-    timeout: float,
-    ecs: dict[str, Any],
-) -> dns.resolver.Resolver:
-    """Build a dnspython resolver for one endpoint."""
-    resolver = dns.resolver.Resolver(configure=True)
-    if nameserver is not None and nameserver != SYSTEM_NAMESERVER:
-        resolver.nameservers = [nameserver]
-    resolver.timeout = timeout
-    resolver.lifetime = timeout
-    if ecs.get("enabled"):
-        subnet = str(ecs.get("subnet", "")).strip()
-        if subnet:
-            network_address, prefix = subnet.split("/", 1)
-            resolver.use_edns(
-                edns=0,
-                options=[
-                    dns.edns.ECSOption(
-                        address=network_address,
-                        srclen=int(prefix),
-                        scopelen=int(ecs.get("scope_prefix_length", 0)),
-                    )
-                ],
-            )
-    return resolver
-
-
-def build_dns_endpoint(
-    *,
-    nameserver: str | None,
-    timeout: float,
-    ecs: dict[str, Any],
-    weight: int = 1,
-) -> DNSEndpoint:
-    """Build one resolver endpoint from normalized DNS settings."""
-    endpoint_address = None if nameserver == SYSTEM_NAMESERVER else nameserver
-    return DNSEndpoint(
-        provider=provider_for_nameserver(nameserver),
-        address=endpoint_address,
-        resolver=build_dns_resolver(nameserver=nameserver, timeout=timeout, ecs=ecs),
-        weight=max(1, int(weight)),
-    )

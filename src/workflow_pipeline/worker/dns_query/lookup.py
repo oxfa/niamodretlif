@@ -9,16 +9,8 @@ from typing import Any
 import dns.exception
 import dns.resolver
 
-from workflow_pipeline.worker.dns_query.query_coordinator import (
+from workflow_pipeline.worker.dns_query.endpoints import (
     DNSEndpoint,
-    DNSProviderRateLimit,
-    DNSQueryCoordinatorBase,
-    DNSQueryCoordinatorConfig,
-    DNSQueryCoordinatorOptions,
-    DNSQueryCoordinatorState,
-    DNSQueryCoordinatorRegistry,
-    DNSQueryExhaustedError,
-    DNSCoordinatorRegistryRequest,
     PROVIDER_CLOUDFLARE_PUBLIC_DNS,
     PROVIDER_CONTROLD_UNFILTERED_PUBLIC_DNS,
     PROVIDER_DNS_SB_PUBLIC_DNS,
@@ -29,6 +21,16 @@ from workflow_pipeline.worker.dns_query.query_coordinator import (
     PROVIDER_UNRECOGNIZED_RESOLVER,
     SYSTEM_NAMESERVER,
     build_dns_endpoint,
+)
+from workflow_pipeline.worker.dns_query.query_coordinator import (
+    DNSCoordinatorRegistryRequest,
+    DNSProviderRateLimit,
+    DNSQueryCoordinatorBase,
+    DNSQueryCoordinatorConfig,
+    DNSQueryCoordinatorOptions,
+    DNSQueryCoordinatorRegistry,
+    DNSQueryCoordinatorState,
+    DNSQueryExhaustedError,
 )
 
 DEFAULT_DNS_PROVIDER_LIMITS = {
@@ -336,10 +338,11 @@ class DNSQueryService:
             dns_profile.get("resolvers") or []
         ) or [None]
         weights = dict(dns_profile.get("resolver_weights") or {})
+        timeout = float(dns_profile.get("timeout", 5.0))
         endpoints = [
             build_dns_endpoint(
                 nameserver=resolver,
-                timeout=float(dns_profile.get("timeout", 5.0)),
+                timeout=timeout,
                 ecs=dict(dns_profile.get("ecs") or {}),
                 weight=weights.get(_endpoint_weight_key(resolver), 1),
             )
@@ -349,7 +352,7 @@ class DNSQueryService:
         registry_key = dns_query_coordinator_key(
             DNSCoordinatorKeyRequest(
                 resolvers=list(dns_profile.get("resolvers") or []),
-                timeout=float(dns_profile.get("timeout", 5.0)),
+                timeout=timeout,
                 ecs=dict(dns_profile.get("ecs") or {}),
                 query_config=query_config,
                 weights=weights,
@@ -365,6 +368,7 @@ class DNSQueryService:
                 endpoints=endpoints,
                 resolver_key=resolver_key,
                 config=query_config,
+                admission_timeout_seconds=timeout,
                 retry_backoff_base_seconds=float(
                     dns_profile.get("retry_backoff_base_seconds", 1.0)
                 ),

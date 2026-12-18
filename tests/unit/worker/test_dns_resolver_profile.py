@@ -16,16 +16,12 @@ def test_dns_resolver_entries_require_mapping_shape() -> None:
         dns_resolver_entry_values(["1.1.1.1"])
 
 
-def test_dns_stage_rejects_separate_resolver_weights() -> None:
-    """Weights belong on resolver entries, not in a parallel mapping."""
-    with pytest.raises(ValueError, match="set weights on resolver entries"):
-        dns_stage_resolver_profile(
-            {},
-            {
-                "resolvers": [{"resolver": "1.1.1.1"}],
-                "resolver_weights": {"1.1.1.1": 4},
-            },
-        )
+def test_dns_stage_inherits_default_resolvers_and_inline_weights() -> None:
+    """Inherit the default resolver and its configured weight."""
+    assert dns_stage_resolver_profile(
+        {"default_resolvers": [{"resolver": "1.1.1.1", "weight": 4}]},
+        {"resolvers": None},
+    ) == (["1.1.1.1"], {"1.1.1.1": 4})
 
 
 def test_dns_stage_reads_inline_resolver_weights() -> None:

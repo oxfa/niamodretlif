@@ -6,12 +6,12 @@ import dataclasses
 from typing import Any
 
 from workflow_pipeline.worker.delegation.lookup import delegation_stage_dns_profile
+from workflow_pipeline.worker.dns_query.endpoints import provider_for_nameserver
 from workflow_pipeline.worker.dns_query.lookup import dns_query_coordinator_config
 from workflow_pipeline.worker.host_resolution.lookup import host_resolution_dns_profile
 from workflow_pipeline.worker.dns_query.query_coordinator import (
     DNSProviderCapacitySnapshot,
     DNSProviderRateLimit,
-    provider_for_nameserver,
 )
 from workflow_pipeline.worker.runtime.adaptive import (
     AdaptiveDNSPressureFlags,
