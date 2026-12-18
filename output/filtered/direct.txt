@@ -7128,6 +7128,7 @@ alicdn.com
 alicloudapi.com
 alicloudccp.com
 alicloudlayer.com
+alicloudsec.com
 alicloudwaf.com
 alicontainer.com
 alictf.com
@@ -7323,6 +7324,7 @@ aliyunga0045.com
 aliyunga0046.com
 aliyunga0047.com
 aliyunga0048.com
+aliyunga0049.com
 aliyunga0050.com
 aliyunga860004.com
 aliyunga8601.com
@@ -8153,6 +8155,7 @@ aqueck.com
 aqumon.com
 aqxx.org
 aqyad.com
+aqyun.com
 aqzpw.com
 aqzt.com
 aqzyzx.com
@@ -9047,6 +9050,7 @@ baiduapp.com
 baidubaidubaidu.net
 baidubce.com
 baidubos.com
+baiducloudapi.com
 baiducontent.com
 baidudaquan.com
 baidudw.com
@@ -9794,6 +9798,7 @@ bdeceimg.com
 bdeglb.com
 bdegnine.com
 bdegslb.com
+bdegtm.com
 bdfczx.com
 bdg-brain.com
 bdgp.cc
@@ -9863,6 +9868,7 @@ bdylzbyy.com
 bdymkt.com
 bdysc.com
 bdysite.com
+bdysites.com
 bdzhipin.com
 bdzjdsagslb.com
 be-xx.com
@@ -19186,6 +19192,7 @@ cyclewell.com
 cyclingchina.net
 cyclone-robotics.com
 cyclonemoto.com
+cycnet.com
 cyctapp.com
 cydiaa.com
 cydiakk.com
@@ -26161,6 +26168,7 @@ fudayiyao.com
 fudian-bank.com
 fudubao.com
 fuduwang.com
+fuduxiao.com
 fuduxuexiao.com
 fuedf.org
 fuel-lab.com
@@ -26641,6 +26649,7 @@ gaaptest.com
 gac-capital.com
 gac-nio.com
 gacfca.com
+gacfcasales.com
 gacfiatauto.com
 gachn.com
 gacicv.com
@@ -27691,6 +27700,7 @@ gewara.com
 gewei-wh.com
 geweng.com
 gewu.vc
+gewuer.com
 gewuzhixiang.com
 gexiaocloud.com
 gexinda.com
@@ -27796,6 +27806,7 @@ ggmsw.com
 ggnqmy.com
 ggo.net
 ggoplay.com
+ggowan.com
 ggqunshanmuye.com
 ggqx.com
 ggrcw.com
@@ -40014,6 +40025,7 @@ jdd51.com
 jddaojia.shop
 jddapeigou.com
 jdddata.com
+jddebug.com
 jddglobal.com
 jddj.com
 jddmoto.com
@@ -41353,6 +41365,7 @@ jisupdfeditor.com
 jisupdftoword.com
 jisupe.com
 jisutodo.com
+jisutp.com
 jisutui.vip
 jisuwebapp.com
 jisuxia.com
@@ -41941,6 +41954,7 @@ jntcg.com
 jntig.com
 jntinchina.com
 jntyhl.com
+jnubio.com
 jnw.cc
 jnwenlian.com
 jnwinner.com
@@ -42761,6 +42775,7 @@ jt26wzz.com
 jt62.com
 jt91.com
 jta-travel.org
+jtamac.com
 jtamc.com
 jtbole.com
 jtcjd.com
@@ -50067,6 +50082,7 @@ mgmgrandsanya.com
 mgmovie.net
 mgnav.com
 mgobe-webattle.com
+mgogo.com
 mgongkong.com
 mgsdk.com
 mgse.info
@@ -54469,6 +54485,7 @@ one-netbook.com
 one918.com
 onealert.com
 oneapm.com
+oneasp.com
 onebash.com
 onebiji.com
 onebox.site
@@ -54879,6 +54896,7 @@ ourcargo.com
 ourcdns.com
 ourchem.com
 ourdian.com
+ourdlbs.com
 ourdvs.com
 ourdvsssvip.com
 ourdxz.com
@@ -65095,6 +65113,7 @@ spcc-cn.com
 spcc-silk.com
 spccmc.com
 spcdntip.com
+spcdntipbak.com
 spdbh5.com
 spdcat.com
 spdex.com
@@ -75284,6 +75303,7 @@ wsngb.com
 wsoss.com
 wsound.cc
 wsoversea.info
+wsoversea.net
 wsqejt.com
 wss.cc
 wss.email
@@ -82699,6 +82719,7 @@ yuntus.net
 yuntuys.com
 yunupay.com
 yunverify.com
+yunvm.com
 yunweibang.com
 yunweipai.com
 yunweiwl.com
@@ -87287,6 +87308,7 @@ zzzzaaaa.com
 13937180868.com
 156669.com
 163cdn.com
+17oh.com
 17you.com
 19840423.com
 1maoshua.com
@@ -87416,6 +87438,7 @@ caeete.net
 caibowen.net
 caidianqu.com
 canaan-creative.com
+cansine.com
 casctcp.com
 casic304.com
 ccapbook.com
@@ -87832,6 +87855,7 @@ lookgame.com
 loongxy.com
 lostdeer.xyz
 lsjkj.com
+lslihai.com
 ltld.net
 luhaioil.com
 luoxue.com
