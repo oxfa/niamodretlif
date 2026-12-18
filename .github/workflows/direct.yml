@@ -1,5 +1,7 @@
 name: Pipeline Direct
 
+# schedule and workflow_dispatch already grant cache write access by default.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-access-for-low-trust-workflow-triggers
 on:
   schedule:
     - cron: "0 20 * * *"

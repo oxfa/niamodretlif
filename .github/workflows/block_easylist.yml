@@ -6,6 +6,8 @@ on:
     workflows: [Pipeline Block]
     types: [completed]
 
+# workflow_run defaults to read-only cache access on the default branch.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-access-for-low-trust-workflow-triggers
 cache-mode: write
 
 concurrency:
