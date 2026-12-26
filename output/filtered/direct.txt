@@ -5359,6 +5359,7 @@
 94gan.net
 94goo.com
 94he38.com
+94kuai.com
 94nw.com
 94php.com
 94q.com
@@ -7106,6 +7107,7 @@ alicdn.com
 alicloudapi.com
 alicloudccp.com
 alicloudlayer.com
+alicloudsec.com
 alicloudwaf.com
 alicontainer.com
 alictf.com
@@ -7250,6 +7252,7 @@ aliyunddos1030.com
 aliyundrive.cloud
 aliyundrive.com
 aliyundrive.net
+aliyunduncc.com
 aliyundunwaf.com
 aliyunedu.net
 aliyunfile.com
@@ -7287,19 +7290,25 @@ aliyunga0032.com
 aliyunga0033.com
 aliyunga0034.com
 aliyunga0035.com
+aliyunga0036.com
 aliyunga0037.com
 aliyunga0038.com
 aliyunga0039.com
 aliyunga0040.com
 aliyunga0041.com
+aliyunga0042.com
 aliyunga0043.com
 aliyunga0044.com
 aliyunga0045.com
+aliyunga0046.com
 aliyunga0047.com
 aliyunga0048.com
+aliyunga0049.com
 aliyunga0050.com
+aliyunga860004.com
 aliyunga8601.com
 aliyunga8602.com
+aliyunga8603.com
 aliyungf.com
 aliyunhn.com
 aliyunidaas.com
@@ -8120,6 +8129,7 @@ aqueck.com
 aqumon.com
 aqxx.org
 aqyad.com
+aqyun.com
 aqzpw.com
 aqzt.com
 aqzyzx.com
@@ -8998,6 +9008,7 @@ baidevalve.com
 baidiapp.com
 baidinet.com
 baidu-bank.com
+baidu-cdn.com
 baidu-cdn.net
 baidu-int.com
 baidu-itm.com
@@ -9013,7 +9024,9 @@ baiduapp.com
 baidubaidubaidu.net
 baidubce.com
 baidubos.com
+baiducloudapi.com
 baiducontent.com
+baidudaquan.com
 baidudw.com
 baidufe.com
 baidufree.com
@@ -9034,6 +9047,7 @@ baiduyuncdn.com
 baiduyuncdn.net
 baiduyundns.com
 baiduyundns.net
+baiduyunwaf.com
 baieryk.com
 baifang.in
 baifangzh.com
@@ -9072,6 +9086,7 @@ baijiaqifu.com
 baijiayun.com
 baijiayuncdn.com
 baijiegroup.com
+baijincdn.com
 baijingapp.com
 baijunyao.com
 baijus.net
@@ -9222,6 +9237,7 @@ bakclass.com
 bakingerp.com
 baklib.com
 bakpower.com
+bakshifen.com
 bakstotre.com
 bala.cc
 balance-net.com
@@ -9753,6 +9769,7 @@ bdeceimg.com
 bdeglb.com
 bdegnine.com
 bdegslb.com
+bdegtm.com
 bdfczx.com
 bdg-brain.com
 bdgp.cc
@@ -34618,6 +34635,7 @@ hnmsw.com
 hnmudi.com
 hnmuseum.com
 hnmyjt.com
+hnmzmy.com
 hnnanshang.com
 hnnbwdiaosu.com
 hnnews.cc
@@ -35627,6 +35645,7 @@ httpcanary.com
 httpdns.pro
 httpsok.com
 httpssl.com
+htucloud.com
 htudata.com
 htudns.com
 hturl.cc
@@ -36549,6 +36568,7 @@ huoshan.club
 huoshan.com
 huoshancdn.com
 huoshanfake.com
+huoshangroup.com
 huoshanimg.com
 huoshanlive.com
 huoshanparty.com
@@ -36579,6 +36599,7 @@ huoziyin.com
 hupan.com
 hupanedu.com
 hupanoled.com
+hupo.com
 hupo.tv
 hupozhidao.com
 hupu.com
@@ -62552,6 +62573,7 @@ shibei.com
 shibeiht.com
 shibeiou.com
 shibeixuan.com
+shibor.org
 shichangbu.com
 shicheng6.com
 shichengyi.com
@@ -64971,6 +64993,7 @@ speed-hz.com
 speedaf.com
 speedcdns.com
 speedcdns.info
+speedcdns.org
 speedifyvolcai.com
 speedifyvolcaiv2.com
 speedmanager.net
@@ -69292,6 +69315,7 @@ tlivesource.com
 tlivesrc.com
 tlivesrc2.com
 tlivesrcaccess.com
+tlivesrcaccess2.com
 tlivesrcapp.com
 tlivesrcapp2.com
 tlivesrcdemo.com
@@ -69796,6 +69820,7 @@ toutiaohao.net
 toutiaoimg.com
 toutiaoimg.net
 toutiaojingyan.com
+toutiaojisu.com
 toutiaolite.com
 toutiaolite1.com
 toutiaolite2.com
@@ -71641,6 +71666,7 @@ valogin.com
 value500.com
 valuecome.com
 valuedshow.com
+valueq-sea.com
 valueur.com
 valurise.com
 valvewbg.com
@@ -72300,6 +72326,7 @@ volcmcdn2.com
 volcmcdn3.com
 volcmcdn4.com
 volcmcdnalias.com
+volcmcdnalias1.com
 volcmcdnalias2.com
 volcmcdnsched1.com
 volcmcdnsched2.com
@@ -76883,6 +76910,7 @@ xiaoshijie.com
 xiaoshituina.vip
 xiaoshouhudong.com
 xiaoshouyi.com
+xiaoshuapp.com
 xiaoshuiguo.com
 xiaoshujiang.com
 xiaoshuo1-sm.com
@@ -87180,8 +87208,8 @@ anyskygame.com
 anythinktech.com
 anywlan.com
 aoguansteel.com
+appchizi.com
 applinzi.com
-appsina.com
 askk.cc
 aurora-jy.com
 awaliwa.com
@@ -87499,6 +87527,7 @@ hlread.com
 hmcl.net
 hmtoday.com
 hmz.com
+hndpx.com
 hnds88.com
 hnoak.com
 hnyyxj.com
@@ -87845,7 +87874,6 @@ sinaapp.com
 sinacdn.com
 sinacloud.com
 sinas3.com
-sinasws.com
 singfun.com
 sjmao.net
 sjxinxiwang.com
@@ -87891,6 +87919,7 @@ tj47zx.net
 tl88.net
 tmmini.com
 tongdelove.com
+tonglichang.com
 tootour.com
 topmba.mobi
 triolion.com
@@ -87945,6 +87974,7 @@ wdiyi.com
 wealink.com
 weicon.cc
 weiguang.cc
+weihai.tv
 weii.cc
 weikeqi-biotech.com
 weimingchem.com
