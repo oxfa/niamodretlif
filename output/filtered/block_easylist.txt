@@ -70320,7 +70320,6 @@
 ||s.rosettastone.com^
 ||s.rosettastone.de^
 ||s.rosettastone.eu^
-||roshade.to^
 ||marketing.rosica.com^
 ||bbanywhere.links.rosieapp.com^
 ||tamedbc.roska.fr^
@@ -81368,7 +81367,6 @@
 ||trafficlide.com^
 ||trafficmagnates.com^
 ||trafficman.io^
-||hash.trafficmanager.net^
 ||blobcollector.events.data.trafficmanager.net^
 ||insideruser.trafficmanager.net^
 ||settingsfd-geo.trafficmanager.net^
@@ -86684,7 +86682,6 @@
 ||was.vodafone.nl^
 ||swa.vodafone.pt^
 ||wa.vodafone.pt^
-||vodkalauncher.com^
 ||stats.vodlix.com^
 ||vodobyve.pro^
 ||vodone.com^
